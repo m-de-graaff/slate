@@ -1,0 +1,41 @@
+import { invoke } from "@tauri-apps/api/core";
+
+export type ProfileInfo = { id: string; name: string; ephemeral: boolean };
+
+export type Settings = {
+  panic_hotkey: string;
+  idle_lock_secs: number;
+  lock_on_minimize: boolean;
+  lock_on_os_lock: boolean;
+};
+
+export const api = {
+  sessionStatus: () => invoke<ProfileInfo | null>("session_status"),
+  unlock: (passcode: string) => invoke<ProfileInfo>("unlock", { passcode }),
+  startEphemeral: () => invoke<ProfileInfo>("start_ephemeral"),
+  lock: () => invoke<void>("lock"),
+  createProfile: (passcode: string) => invoke<void>("create_profile", { passcode }),
+  renameProfile: (name: string) => invoke<ProfileInfo>("rename_profile", { name }),
+  changePasscode: (oldPasscode: string, newPasscode: string) =>
+    invoke<void>("change_passcode", { oldPasscode, newPasscode }),
+  deleteCurrentProfile: (passcode: string) =>
+    invoke<void>("delete_current_profile", { passcode }),
+  resetEverything: () => invoke<void>("reset_everything"),
+  getSettings: () => invoke<Settings>("get_settings"),
+  setSettings: (settings: Settings) => invoke<void>("set_settings", { settings }),
+};
+
+const MESSAGES: Record<string, string> = {
+  locked: "The session is locked.",
+  wrong_passcode: "Incorrect passcode.",
+  passcode_in_use: "Choose a different passcode.",
+  passcode_too_short: "Passcode must be at least 4 characters.",
+  invalid_name: "Name must be 1 to 40 characters.",
+  ephemeral: "Not available in an ephemeral session.",
+  bad_hotkey: "That key combination could not be registered.",
+  internal: "Something went wrong.",
+};
+
+export function errorMessage(e: unknown): string {
+  return (typeof e === "string" && MESSAGES[e]) || MESSAGES.internal;
+}
