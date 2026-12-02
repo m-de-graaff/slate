@@ -306,10 +306,49 @@ unsafe fn wire(
             if !policy::is_allowed_navigation(&url) {
                 return args.SetCancel(true);
             }
-            let mut redirected = BOOL(0);
+            let browser = handle.state::<Browser>();
+            let (mut nav_id, mut redirected) = (0u64, BOOL(0));
+            let _ = args.NavigationId(&mut nav_id);
             let _ = args.IsRedirected(&mut redirected);
-            handle.state::<Browser>().with_list(|list| {
+
+            // HTTPS first: a plain-HTTP load is cancelled and its HTTPS twin loaded instead.
+            if let Some(secure) = browser.https_upgrade(&url) {
+                args.SetCancel(true)?;
+                let sent_back = browser.with_list(|list| list.get(id).is_some_and(|tab| tab.is_upgraded_load(nav_id)));
+                if sent_back {
+                    // The HTTPS twin itself redirected to plain HTTP. Trying again would loop.
+                    browser.with_list(|list| {
+                        list.update(id, |tab| {
+                            tab.upgrade_failed();
+                            tab.loading = false;
+                        })
+                    });
+                } else {
+                    browser.with_list(|list| {
+                        list.update(id, |tab| {
+                            tab.upgrade_started(&url);
+                            tab.loading = true;
+                        })
+                    });
+                    defer(&handle, move |app| {
+                        if load(app, id, &secure).is_err() {
+                            app.state::<Browser>().with_list(|list| {
+                                list.update(id, |tab| {
+                                    tab.upgrade = None;
+                                    tab.loading = false;
+                                })
+                            });
+                            browser::emit_tabs(app);
+                        }
+                    });
+                }
+                browser::emit_tabs(&handle);
+                return Ok(());
+            }
+
+            browser.with_list(|list| {
                 list.update(id, |tab| {
+                    tab.navigation_started(nav_id);
                     tab.loading = true;
                     tab.main_nav = blocker::strip_fragment(&url).to_string();
                     if !redirected.as_bool() {
@@ -325,8 +364,22 @@ unsafe fn wire(
 
     let handle = app.clone();
     core.add_NavigationCompleted(
-        &NavigationCompletedEventHandler::create(Box::new(move |sender, _args| {
-            handle.state::<Browser>().with_list(|list| list.update(id, |tab| tab.loading = false));
+        &NavigationCompletedEventHandler::create(Box::new(move |sender, args| {
+            let (mut nav_id, mut success) = (0u64, BOOL(0));
+            let mut status = COREWEBVIEW2_WEB_ERROR_STATUS(0);
+            if let Some(args) = &args {
+                let _ = args.NavigationId(&mut nav_id);
+                let _ = args.IsSuccess(&mut success);
+                let _ = args.WebErrorStatus(&mut status);
+            }
+            let cancelled = status == COREWEBVIEW2_WEB_ERROR_STATUS_OPERATION_CANCELED;
+            handle.state::<Browser>().with_list(|list| {
+                list.update(id, |tab| {
+                    tab.navigation_completed(nav_id, success.as_bool(), cancelled);
+                    // The end of a cancelled plain-HTTP load is not the end of loading.
+                    tab.loading = tab.awaiting_upgrade();
+                })
+            });
             if let Some(core) = sender {
                 sync(&handle, id, &core);
             }

@@ -25,6 +25,14 @@ export default function Browser({ profile, onProfileChange, onLocked }: Props) {
   activeRef.current = snapshot.active;
 
   const activeTab = snapshot.tabs.find((tab) => tab.id === snapshot.active) ?? null;
+  const httpWarning = view === "page" ? (activeTab?.http_warning ?? null) : null;
+  const warningHost = (() => {
+    try {
+      return httpWarning ? new URL(httpWarning).host : "";
+    } catch {
+      return httpWarning ?? "";
+    }
+  })();
 
   function focusAddress(tab: number | null = null) {
     setView("page");
@@ -87,9 +95,10 @@ export default function Browser({ profile, onProfileChange, onLocked }: Props) {
   }, []);
 
   // The native tab covers the page area, so it must be hidden while the app's UI needs it.
+  const pageVisible = view === "page" && httpWarning === null;
   useEffect(() => {
-    void browserApi.setPageVisible(view === "page");
-  }, [view]);
+    void browserApi.setPageVisible(pageVisible);
+  }, [pageVisible]);
 
   // The same shortcuts a page handles (see policy::shortcut), for when focus is in the app UI.
   useEffect(() => {
@@ -140,6 +149,23 @@ export default function Browser({ profile, onProfileChange, onLocked }: Props) {
               </button>
               <Home profile={profile} onProfileChange={onProfileChange} onLocked={onLocked} />
             </div>
+          )}
+          {httpWarning !== null && activeTab && (
+            <section className="http-warning" role="alert">
+              <h2>No secure connection</h2>
+              <p>
+                {warningHost} could not be loaded over HTTPS. Over plain HTTP, anyone on the network
+                between you and the site can see and change what is sent.
+              </p>
+              <div className="row">
+                <button type="button" onClick={() => void browserApi.dismissHttpWarning(activeTab.id)}>
+                  Cancel
+                </button>
+                <button type="button" className="danger" onClick={() => void browserApi.allowHttp(activeTab.id)}>
+                  Continue with HTTP
+                </button>
+              </div>
+            </section>
           )}
           {view === "page" && activeTab?.url === "" && (
             <p className="start-page">Type an address or a search above.</p>

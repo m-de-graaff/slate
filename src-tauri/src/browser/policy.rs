@@ -1,3 +1,7 @@
+use std::collections::HashSet;
+
+use url::{Host, Url};
+
 pub const SEARCH_URL: &str = "https://duckduckgo.com/?q=";
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -26,9 +30,38 @@ fn has_other_scheme(text: &str) -> bool {
     looks_like_scheme && !scheme.contains('.') && !looks_like_port && !scheme.eq_ignore_ascii_case("localhost")
 }
 
+/// True for names that always mean this machine.
+pub fn is_local_name(host: &str) -> bool {
+    let host = host.to_ascii_lowercase();
+    host == "localhost" || host.ends_with(".localhost") || host.starts_with("127.")
+}
+
 fn is_local_host(text: &str) -> bool {
-    let host = text.split(['/', ':']).next().unwrap_or("");
-    host.eq_ignore_ascii_case("localhost") || host.starts_with("127.")
+    is_local_name(text.split(['/', ':']).next().unwrap_or(""))
+}
+
+/// The host of a URL, in lower case.
+pub fn host_of(url: &str) -> Option<String> {
+    Url::parse(url).ok()?.host_str().map(str::to_ascii_lowercase)
+}
+
+/// The `https://` address to load instead of `url`, when `url` is plain HTTP to another
+/// machine and the user has not allowed plain HTTP for its host.
+pub fn https_upgrade(url: &str, allowed_hosts: &HashSet<String>) -> Option<String> {
+    let mut parsed = Url::parse(url).ok()?;
+    if parsed.scheme() != "http" {
+        return None;
+    }
+    let local = match parsed.host()? {
+        Host::Domain(name) => is_local_name(name),
+        Host::Ipv4(ip) => ip.is_loopback(),
+        Host::Ipv6(ip) => ip.is_loopback(),
+    };
+    if local || allowed_hosts.contains(&parsed.host_str()?.to_ascii_lowercase()) {
+        return None;
+    }
+    parsed.set_scheme("https").ok()?;
+    Some(parsed.to_string())
 }
 
 fn looks_like_host(text: &str) -> bool {
@@ -217,6 +250,36 @@ mod tests {
         assert_eq!(held.len(), MAX_HELD);
         assert_eq!(held.last().unwrap(), &format!("https://n{}.example/", MAX_HELD + 4));
         assert!(!held.contains(&"https://a.example/".to_string()));
+    }
+
+    #[test]
+    fn plain_http_is_upgraded_except_on_this_machine_or_when_allowed() {
+        use std::collections::HashSet;
+        let none = HashSet::new();
+        assert_eq!(https_upgrade("http://example.com/a?b=1#c", &none).unwrap(), "https://example.com/a?b=1#c");
+        assert_eq!(https_upgrade("http://Example.com:8080/", &none).unwrap(), "https://example.com:8080/");
+        for local in ["http://localhost:3000/", "http://app.localhost/", "http://127.0.0.1:8080/x", "http://[::1]:9/"] {
+            assert_eq!(https_upgrade(local, &none), None, "{local}");
+        }
+        assert_eq!(https_upgrade("https://example.com/", &none), None);
+        assert_eq!(https_upgrade("about:blank", &none), None);
+        assert_eq!(https_upgrade("not a url", &none), None);
+        let allowed = HashSet::from(["example.com".to_string()]);
+        assert_eq!(https_upgrade("http://example.com/a", &allowed), None);
+        assert!(https_upgrade("http://www.example.com/a", &allowed).is_some(), "allowing is per host");
+    }
+
+    #[test]
+    fn hosts_are_read_in_lower_case() {
+        assert_eq!(host_of("http://Example.COM:81/x").unwrap(), "example.com");
+        assert_eq!(host_of("about:blank"), None);
+    }
+
+    #[test]
+    fn names_under_localhost_are_local() {
+        assert_eq!(resolve_input("app.localhost:3000/x").unwrap(), "http://app.localhost:3000/x");
+        assert!(is_local_name("LOCALHOST") && is_local_name("a.b.localhost") && is_local_name("127.9.9.9"));
+        assert!(!is_local_name("localhost.example.com") && !is_local_name("notlocalhost"));
     }
 
     #[test]

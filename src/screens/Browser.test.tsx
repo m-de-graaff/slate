@@ -22,6 +22,8 @@ vi.mock("../browser/api", () => ({
     stop: vi.fn(),
     setBounds: vi.fn(),
     setPageVisible: vi.fn(),
+    allowHttp: vi.fn(),
+    dismissHttpWarning: vi.fn(),
     onTabsChanged: vi.fn(async (handler: (snapshot: TabsSnapshot) => void) => {
       tabsHandler = handler;
       return () => {};
@@ -223,4 +225,33 @@ test("a focus request for a tab that is no longer active is dropped", async () =
   expect(screen.getByLabelText("Address or search")).not.toHaveFocus();
   act(() => tabsHandler?.(twoTabs));
   expect(screen.getByLabelText("Address or search")).not.toHaveFocus();
+});
+
+test("an HTTP warning covers the page and offers to continue or cancel", async () => {
+  const warned: TabsSnapshot = {
+    ...oneTab,
+    tabs: [{ ...oneTab.tabs[0], http_warning: "http://old.example/page" }],
+  };
+  mockedBrowser.tabs.mockResolvedValue(warned);
+  render(<Browser profile={profile} onProfileChange={() => {}} onLocked={() => {}} />);
+  const warning = await screen.findByRole("alert");
+  expect(warning).toHaveTextContent("old.example");
+  expect(mockedBrowser.setPageVisible).toHaveBeenLastCalledWith(false);
+  await userEvent.click(screen.getByRole("button", { name: "Continue with HTTP" }));
+  expect(mockedBrowser.allowHttp).toHaveBeenCalledWith(1);
+  await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  expect(mockedBrowser.dismissHttpWarning).toHaveBeenCalledWith(1);
+});
+
+test("the page comes back when the warning is gone", async () => {
+  const warned: TabsSnapshot = {
+    ...oneTab,
+    tabs: [{ ...oneTab.tabs[0], http_warning: "http://old.example/page" }],
+  };
+  mockedBrowser.tabs.mockResolvedValue(warned);
+  render(<Browser profile={profile} onProfileChange={() => {}} onLocked={() => {}} />);
+  await screen.findByRole("alert");
+  act(() => tabsHandler?.(oneTab));
+  expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  expect(mockedBrowser.setPageVisible).toHaveBeenLastCalledWith(true);
 });

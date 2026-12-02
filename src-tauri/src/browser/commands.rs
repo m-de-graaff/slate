@@ -63,6 +63,17 @@ pub fn browser_clear_held(app: AppHandle) {
     browser::clear_held(&app);
 }
 
+#[tauri::command(async)]
+pub fn browser_allow_http(app: AppHandle, state: State<'_, AppState>, id: u32) -> CmdResult<()> {
+    require_session(&state)?;
+    browser::allow_http(&app, id)
+}
+
+#[tauri::command]
+pub fn browser_dismiss_http_warning(app: AppHandle, id: u32) {
+    browser::dismiss_http_warning(&app, id);
+}
+
 #[tauri::command]
 pub fn browser_close(app: AppHandle, id: u32) {
     browser::close_tab(&app, id);

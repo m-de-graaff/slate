@@ -45,6 +45,8 @@ export const browserApi = {
     invoke<void>("browser_set_site_blocking", { id, enabled }),
   openHeld: (url: string) => invoke<number>("browser_open_held", { url }),
   clearHeld: () => invoke<void>("browser_clear_held"),
+  allowHttp: (id: number) => invoke<void>("browser_allow_http", { id }),
+  dismissHttpWarning: (id: number) => invoke<void>("browser_dismiss_http_warning", { id }),
   onTabsChanged: (handler: (snapshot: TabsSnapshot) => void): Promise<UnlistenFn> =>
     listen<TabsSnapshot>("tabs-changed", (event) => handler(event.payload)),
   onFocusAddress: (handler: () => void): Promise<UnlistenFn> =>

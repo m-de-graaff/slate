@@ -70,6 +70,7 @@ pub struct Browser {
     /// Sites with blocking switched off. `None` until loaded for the open session.
     sites_off: Mutex<Option<HashSet<String>>>,
     held: Mutex<Vec<String>>,
+    http_allowed: Mutex<HashSet<String>>,
     bounds: Mutex<Rect>,
     page_visible: AtomicBool,
     work_root: PathBuf,
@@ -89,6 +90,7 @@ impl Browser {
             list: Mutex::new(TabList::default()),
             sites_off: Mutex::new(None),
             held: Mutex::new(Vec::new()),
+            http_allowed: Mutex::new(HashSet::new()),
             bounds: Mutex::new(Rect::default()),
             page_visible: AtomicBool::new(true),
             work_root,
@@ -131,6 +133,11 @@ impl Browser {
     /// Remembers a window a page asked for. Safe from an event handler.
     pub fn hold_popup(&self, url: &str) {
         policy::push_held(&mut locked(&self.held), url);
+    }
+
+    /// See `policy::https_upgrade`; hosts the user allowed this session are left alone.
+    pub fn https_upgrade(&self, url: &str) -> Option<String> {
+        policy::https_upgrade(url, &locked(&self.http_allowed))
     }
 
     pub fn media_active(&self) -> bool {
@@ -264,6 +271,24 @@ pub fn open_held(app: &AppHandle, url: &str) -> Result<u32, AppError> {
 
 pub fn clear_held(app: &AppHandle) {
     locked(&app.state::<Browser>().held).clear();
+    emit_tabs(app);
+}
+
+/// The user chose plain HTTP for the address tab `id` is warning about: remember the host for
+/// this session and load it.
+pub fn allow_http(app: &AppHandle, id: u32) -> Result<(), AppError> {
+    let browser = app.state::<Browser>();
+    let url = browser
+        .with_list(|list| list.get(id).and_then(|tab| tab.http_warning.clone()))
+        .ok_or(AppError::NoSuchTab)?;
+    let host = policy::host_of(&url).ok_or(AppError::InvalidAddress)?;
+    locked(&browser.http_allowed).insert(host);
+    browser.with_list(|list| list.update(id, |tab| tab.http_warning = None));
+    navigate(app, id, &url)
+}
+
+pub fn dismiss_http_warning(app: &AppHandle, id: u32) {
+    app.state::<Browser>().with_list(|list| list.update(id, |tab| tab.http_warning = None));
     emit_tabs(app);
 }
 
@@ -416,6 +441,7 @@ pub fn shutdown(app: &AppHandle) {
     app.state::<Browser>().with_list(|list| list.clear());
     *locked(&app.state::<Browser>().sites_off) = None;
     locked(&app.state::<Browser>().held).clear();
+    locked(&app.state::<Browser>().http_allowed).clear();
     emit_tabs(app);
     if was_fullscreen {
         if let Some(window) = app.get_webview_window("main") {

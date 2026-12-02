@@ -357,6 +357,19 @@ pub fn run(app: AppHandle) {
         "",
     );
 
+    // Plain HTTP to another machine is tried over HTTPS first; when that fails the user is asked.
+    // The name cannot resolve, so both attempts fail without leaving this machine.
+    let plain = "http://slate-selftest.invalid/";
+    let warning = || browser.snapshot().tabs.iter().find(|t| t.id == a).and_then(|t| t.http_warning.clone());
+    let _ = browser::navigate(&app, a, plain);
+    report.check("failed secure load asks about plain HTTP", wait_for(30, || warning().as_deref() == Some(plain)), format!("{:?}", warning()));
+    report.check("the host is still upgraded", browser.https_upgrade(plain).is_some(), "");
+    report.check("continuing with HTTP is accepted", browser::allow_http(&app, a).is_ok(), "");
+    report.check("the host is no longer upgraded", browser.https_upgrade(plain).is_none(), "");
+    thread::sleep(Duration::from_secs(2));
+    report.check("no second warning for an allowed host", warning().is_none(), format!("{:?}", warning()));
+    report.check("local test hosts are never upgraded", browser.https_upgrade(&format!("{site_a}/")).is_none(), "");
+
     // Bad input.
     report.check("blank address is rejected", browser::navigate(&app, a, "  ").is_err(), "");
     report.check("unknown tab is rejected", browser::navigate(&app, 9999, "example.com").is_err(), "");
@@ -386,6 +399,7 @@ pub fn run(app: AppHandle) {
 
     // A second session gets a fresh, empty browser.
     report.check("second ephemeral session starts", state.start_ephemeral().is_ok(), "");
+    report.check("allowed HTTP hosts are forgotten on lock", browser.https_upgrade("http://slate-selftest.invalid/").is_some(), "");
     let c = browser::open_tab(&app, Some(&format!("{base}/")), true).unwrap_or(0);
     report.check("page loads in the second session", wait_for(30, || loaded(c, "Selftest One")), format!("{:?}", title_of(c)));
     let second_dir = engine::work_dir();
