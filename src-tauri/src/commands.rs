@@ -1,0 +1,99 @@
+use std::thread;
+use std::time::Duration;
+
+use tauri::{AppHandle, State};
+use tauri_plugin_global_shortcut::GlobalShortcutExt;
+
+use crate::error::AppError;
+use crate::lockwatch;
+use crate::session::ProfileInfo;
+use crate::settings::Settings;
+use crate::state::AppState;
+
+type CmdResult<T> = Result<T, AppError>;
+
+/// Longest delay added after a wrong passcode, in seconds.
+const MAX_BACKOFF_SECS: u64 = 10;
+
+#[tauri::command]
+pub fn session_status(state: State<'_, AppState>) -> CmdResult<Option<ProfileInfo>> {
+    state.status()
+}
+
+// `async` attribute: key derivation takes ~0.5 s per profile and must not block the UI thread.
+#[tauri::command(async)]
+pub fn unlock(state: State<'_, AppState>, passcode: String) -> CmdResult<ProfileInfo> {
+    let result = state.unlock(&passcode);
+    if matches!(result, Err(AppError::WrongPasscode)) {
+        let delay = u64::from(state.failed_unlocks()).min(MAX_BACKOFF_SECS);
+        thread::sleep(Duration::from_secs(delay));
+    }
+    result
+}
+
+#[tauri::command(async)]
+pub fn start_ephemeral(state: State<'_, AppState>) -> CmdResult<ProfileInfo> {
+    state.start_ephemeral()
+}
+
+#[tauri::command]
+pub fn lock(app: AppHandle) {
+    lockwatch::lock_app(&app, false);
+}
+
+#[tauri::command(async)]
+pub fn create_profile(state: State<'_, AppState>, passcode: String) -> CmdResult<()> {
+    state.create_profile(&passcode)
+}
+
+#[tauri::command]
+pub fn rename_profile(state: State<'_, AppState>, name: String) -> CmdResult<ProfileInfo> {
+    state.with_session(|session| {
+        session.rename(&name)?;
+        Ok(session.info()?)
+    })
+}
+
+#[tauri::command(async)]
+pub fn change_passcode(
+    state: State<'_, AppState>,
+    old_passcode: String,
+    new_passcode: String,
+) -> CmdResult<()> {
+    state.change_passcode(&old_passcode, &new_passcode)
+}
+
+#[tauri::command(async)]
+pub fn delete_current_profile(state: State<'_, AppState>, passcode: String) -> CmdResult<()> {
+    state.delete_current_profile(&passcode)
+}
+
+#[tauri::command(async)]
+pub fn reset_everything(state: State<'_, AppState>) -> CmdResult<()> {
+    state.reset_everything()
+}
+
+#[tauri::command]
+pub fn get_settings(state: State<'_, AppState>) -> Settings {
+    state.settings()
+}
+
+#[tauri::command]
+pub fn set_settings(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    settings: Settings,
+) -> CmdResult<()> {
+    let old_hotkey = state.settings().panic_hotkey;
+    if settings.panic_hotkey != old_hotkey {
+        let shortcuts = app.global_shortcut();
+        shortcuts
+            .unregister_all()
+            .map_err(|e| AppError::Internal(e.to_string()))?;
+        if shortcuts.register(settings.panic_hotkey.as_str()).is_err() {
+            let _ = shortcuts.register(old_hotkey.as_str());
+            return Err(AppError::BadHotkey);
+        }
+    }
+    state.update_settings(settings)
+}
