@@ -8,6 +8,7 @@ use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::path::Path;
 use std::sync::atomic::Ordering;
+use std::sync::Mutex;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -20,7 +21,26 @@ use crate::state::AppState;
 const PAGE_CANARY: &str = "CANARY-PAGE-BODY-41c7";
 const COOKIE_CANARY: &str = "CANARY-COOKIE-93aa";
 
-fn page(path: &str) -> (&'static str, String) {
+/// Every request the test server received: (host without port, path, Referer header or "").
+static SEEN: Mutex<Vec<(String, String, String)>> = Mutex::new(Vec::new());
+
+/// The Referer headers of the requests received for `path` on `host`.
+fn seen(host: &str, path: &str) -> Vec<String> {
+    let seen = SEEN.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    seen.iter().filter(|(h, p, _)| h == host && p == path).map(|(_, _, r)| r.clone()).collect()
+}
+
+fn header(request: &str, name: &str) -> String {
+    request
+        .lines()
+        .find_map(|line| {
+            let (key, value) = line.split_once(':')?;
+            key.trim().eq_ignore_ascii_case(name).then(|| value.trim().to_string())
+        })
+        .unwrap_or_default()
+}
+
+fn page(path: &str, port: u16) -> (&'static str, String) {
     match path {
         "/" => ("text/html", format!(
             "<!doctype html><title>Selftest One</title><body>{PAGE_CANARY}\
@@ -39,11 +59,20 @@ fn page(path: &str) -> (&'static str, String) {
              setInterval(()=>{x.fillStyle='#'+Math.floor(Math.random()*4095).toString(16).padStart(3,'0');x.fillRect(0,0,64,64)},50);\
              const v=document.getElementById('v');v.srcObject=c.captureStream(20);v.play();</script>".into()),
         "/download" => ("application/octet-stream", "binary".into()),
+        // A page on one site that pulls a script from an "ad" site, an image from a third
+        // site and an image from itself.
+        "/blocktest" => ("text/html", format!(
+            "<!doctype html><title>Selftest Block</title><body>\
+             <script src=\"http://ads.localhost:{port}/ad.js\"></script>\
+             <img src=\"http://site-b.localhost:{port}/ok.png\"><img src=\"/same.png\">"
+        )),
+        "/ad.js" => ("application/javascript", "window.adRan = 1;".into()),
+        "/ok.png" | "/same.png" => ("image/png", "x".into()),
         _ => ("text/plain", "not found".into()),
     }
 }
 
-/// Serves the test pages on a random loopback port and returns the port.
+/// Serves the test pages on a random loopback port, under any host name, and returns the port.
 fn serve() -> u16 {
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind test server");
     let port = listener.local_addr().expect("local addr").port();
@@ -55,7 +84,13 @@ fn serve() -> u16 {
                 let read = stream.read(&mut buffer).unwrap_or(0);
                 let request = String::from_utf8_lossy(&buffer[..read]).to_string();
                 let path = request.split_whitespace().nth(1).unwrap_or("/").to_string();
-                let (content_type, body) = page(&path);
+                let host = header(&request, "host").split(':').next().unwrap_or("").to_string();
+                SEEN.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).push((
+                    host,
+                    path.clone(),
+                    header(&request, "referer"),
+                ));
+                let (content_type, body) = page(&path, port);
                 let extra = if path == "/download" {
                     "Content-Disposition: attachment; filename=\"selftest.bin\"\r\n"
                 } else {
@@ -158,6 +193,19 @@ pub fn run(app: AppHandle) {
 
     report.check("ephemeral session starts", state.start_ephemeral().is_ok(), "");
     browser::set_bounds(&app, 0.0, 0.0, 800.0, 600.0);
+    // The real lists load in the background; then test rules replace them for this run.
+    report.check("filter engine is ready", wait_for(120, || browser.blocker_ready()), "");
+    let real = browser::on_main(&app, || {
+        engine::would_block("https://googleads.g.doubleclick.net/pagead/id", "https://news.example.org/")
+    })
+    .flatten();
+    report.check("bundled lists block a known ad host", real == Some(true), format!("{real:?}"));
+    report.check(
+        "test rules installed",
+        browser::rebuild_blocker(&app, vec!["||ads.localhost^".to_string()]),
+        "",
+    );
+    let site_a = format!("http://site-a.localhost:{port}");
     browser::set_page_visible(&app, true);
 
     // A blank tab has no page and no working folder yet.
@@ -259,6 +307,21 @@ pub fn run(app: AppHandle) {
     browser::close_tab(&app, b);
     report.check("closing removes the tab", browser.snapshot().tabs.len() == before - 1, browser.snapshot().tabs.len());
     report.check("a closed tab has no page", engine::is_visible(&app, b).is_none(), "");
+
+    // Requests to a listed host never leave the machine; other third-party requests do.
+    let _ = browser::navigate(&app, a, &format!("{site_a}/blocktest"));
+    report.check("page with an ad loads", wait_for(30, || loaded(a, "Selftest Block")), format!("{:?}", title_of(a)));
+    report.check(
+        "request to an unlisted third party is sent",
+        wait_for(10, || !seen("site-b.localhost", "/ok.png").is_empty()),
+        "",
+    );
+    thread::sleep(Duration::from_millis(500));
+    report.check("request to a listed host is not sent", seen("ads.localhost", "/ad.js").is_empty(), "");
+    let ran = engine::eval(&app, a, "String(window.adRan)");
+    report.check("blocked script did not run", ran == "\"undefined\"", &ran);
+    let blocked = || browser.snapshot().tabs.iter().find(|t| t.id == a).map(|t| t.blocked).unwrap_or(0);
+    report.check("blocked requests are counted", wait_for(5, || blocked() == 1), blocked());
 
     // Bad input.
     report.check("blank address is rejected", browser::navigate(&app, a, "  ").is_err(), "");

@@ -23,10 +23,11 @@ use webview2_com::{
     DownloadStartingEventHandler, ExecuteScriptCompletedHandler, HistoryChangedEventHandler,
     IsDocumentPlayingAudioChangedEventHandler, NavigationCompletedEventHandler,
     NavigationStartingEventHandler, NewWindowRequestedEventHandler,
-    PermissionRequestedEventHandler, SourceChangedEventHandler,
+    PermissionRequestedEventHandler, SourceChangedEventHandler, WebResourceRequestedEventHandler,
 };
 use windows::core::{w, Interface, BOOL, HSTRING, PCWSTR, PWSTR};
 use windows::Win32::Foundation::{E_POINTER, E_UNEXPECTED, HWND, RECT};
+use windows::Win32::System::Com::IStream;
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL, VK_SHIFT};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DestroyWindow, GetClientRect, SetWindowPos, ShowWindow, HWND_TOP,
@@ -45,7 +46,7 @@ pub(super) static PERMISSIONS_DENIED: AtomicU32 = AtomicU32::new(0);
 pub(super) static DOWNLOADS_CANCELLED: AtomicU32 = AtomicU32::new(0);
 
 /// Edge features that contact Microsoft are switched off, and WebRTC may not reveal local
-/// addresses. Blocking and further hardening arrive in plan 2b.
+/// addresses. Requests are filtered per tab in `wire`.
 const BROWSER_ARGS: &str = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection \
     --force-webrtc-ip-handling-policy=disable_non_proxied_udp";
 
@@ -257,10 +258,41 @@ fn run_shortcut(app: &AppHandle, shortcut: Shortcut) {
     }
 }
 
+/// What kind of request this is, or `None` for the page's own document, which is never blocked.
+fn request_kind(context: COREWEBVIEW2_WEB_RESOURCE_CONTEXT, url: &str, main_nav: &str) -> Option<Kind> {
+    if context == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT {
+        return (blocker::strip_fragment(url) != main_nav).then_some(Kind::Subdocument);
+    }
+    Some(if context == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_SCRIPT {
+        Kind::Script
+    } else if context == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_STYLESHEET {
+        Kind::Stylesheet
+    } else if context == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_IMAGE {
+        Kind::Image
+    } else if context == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_MEDIA {
+        Kind::Media
+    } else if context == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_FONT {
+        Kind::Font
+    } else if context == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_XML_HTTP_REQUEST
+        || context == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_FETCH
+    {
+        Kind::Xhr
+    } else if context == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_PING
+        || context == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_CSP_VIOLATION_REPORT
+    {
+        Kind::Ping
+    } else if context == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_WEBSOCKET {
+        Kind::Websocket
+    } else {
+        Kind::Other
+    })
+}
+
 /// Registers every event handler for one tab.
 unsafe fn wire(
     app: &AppHandle,
     id: u32,
+    env: &ICoreWebView2Environment,
     controller: &ICoreWebView2Controller,
     core: &ICoreWebView2,
 ) -> windows::core::Result<()> {
@@ -274,7 +306,17 @@ unsafe fn wire(
             if !policy::is_allowed_navigation(&url) {
                 return args.SetCancel(true);
             }
-            handle.state::<Browser>().with_list(|list| list.update(id, |tab| tab.loading = true));
+            let mut redirected = BOOL(0);
+            let _ = args.IsRedirected(&mut redirected);
+            handle.state::<Browser>().with_list(|list| {
+                list.update(id, |tab| {
+                    tab.loading = true;
+                    tab.main_nav = blocker::strip_fragment(&url).to_string();
+                    if !redirected.as_bool() {
+                        tab.blocked = 0;
+                    }
+                })
+            });
             browser::emit_tabs(&handle);
             Ok(())
         })),
@@ -416,6 +458,46 @@ unsafe fn wire(
         &mut token,
     )?;
 
+    // Every request of the page, its frames and its workers passes through here.
+    core.cast::<ICoreWebView2_22>()?.AddWebResourceRequestedFilterWithRequestSourceKinds(
+        &HSTRING::from("*"),
+        COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
+        COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_ALL,
+    )?;
+    let handle = app.clone();
+    let env = env.clone();
+    core.add_WebResourceRequested(
+        &WebResourceRequestedEventHandler::create(Box::new(move |_sender, args| {
+            let Some(args) = args else { return Ok(()) };
+            let request = args.Request()?;
+            let url = read_text(|p| request.Uri(p));
+            let mut context = COREWEBVIEW2_WEB_RESOURCE_CONTEXT(0);
+            args.ResourceContext(&mut context)?;
+            let browser = handle.state::<Browser>();
+            let Some((page, main_nav)) =
+                browser.with_list(|list| list.get(id).map(|tab| (tab.url.clone(), tab.main_nav.clone())))
+            else {
+                return Ok(());
+            };
+            let Some(kind) = request_kind(context, &url, &main_nav) else {
+                return Ok(());
+            };
+            if with_blocker(|blocker| blocker.should_block(&url, &page, kind)).unwrap_or(false) {
+                let response = env.CreateWebResourceResponse(
+                    None::<&IStream>,
+                    403,
+                    &HSTRING::from("Blocked"),
+                    &HSTRING::from(""),
+                )?;
+                args.SetResponse(&response)?;
+                browser.with_list(|list| list.update(id, |tab| tab.blocked += 1));
+                browser::emit_tabs_soon(&handle);
+            }
+            Ok(())
+        })),
+        &mut token,
+    )?;
+
     Ok(())
 }
 
@@ -482,7 +564,7 @@ unsafe fn create(app: &AppHandle, id: u32) -> Result<ICoreWebView2, AppError> {
     }
     let core = controller.CoreWebView2().map_err(internal)?;
     harden(&core).map_err(internal)?;
-    wire(app, id, &controller, &core).map_err(internal)?;
+    wire(app, id, &env, &controller, &core).map_err(internal)?;
     engine(|e| e.tabs.insert(id, LiveTab { container, controller, core: core.clone() }));
     layout(app);
     Ok(core)
