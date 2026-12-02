@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { api, type ProfileInfo } from "../api";
 import { browserApi, type TabsSnapshot } from "../browser/api";
+import BlockingSettings from "../browser/BlockingSettings";
 import Sidebar from "../browser/Sidebar";
 import Toolbar from "../browser/Toolbar";
 import Home from "./Home";
@@ -14,7 +15,7 @@ type Props = {
 type View = "page" | "settings";
 
 export default function Browser({ profile, onProfileChange, onLocked }: Props) {
-  const [snapshot, setSnapshot] = useState<TabsSnapshot>({ tabs: [], active: null });
+  const [snapshot, setSnapshot] = useState<TabsSnapshot>({ tabs: [], active: null, sites_off: [], held: [] });
   const [view, setView] = useState<View>("page");
   const [collapsed, setCollapsed] = useState(false);
   // A wish to put the cursor in the address bar: of tab `tab`, or of whichever tab is active.
@@ -25,6 +26,14 @@ export default function Browser({ profile, onProfileChange, onLocked }: Props) {
   activeRef.current = snapshot.active;
 
   const activeTab = snapshot.tabs.find((tab) => tab.id === snapshot.active) ?? null;
+  const httpWarning = view === "page" ? (activeTab?.http_warning ?? null) : null;
+  const warningHost = (() => {
+    try {
+      return httpWarning ? new URL(httpWarning).host : "";
+    } catch {
+      return httpWarning ?? "";
+    }
+  })();
 
   function focusAddress(tab: number | null = null) {
     setView("page");
@@ -87,9 +96,10 @@ export default function Browser({ profile, onProfileChange, onLocked }: Props) {
   }, []);
 
   // The native tab covers the page area, so it must be hidden while the app's UI needs it.
+  const pageVisible = view === "page" && httpWarning === null;
   useEffect(() => {
-    void browserApi.setPageVisible(view === "page");
-  }, [view]);
+    void browserApi.setPageVisible(pageVisible);
+  }, [pageVisible]);
 
   // The same shortcuts a page handles (see policy::shortcut), for when focus is in the app UI.
   useEffect(() => {
@@ -125,12 +135,13 @@ export default function Browser({ profile, onProfileChange, onLocked }: Props) {
         tabs={snapshot.tabs}
         active={snapshot.active}
         collapsed={collapsed}
+        held={snapshot.held}
         onToggleCollapsed={() => setCollapsed((value) => !value)}
         onSettings={() => setView("settings")}
         onLock={() => void lock()}
       />
       <div className="browser-main">
-        <Toolbar key={activeTab?.id ?? "none"} tab={activeTab} addressRef={addressRef} />
+        <Toolbar key={activeTab?.id ?? "none"} tab={activeTab} addressRef={addressRef} sitesOff={snapshot.sites_off} />
         <div className="page-area" ref={pageRef}>
           {view === "settings" && (
             <div className="settings-view">
@@ -138,7 +149,25 @@ export default function Browser({ profile, onProfileChange, onLocked }: Props) {
                 Back to browsing
               </button>
               <Home profile={profile} onProfileChange={onProfileChange} onLocked={onLocked} />
+              <BlockingSettings />
             </div>
+          )}
+          {httpWarning !== null && activeTab && (
+            <section className="http-warning" role="alert">
+              <h2>No secure connection</h2>
+              <p>
+                {warningHost} could not be loaded over HTTPS. Over plain HTTP, anyone on the network
+                between you and the site can see and change what is sent.
+              </p>
+              <div className="row">
+                <button type="button" onClick={() => void browserApi.dismissHttpWarning(activeTab.id)}>
+                  Cancel
+                </button>
+                <button type="button" className="danger" onClick={() => void browserApi.allowHttp(activeTab.id)}>
+                  Continue with HTTP
+                </button>
+              </div>
+            </section>
           )}
           {view === "page" && activeTab?.url === "" && (
             <p className="start-page">Type an address or a search above.</p>

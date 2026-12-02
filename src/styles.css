@@ -54,3 +54,11 @@ button:disabled { opacity: 0.5; cursor: default; }
 .start-page { color: #a8aebb; text-align: center; margin-top: 20vh; }
 .settings-view { padding: 16px 24px; }
 .settings-view main { padding-top: 16px; }
+.toolbar .blocking { white-space: nowrap; font-variant-numeric: tabular-nums; }
+.toolbar .blocking.off { color: #ffd43b; border-color: #ffd43b; }
+.held-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; max-height: 30vh; overflow-y: auto; }
+.held-list button { width: 100%; text-align: left; }
+.held-open { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.http-warning { max-width: 520px; margin: 15vh auto 0; padding: 0 24px; }
+.http-warning h2 { margin: 0 0 8px; }
+.blocking-settings { max-width: 520px; margin-top: 24px; }

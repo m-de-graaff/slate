@@ -9,11 +9,26 @@ export type TabInfo = {
   can_go_back: boolean;
   can_go_forward: boolean;
   audible: boolean;
+  /** Registrable domain of `url`, or "" when there is none. */
+  site: string;
+  /** Requests blocked since the tab last started loading a page. */
+  blocked: number;
+  /** The plain-HTTP address waiting for the user's decision, or null. */
+  http_warning: string | null;
 };
 
-export type TabsSnapshot = { tabs: TabInfo[]; active: number | null };
+export type TabsSnapshot = {
+  tabs: TabInfo[];
+  active: number | null;
+  /** Sites where blocking is switched off. */
+  sites_off: string[];
+  /** Addresses of windows pages tried to open. */
+  held: string[];
+};
 
-export type Bounds = { x: number; y: number; width: number; height: number };
+export type BlockingStatus = { ready: boolean; fetched_at: number | null };
+
+export type Bounds ={ x: number; y: number; width: number; height: number };
 
 export const browserApi = {
   tabs: () => invoke<TabsSnapshot>("browser_tabs"),
@@ -28,6 +43,14 @@ export const browserApi = {
   stop: (id: number) => invoke<void>("browser_stop", { id }),
   setBounds: (bounds: Bounds) => invoke<void>("browser_set_bounds", bounds),
   setPageVisible: (visible: boolean) => invoke<void>("browser_set_page_visible", { visible }),
+  setSiteBlocking: (id: number, enabled: boolean) =>
+    invoke<void>("browser_set_site_blocking", { id, enabled }),
+  openHeld: (url: string) => invoke<number>("browser_open_held", { url }),
+  clearHeld: () => invoke<void>("browser_clear_held"),
+  allowHttp: (id: number) => invoke<void>("browser_allow_http", { id }),
+  dismissHttpWarning: (id: number) => invoke<void>("browser_dismiss_http_warning", { id }),
+  blockingStatus: () => invoke<BlockingStatus>("blocking_status"),
+  updateLists: () => invoke<BlockingStatus>("blocking_update"),
   onTabsChanged: (handler: (snapshot: TabsSnapshot) => void): Promise<UnlistenFn> =>
     listen<TabsSnapshot>("tabs-changed", (event) => handler(event.payload)),
   onFocusAddress: (handler: () => void): Promise<UnlistenFn> =>

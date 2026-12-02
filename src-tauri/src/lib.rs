@@ -36,6 +36,7 @@ pub fn run() {
             let hotkey = state.settings().panic_hotkey;
             app.manage(state);
             app.manage(Browser::new(&data_root));
+            browser::start_blocker(app.handle());
             // A hotkey already taken by another program must not stop the app starting.
             let _ = app.global_shortcut().register(hotkey.as_str());
             lockwatch::spawn(app.handle().clone());
@@ -80,6 +81,13 @@ pub fn run() {
             browser::commands::browser_stop,
             browser::commands::browser_set_bounds,
             browser::commands::browser_set_page_visible,
+            browser::commands::browser_set_site_blocking,
+            browser::commands::browser_open_held,
+            browser::commands::browser_clear_held,
+            browser::commands::browser_allow_http,
+            browser::commands::browser_dismiss_http_warning,
+            browser::commands::blocking_status,
+            browser::commands::blocking_update,
         ])
         .build(tauri::generate_context!())
         .expect("error while building Slate");

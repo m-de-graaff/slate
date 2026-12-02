@@ -1,9 +1,11 @@
+import { useState } from "react";
 import { browserApi, type TabInfo } from "./api";
 
 type Props = {
   tabs: TabInfo[];
   active: number | null;
   collapsed: boolean;
+  held: string[];
   onToggleCollapsed: () => void;
   onSettings: () => void;
   onLock: () => void;
@@ -18,10 +20,13 @@ export default function Sidebar({
   tabs,
   active,
   collapsed,
+  held,
   onToggleCollapsed,
   onSettings,
   onLock,
 }: Props) {
+  const [showHeld, setShowHeld] = useState(false);
+  const heldLabel = held.length === 1 ? "1 popup held" : `${held.length} popups held`;
   return (
     <aside className="sidebar">
       <button
@@ -69,6 +74,46 @@ export default function Sidebar({
       >
         <span aria-hidden="true">{collapsed ? "+" : "+ New tab"}</span>
       </button>
+      {held.length > 0 && (
+        <button
+          type="button"
+          className="sidebar-action"
+          aria-label={heldLabel}
+          aria-expanded={showHeld && !collapsed}
+          onClick={() => {
+            if (collapsed) {
+              onToggleCollapsed();
+              setShowHeld(true);
+            } else {
+              setShowHeld((value) => !value);
+            }
+          }}
+        >
+          <span aria-hidden="true">{collapsed ? held.length : heldLabel}</span>
+        </button>
+      )}
+      {held.length > 0 && showHeld && !collapsed && (
+        <ul className="held-list" aria-label="Held popups">
+          {held.map((url) => (
+            <li key={url}>
+              <button
+                type="button"
+                className="held-open"
+                aria-label={`Open ${url}`}
+                title={url}
+                onClick={() => void browserApi.openHeld(url)}
+              >
+                <span aria-hidden="true">{url}</span>
+              </button>
+            </li>
+          ))}
+          <li>
+            <button type="button" aria-label="Clear held popups" onClick={() => void browserApi.clearHeld()}>
+              <span aria-hidden="true">Clear</span>
+            </button>
+          </li>
+        </ul>
+      )}
       <div className="sidebar-spacer" />
       <button type="button" className="sidebar-action" aria-label="Settings" onClick={onSettings}>
         <span aria-hidden="true">{collapsed ? "⚙" : "Settings"}</span>

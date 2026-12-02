@@ -1,7 +1,6 @@
 use tauri::{AppHandle, State};
 
-use crate::browser::model::TabsSnapshot;
-use crate::browser::{self, Browser};
+use crate::browser::{self, BlockingStatus, Browser, BrowserSnapshot};
 use crate::error::AppError;
 use crate::state::AppState;
 
@@ -12,8 +11,8 @@ fn require_session(state: &AppState) -> CmdResult<()> {
 }
 
 #[tauri::command]
-pub fn browser_tabs(browser: State<'_, Browser>) -> TabsSnapshot {
-    browser.snapshot()
+pub fn browser_tabs(browser: State<'_, Browser>) -> BrowserSnapshot {
+    browser.full_snapshot()
 }
 
 // `async` attribute (here and on `browser_navigate`): a plain command runs on the main thread
@@ -39,6 +38,52 @@ pub fn browser_navigate(
 ) -> CmdResult<()> {
     require_session(&state)?;
     browser::navigate(&app, id, &input)
+}
+
+#[tauri::command]
+pub fn browser_set_site_blocking(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: u32,
+    enabled: bool,
+) -> CmdResult<()> {
+    require_session(&state)?;
+    browser::set_site_blocking(&app, id, enabled)
+}
+
+// `async` for the reason given above `browser_open`.
+#[tauri::command(async)]
+pub fn browser_open_held(app: AppHandle, state: State<'_, AppState>, url: String) -> CmdResult<u32> {
+    require_session(&state)?;
+    browser::open_held(&app, &url)
+}
+
+#[tauri::command]
+pub fn browser_clear_held(app: AppHandle) {
+    browser::clear_held(&app);
+}
+
+#[tauri::command(async)]
+pub fn browser_allow_http(app: AppHandle, state: State<'_, AppState>, id: u32) -> CmdResult<()> {
+    require_session(&state)?;
+    browser::allow_http(&app, id)
+}
+
+#[tauri::command]
+pub fn browser_dismiss_http_warning(app: AppHandle, id: u32) {
+    browser::dismiss_http_warning(&app, id);
+}
+
+#[tauri::command]
+pub fn blocking_status(app: AppHandle) -> BlockingStatus {
+    browser::blocking_status(&app)
+}
+
+// `async`: this downloads and parses, which must not happen on the main thread.
+#[tauri::command(async)]
+pub fn blocking_update(app: AppHandle, state: State<'_, AppState>) -> CmdResult<BlockingStatus> {
+    require_session(&state)?;
+    browser::update_lists(&app)
 }
 
 #[tauri::command]

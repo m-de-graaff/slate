@@ -22,6 +22,10 @@ vi.mock("../browser/api", () => ({
     stop: vi.fn(),
     setBounds: vi.fn(),
     setPageVisible: vi.fn(),
+    allowHttp: vi.fn(),
+    dismissHttpWarning: vi.fn(),
+    blockingStatus: vi.fn().mockResolvedValue({ ready: true, fetched_at: null }),
+    updateLists: vi.fn(),
     onTabsChanged: vi.fn(async (handler: (snapshot: TabsSnapshot) => void) => {
       tabsHandler = handler;
       return () => {};
@@ -52,14 +56,21 @@ const oneTab: TabsSnapshot = {
       can_go_back: false,
       can_go_forward: false,
       audible: false,
+      site: "example.com",
+      blocked: 0,
+      http_warning: null,
     },
   ],
   active: 1,
+  sites_off: [],
+  held: [],
 };
 
 const blankTab: TabsSnapshot = {
-  tabs: [{ ...oneTab.tabs[0], url: "", title: "New tab" }],
+  tabs: [{ ...oneTab.tabs[0], url: "", site: "", title: "New tab" }],
   active: 1,
+  sites_off: [],
+  held: [],
 };
 
 function renderBrowser() {
@@ -75,6 +86,7 @@ beforeEach(() => {
   mockedBrowser.open.mockResolvedValue(1);
   mockedBrowser.setBounds.mockResolvedValue();
   mockedBrowser.setPageVisible.mockResolvedValue();
+  mockedBrowser.blockingStatus.mockResolvedValue({ ready: true, fetched_at: null });
   mockedApi.lock.mockResolvedValue();
   mockedApi.getSettings.mockResolvedValue({
     panic_hotkey: "Ctrl+Shift+F12",
@@ -85,7 +97,7 @@ beforeEach(() => {
 });
 
 test("opens a first tab when there are none", async () => {
-  mockedBrowser.tabs.mockResolvedValue({ tabs: [], active: null });
+  mockedBrowser.tabs.mockResolvedValue({ tabs: [], active: null, sites_off: [], held: [] });
   renderBrowser();
   await vi.waitFor(() => expect(mockedBrowser.open).toHaveBeenCalledTimes(1));
 });
@@ -112,7 +124,7 @@ test("follows tab changes from the backend", async () => {
   mockedBrowser.tabs.mockResolvedValue(oneTab);
   renderBrowser();
   await screen.findByRole("button", { name: "Example" });
-  act(() => tabsHandler?.({ tabs: [{ ...oneTab.tabs[0], title: "Renamed" }], active: 1 }));
+  act(() => tabsHandler?.({ tabs: [{ ...oneTab.tabs[0], title: "Renamed" }], active: 1, sites_off: [], held: [] }));
   expect(screen.getByRole("button", { name: "Renamed" })).toBeInTheDocument();
 });
 
@@ -174,8 +186,10 @@ test("the sidebar collapses and expands", async () => {
 });
 
 const twoTabs: TabsSnapshot = {
-  tabs: [oneTab.tabs[0], { ...oneTab.tabs[0], id: 2, url: "", title: "New tab" }],
+  tabs: [oneTab.tabs[0], { ...oneTab.tabs[0], id: 2, url: "", site: "", title: "New tab" }],
   active: 2,
+  sites_off: [],
+  held: [],
 };
 
 test("Ctrl+T focuses the new tab's address bar even when the tab list arrives later", async () => {
@@ -214,4 +228,33 @@ test("a focus request for a tab that is no longer active is dropped", async () =
   expect(screen.getByLabelText("Address or search")).not.toHaveFocus();
   act(() => tabsHandler?.(twoTabs));
   expect(screen.getByLabelText("Address or search")).not.toHaveFocus();
+});
+
+test("an HTTP warning covers the page and offers to continue or cancel", async () => {
+  const warned: TabsSnapshot = {
+    ...oneTab,
+    tabs: [{ ...oneTab.tabs[0], http_warning: "http://old.example/page" }],
+  };
+  mockedBrowser.tabs.mockResolvedValue(warned);
+  render(<Browser profile={profile} onProfileChange={() => {}} onLocked={() => {}} />);
+  const warning = await screen.findByRole("alert");
+  expect(warning).toHaveTextContent("old.example");
+  expect(mockedBrowser.setPageVisible).toHaveBeenLastCalledWith(false);
+  await userEvent.click(screen.getByRole("button", { name: "Continue with HTTP" }));
+  expect(mockedBrowser.allowHttp).toHaveBeenCalledWith(1);
+  await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  expect(mockedBrowser.dismissHttpWarning).toHaveBeenCalledWith(1);
+});
+
+test("the page comes back when the warning is gone", async () => {
+  const warned: TabsSnapshot = {
+    ...oneTab,
+    tabs: [{ ...oneTab.tabs[0], http_warning: "http://old.example/page" }],
+  };
+  mockedBrowser.tabs.mockResolvedValue(warned);
+  render(<Browser profile={profile} onProfileChange={() => {}} onLocked={() => {}} />);
+  await screen.findByRole("alert");
+  act(() => tabsHandler?.(oneTab));
+  expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  expect(mockedBrowser.setPageVisible).toHaveBeenLastCalledWith(true);
 });

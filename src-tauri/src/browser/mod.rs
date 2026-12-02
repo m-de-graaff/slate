@@ -1,23 +1,28 @@
 //! The browser: a list of tabs (`model`), the rules for addresses (`policy`), and the WebView2
 //! engine that renders them (`engine`). Functions here are safe to call from any thread.
 
+pub mod blocker;
 pub mod commands;
 mod engine;
+pub mod filters;
 pub mod model;
 pub mod policy;
 #[cfg(debug_assertions)]
 pub mod selftest;
 
+use std::collections::HashSet;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{mpsc, Mutex, OnceLock};
+use std::sync::{mpsc, Mutex, MutexGuard, OnceLock};
 use std::thread::{self, ThreadId};
 use std::time::Duration;
 
+use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager};
 
+use crate::db;
 use crate::error::AppError;
 use crate::state::AppState;
 use model::{Rect, TabList, TabsSnapshot};
@@ -45,11 +50,32 @@ pub fn on_main<T: Send + 'static>(
     rx.recv_timeout(Duration::from_secs(60)).ok()
 }
 
+fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// Everything the UI draws the browser from.
+#[derive(Clone, Debug, Serialize)]
+pub struct BrowserSnapshot {
+    #[serde(flatten)]
+    pub tabs: TabsSnapshot,
+    /// Sites where the user switched blocking off, sorted.
+    pub sites_off: Vec<String>,
+    /// Addresses of windows that pages tried to open and that are waiting for the user.
+    pub held: Vec<String>,
+}
+
 pub struct Browser {
     list: Mutex<TabList>,
+    /// Sites with blocking switched off. `None` until loaded for the open session.
+    sites_off: Mutex<Option<HashSet<String>>>,
+    held: Mutex<Vec<String>>,
+    http_allowed: Mutex<HashSet<String>>,
     bounds: Mutex<Rect>,
     page_visible: AtomicBool,
     work_root: PathBuf,
+    data_root: PathBuf,
+    blocker_ready: AtomicBool,
     /// Counts shutdowns. A page whose creation straddles one must not be kept.
     generation: AtomicU64,
 }
@@ -62,11 +88,25 @@ impl Browser {
         let _ = fs::remove_dir_all(&work_root);
         Self {
             list: Mutex::new(TabList::default()),
+            sites_off: Mutex::new(None),
+            held: Mutex::new(Vec::new()),
+            http_allowed: Mutex::new(HashSet::new()),
             bounds: Mutex::new(Rect::default()),
             page_visible: AtomicBool::new(true),
             work_root,
+            data_root: data_root.to_path_buf(),
+            blocker_ready: AtomicBool::new(false),
             generation: AtomicU64::new(0),
         }
+    }
+
+    pub fn data_root(&self) -> &Path {
+        &self.data_root
+    }
+
+    /// True once a filter engine is installed. Until then nothing is blocked.
+    pub fn blocker_ready(&self) -> bool {
+        self.blocker_ready.load(Ordering::Relaxed)
     }
 
     pub fn with_list<T>(&self, f: impl FnOnce(&mut TabList) -> T) -> T {
@@ -75,6 +115,29 @@ impl Browser {
 
     pub fn snapshot(&self) -> TabsSnapshot {
         self.with_list(|list| list.snapshot())
+    }
+
+    pub fn full_snapshot(&self) -> BrowserSnapshot {
+        let mut sites_off: Vec<String> = locked(&self.sites_off).iter().flatten().cloned().collect();
+        sites_off.sort();
+        let held = locked(&self.held).clone();
+        BrowserSnapshot { tabs: self.snapshot(), sites_off, held }
+    }
+
+    /// True if the user switched blocking off for the site of `page_url`.
+    pub fn blocking_off_for(&self, page_url: &str) -> bool {
+        let Some(site) = blocker::site_of(page_url) else { return false };
+        locked(&self.sites_off).as_ref().is_some_and(|sites| sites.contains(&site))
+    }
+
+    /// Remembers a window a page asked for. Safe from an event handler.
+    pub fn hold_popup(&self, url: &str) {
+        policy::push_held(&mut locked(&self.held), url);
+    }
+
+    /// See `policy::https_upgrade`; hosts the user allowed this session are left alone.
+    pub fn https_upgrade(&self, url: &str) -> Option<String> {
+        policy::https_upgrade(url, &locked(&self.http_allowed))
     }
 
     pub fn media_active(&self) -> bool {
@@ -100,7 +163,157 @@ impl Browser {
 }
 
 pub fn emit_tabs(app: &AppHandle) {
-    let _ = app.emit("tabs-changed", app.state::<Browser>().snapshot());
+    let _ = app.emit("tabs-changed", app.state::<Browser>().full_snapshot());
+}
+
+static EMIT_PENDING: AtomicBool = AtomicBool::new(false);
+
+/// Like `emit_tabs`, but many calls in a quarter of a second become one event. For changes that
+/// arrive in bursts, such as the blocked-request count.
+pub fn emit_tabs_soon(app: &AppHandle) {
+    if EMIT_PENDING.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let app = app.clone();
+    thread::spawn(move || {
+        thread::sleep(Duration::from_millis(250));
+        EMIT_PENDING.store(false, Ordering::SeqCst);
+        emit_tabs(&app);
+    });
+}
+
+/// Builds a filter engine from `lists` and installs it. Parsing is slow (about a second for
+/// the real lists): never call this on the main thread.
+pub fn rebuild_blocker(app: &AppHandle, lists: Vec<String>) -> bool {
+    let texts: Vec<&str> = lists.iter().map(String::as_str).collect();
+    let bytes = blocker::Blocker::from_lists(&texts).serialize();
+    let installed = on_main(app, move || engine::install_blocker(&bytes)).unwrap_or(false);
+    if installed {
+        app.state::<Browser>().blocker_ready.store(true, Ordering::Relaxed);
+    }
+    installed
+}
+
+/// Loads the filter lists in the background. Call once at startup.
+pub fn start_blocker(app: &AppHandle) {
+    let app = app.clone();
+    thread::spawn(move || {
+        let (lists, _) = filters::load(app.state::<Browser>().data_root());
+        rebuild_blocker(&app, lists);
+    });
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct BlockingStatus {
+    /// False until the filter engine has been built after launch.
+    pub ready: bool,
+    /// When the lists in use were fetched, in seconds since 1970. `None` for the built-in ones.
+    pub fetched_at: Option<u64>,
+}
+
+pub fn blocking_status(app: &AppHandle) -> BlockingStatus {
+    let browser = app.state::<Browser>();
+    BlockingStatus { ready: browser.blocker_ready(), fetched_at: filters::load(browser.data_root()).1 }
+}
+
+/// Downloads fresh lists and rebuilds the filter engine. Slow: never call on the main thread.
+pub fn update_lists(app: &AppHandle) -> Result<BlockingStatus, AppError> {
+    let data_root = app.state::<Browser>().data_root().to_path_buf();
+    filters::update(&data_root)?;
+    let (lists, _) = filters::load(&data_root);
+    if !rebuild_blocker(app, lists) {
+        return Err(AppError::UpdateFailed);
+    }
+    Ok(blocking_status(app))
+}
+
+/// Where the profile keeps the sites with blocking switched off: a JSON array of site names.
+const SITES_OFF_KEY: &str = "blocking_off_sites";
+
+/// Reads the open session's switched-off sites, once per session. An ephemeral session starts
+/// with none. Does nothing while locked.
+fn load_sites_off(app: &AppHandle) {
+    let browser = app.state::<Browser>();
+    if locked(&browser.sites_off).is_some() {
+        return;
+    }
+    let stored = app.state::<AppState>().with_session(|session| Ok(db::get_meta(session.db(), SITES_OFF_KEY)?));
+    let Ok(stored) = stored else { return };
+    let sites: HashSet<String> = stored
+        .and_then(|json| serde_json::from_str::<Vec<String>>(&json).ok())
+        .unwrap_or_default()
+        .into_iter()
+        .collect();
+    locked(&browser.sites_off).get_or_insert(sites);
+}
+
+/// Switches blocking on or off for the site shown in tab `id`, remembers it in the profile and
+/// reloads the tab.
+pub fn set_site_blocking(app: &AppHandle, id: u32, enabled: bool) -> Result<(), AppError> {
+    let browser = app.state::<Browser>();
+    let site = browser
+        .with_list(|list| list.get(id).map(|tab| tab.site.clone()))
+        .ok_or(AppError::NoSuchTab)?;
+    if site.is_empty() {
+        return Err(AppError::InvalidAddress);
+    }
+    load_sites_off(app);
+    let json = {
+        let mut guard = locked(&browser.sites_off);
+        let sites = guard.as_mut().ok_or(AppError::Locked)?;
+        if enabled {
+            sites.remove(&site);
+        } else {
+            sites.insert(site);
+        }
+        let mut sorted: Vec<&String> = sites.iter().collect();
+        sorted.sort();
+        serde_json::to_string(&sorted).map_err(|e| AppError::Internal(e.to_string()))?
+    };
+    app.state::<AppState>().with_session(|session| Ok(db::set_meta(session.db(), SITES_OFF_KEY, &json)?))?;
+    on_main(app, move || engine::history(id, "reload"));
+    emit_tabs(app);
+    Ok(())
+}
+
+/// Opens a held popup as the active tab and takes it off the list.
+pub fn open_held(app: &AppHandle, url: &str) -> Result<u32, AppError> {
+    let browser = app.state::<Browser>();
+    let was_held = {
+        let mut held = locked(&browser.held);
+        let before = held.len();
+        held.retain(|existing| existing != url);
+        held.len() != before
+    };
+    if !was_held {
+        return Err(AppError::InvalidAddress);
+    }
+    let opened = open_tab(app, Some(url), true);
+    emit_tabs(app);
+    opened
+}
+
+pub fn clear_held(app: &AppHandle) {
+    locked(&app.state::<Browser>().held).clear();
+    emit_tabs(app);
+}
+
+/// The user chose plain HTTP for the address tab `id` is warning about: remember the host for
+/// this session and load it.
+pub fn allow_http(app: &AppHandle, id: u32) -> Result<(), AppError> {
+    let browser = app.state::<Browser>();
+    let url = browser
+        .with_list(|list| list.get(id).and_then(|tab| tab.http_warning.clone()))
+        .ok_or(AppError::NoSuchTab)?;
+    let host = policy::host_of(&url).ok_or(AppError::InvalidAddress)?;
+    locked(&browser.http_allowed).insert(host);
+    browser.with_list(|list| list.update(id, |tab| tab.http_warning = None));
+    navigate(app, id, &url)
+}
+
+pub fn dismiss_http_warning(app: &AppHandle, id: u32) {
+    app.state::<Browser>().with_list(|list| list.update(id, |tab| tab.http_warning = None));
+    emit_tabs(app);
 }
 
 /// Re-applies visibility and position of every tab, then tells the UI.
@@ -128,10 +341,12 @@ pub fn open_tab(app: &AppHandle, input: Option<&str>, activate: bool) -> Result<
 }
 
 pub fn navigate(app: &AppHandle, id: u32, input: &str) -> Result<(), AppError> {
+    load_sites_off(app);
     let url = policy::resolve_input(input).ok_or(AppError::InvalidAddress)?;
     let known = app.state::<Browser>().with_list(|list| {
         list.update(id, |tab| {
             tab.url = url.clone();
+            tab.site = blocker::site_of(&url).unwrap_or_default();
             tab.loading = true;
         })
     });
@@ -248,6 +463,9 @@ pub fn shutdown(app: &AppHandle) {
     let was_fullscreen = on_main(app, engine::was_fullscreen).unwrap_or(false);
     let work_dir = on_main(app, engine::close_all).flatten();
     app.state::<Browser>().with_list(|list| list.clear());
+    *locked(&app.state::<Browser>().sites_off) = None;
+    locked(&app.state::<Browser>().held).clear();
+    locked(&app.state::<Browser>().http_allowed).clear();
     emit_tabs(app);
     if was_fullscreen {
         if let Some(window) = app.get_webview_window("main") {
@@ -256,5 +474,35 @@ pub fn shutdown(app: &AppHandle) {
     }
     if let Some(dir) = work_dir {
         remove_dir_retrying(dir);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_snapshot_sent_to_the_ui_is_flat() {
+        let root = tempfile::tempdir().unwrap();
+        let browser = Browser::new(root.path());
+        browser.with_list(|list| list.open(true));
+        let json = serde_json::to_value(browser.full_snapshot()).unwrap();
+        assert_eq!(json["tabs"].as_array().unwrap().len(), 1);
+        assert_eq!(json["active"], 1);
+        assert_eq!(json["sites_off"], serde_json::json!([]));
+        assert_eq!(json["held"], serde_json::json!([]));
+    }
+
+    #[test]
+    fn switched_off_sites_decide_blocking_by_site_not_by_address() {
+        let root = tempfile::tempdir().unwrap();
+        let browser = Browser::new(root.path());
+        assert!(!browser.blocking_off_for("https://www.example.com/a"));
+        *locked(&browser.sites_off) = Some(HashSet::from(["example.com".to_string()]));
+        assert!(browser.blocking_off_for("https://www.example.com/a"));
+        assert!(browser.blocking_off_for("http://cdn.example.com:8080/"));
+        assert!(!browser.blocking_off_for("https://example.org/"));
+        assert!(!browser.blocking_off_for("about:blank"));
+        assert_eq!(browser.full_snapshot().sites_off, vec!["example.com".to_string()]);
     }
 }

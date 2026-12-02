@@ -6,6 +6,7 @@
 //! - The ENGINE mutex is never held across `wait_with_pump`.
 //! - Event handlers touch only the tab list, the counters and `emit`; the rest goes via `defer`.
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -22,18 +23,20 @@ use webview2_com::{
     DownloadStartingEventHandler, ExecuteScriptCompletedHandler, HistoryChangedEventHandler,
     IsDocumentPlayingAudioChangedEventHandler, NavigationCompletedEventHandler,
     NavigationStartingEventHandler, NewWindowRequestedEventHandler,
-    PermissionRequestedEventHandler, SourceChangedEventHandler,
+    PermissionRequestedEventHandler, SourceChangedEventHandler, WebResourceRequestedEventHandler,
 };
 use windows::core::{w, Interface, BOOL, HSTRING, PCWSTR, PWSTR};
 use windows::Win32::Foundation::{E_POINTER, E_UNEXPECTED, HWND, RECT};
+use windows::Win32::System::Com::IStream;
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL, VK_SHIFT};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DestroyWindow, GetClientRect, SetWindowPos, ShowWindow, HWND_TOP,
     SWP_SHOWWINDOW, SW_HIDE, WINDOW_EX_STYLE, WS_CHILD, WS_CLIPCHILDREN, WS_CLIPSIBLINGS,
 };
 
+use crate::browser::blocker::{self, Blocker, Kind};
 use crate::browser::model::Rect;
-use crate::browser::policy::{self, Shortcut};
+use crate::browser::policy::{self, PopupAction, Shortcut};
 use crate::browser::{self, Browser};
 use crate::crypto;
 use crate::error::AppError;
@@ -43,7 +46,7 @@ pub(super) static PERMISSIONS_DENIED: AtomicU32 = AtomicU32::new(0);
 pub(super) static DOWNLOADS_CANCELLED: AtomicU32 = AtomicU32::new(0);
 
 /// Edge features that contact Microsoft are switched off, and WebRTC may not reveal local
-/// addresses. Blocking and further hardening arrive in plan 2b.
+/// addresses. Requests are filtered per tab in `wire`.
 const BROWSER_ARGS: &str = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection \
     --force-webrtc-ip-handling-policy=disable_non_proxied_udp";
 
@@ -74,6 +77,34 @@ struct MainOnly<T>(T);
 unsafe impl<T> Send for MainOnly<T> {}
 
 static ENGINE: Mutex<Option<MainOnly<Engine>>> = Mutex::new(None);
+
+thread_local! {
+    /// The filter engine cannot move between threads, so it lives on the main thread only.
+    /// Every WebView2 event handler runs there too.
+    static BLOCKER: RefCell<Option<Blocker>> = const { RefCell::new(None) };
+}
+
+/// Main thread only. Replaces the filter engine with one rebuilt from `bytes`.
+pub(super) fn install_blocker(bytes: &[u8]) -> bool {
+    match Blocker::from_serialized(bytes) {
+        Some(blocker) => {
+            BLOCKER.with(|slot| *slot.borrow_mut() = Some(blocker));
+            true
+        }
+        None => false,
+    }
+}
+
+/// Main thread only. `None` until a filter engine has been installed.
+fn with_blocker<T>(f: impl FnOnce(&Blocker) -> T) -> Option<T> {
+    BLOCKER.with(|slot| slot.borrow().as_ref().map(f))
+}
+
+/// Debug only, main thread only. What the installed engine says about a script request.
+#[cfg(debug_assertions)]
+pub(super) fn would_block(url: &str, page_url: &str) -> Option<bool> {
+    with_blocker(|blocker| blocker.should_block(url, page_url, Kind::Script))
+}
 
 fn guard() -> MutexGuard<'static, Option<MainOnly<Engine>>> {
     ENGINE.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -158,7 +189,7 @@ unsafe fn make_controller(
     webview2_com::wait_with_pump(rx).map_err(|_| windows::core::Error::from(E_UNEXPECTED))?
 }
 
-/// No channel from page to app, and nothing that reports browsing to Microsoft.
+/// No channel from page to app, nothing that reports browsing to Microsoft, strict tracking prevention.
 unsafe fn harden(core: &ICoreWebView2) -> windows::core::Result<()> {
     let settings = core.Settings()?;
     settings.SetIsWebMessageEnabled(false)?;
@@ -168,6 +199,11 @@ unsafe fn harden(core: &ICoreWebView2) -> windows::core::Result<()> {
     settings4.SetIsPasswordAutosaveEnabled(false)?;
     settings4.SetIsGeneralAutofillEnabled(false)?;
     settings.cast::<ICoreWebView2Settings8>()?.SetIsReputationCheckingRequired(false)?;
+    // Edge's own tracker blocking, at its strictest, underneath the filter lists.
+    core.cast::<ICoreWebView2_13>()?
+        .Profile()?
+        .cast::<ICoreWebView2Profile3>()?
+        .SetPreferredTrackingPreventionLevel(COREWEBVIEW2_TRACKING_PREVENTION_LEVEL_STRICT)?;
     Ok(())
 }
 
@@ -190,6 +226,7 @@ unsafe fn sync(app: &AppHandle, id: u32, core: &ICoreWebView2) {
     app.state::<Browser>().with_list(|list| {
         list.update(id, |tab| {
             if !url.is_empty() && url != "about:blank" {
+                tab.site = blocker::site_of(&url).unwrap_or_default();
                 tab.url = url;
             }
             tab.title = if title.is_empty() { tab.url.clone() } else { title };
@@ -226,10 +263,41 @@ fn run_shortcut(app: &AppHandle, shortcut: Shortcut) {
     }
 }
 
+/// What kind of request this is, or `None` for the page's own document, which is never blocked.
+fn request_kind(context: COREWEBVIEW2_WEB_RESOURCE_CONTEXT, url: &str, main_nav: &str) -> Option<Kind> {
+    if context == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT {
+        return (blocker::strip_fragment(url) != main_nav).then_some(Kind::Subdocument);
+    }
+    Some(if context == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_SCRIPT {
+        Kind::Script
+    } else if context == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_STYLESHEET {
+        Kind::Stylesheet
+    } else if context == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_IMAGE {
+        Kind::Image
+    } else if context == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_MEDIA {
+        Kind::Media
+    } else if context == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_FONT {
+        Kind::Font
+    } else if context == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_XML_HTTP_REQUEST
+        || context == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_FETCH
+    {
+        Kind::Xhr
+    } else if context == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_PING
+        || context == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_CSP_VIOLATION_REPORT
+    {
+        Kind::Ping
+    } else if context == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_WEBSOCKET {
+        Kind::Websocket
+    } else {
+        Kind::Other
+    })
+}
+
 /// Registers every event handler for one tab.
 unsafe fn wire(
     app: &AppHandle,
     id: u32,
+    env: &ICoreWebView2Environment,
     controller: &ICoreWebView2Controller,
     core: &ICoreWebView2,
 ) -> windows::core::Result<()> {
@@ -243,7 +311,56 @@ unsafe fn wire(
             if !policy::is_allowed_navigation(&url) {
                 return args.SetCancel(true);
             }
-            handle.state::<Browser>().with_list(|list| list.update(id, |tab| tab.loading = true));
+            let browser = handle.state::<Browser>();
+            let (mut nav_id, mut redirected) = (0u64, BOOL(0));
+            let _ = args.NavigationId(&mut nav_id);
+            let _ = args.IsRedirected(&mut redirected);
+
+            // HTTPS first: a plain-HTTP load is cancelled and its HTTPS twin loaded instead.
+            if let Some(secure) = browser.https_upgrade(&url) {
+                args.SetCancel(true)?;
+                let sent_back = browser.with_list(|list| list.get(id).is_some_and(|tab| tab.is_upgraded_load(nav_id)));
+                if sent_back {
+                    // The HTTPS twin itself redirected to plain HTTP. Trying again would loop.
+                    browser.with_list(|list| {
+                        list.update(id, |tab| {
+                            tab.upgrade_failed();
+                            tab.loading = false;
+                        })
+                    });
+                } else {
+                    browser.with_list(|list| {
+                        list.update(id, |tab| {
+                            tab.upgrade_started(&url);
+                            tab.loading = true;
+                        })
+                    });
+                    defer(&handle, move |app| {
+                        if load(app, id, &secure).is_err() {
+                            app.state::<Browser>().with_list(|list| {
+                                list.update(id, |tab| {
+                                    tab.upgrade = None;
+                                    tab.loading = false;
+                                })
+                            });
+                            browser::emit_tabs(app);
+                        }
+                    });
+                }
+                browser::emit_tabs(&handle);
+                return Ok(());
+            }
+
+            browser.with_list(|list| {
+                list.update(id, |tab| {
+                    tab.navigation_started(nav_id);
+                    tab.loading = true;
+                    tab.main_nav = blocker::strip_fragment(&url).to_string();
+                    if !redirected.as_bool() {
+                        tab.blocked = 0;
+                    }
+                })
+            });
             browser::emit_tabs(&handle);
             Ok(())
         })),
@@ -252,8 +369,22 @@ unsafe fn wire(
 
     let handle = app.clone();
     core.add_NavigationCompleted(
-        &NavigationCompletedEventHandler::create(Box::new(move |sender, _args| {
-            handle.state::<Browser>().with_list(|list| list.update(id, |tab| tab.loading = false));
+        &NavigationCompletedEventHandler::create(Box::new(move |sender, args| {
+            let (mut nav_id, mut success) = (0u64, BOOL(0));
+            let mut status = COREWEBVIEW2_WEB_ERROR_STATUS(0);
+            if let Some(args) = &args {
+                let _ = args.NavigationId(&mut nav_id);
+                let _ = args.IsSuccess(&mut success);
+                let _ = args.WebErrorStatus(&mut status);
+            }
+            let cancelled = status == COREWEBVIEW2_WEB_ERROR_STATUS_OPERATION_CANCELED;
+            handle.state::<Browser>().with_list(|list| {
+                list.update(id, |tab| {
+                    tab.navigation_completed(nav_id, success.as_bool(), cancelled);
+                    // The end of a cancelled plain-HTTP load is not the end of loading.
+                    tab.loading = tab.awaiting_upgrade();
+                })
+            });
             if let Some(core) = sender {
                 sync(&handle, id, &core);
             }
@@ -295,8 +426,7 @@ unsafe fn wire(
         &mut token,
     )?;
 
-    // New windows never open by themselves. A user-initiated one to an allowed URL becomes a
-    // background tab; everything else is dropped. Plan 2b replaces this with the popup policy.
+    // A page never gets a window by asking. See `policy::popup_action`.
     let handle = app.clone();
     core.add_NewWindowRequested(
         &NewWindowRequestedEventHandler::create(Box::new(move |_sender, args| {
@@ -305,12 +435,21 @@ unsafe fn wire(
             let url = read_text(|p| args.Uri(p));
             let mut user_initiated = BOOL(0);
             let _ = args.IsUserInitiated(&mut user_initiated);
-            if user_initiated.as_bool() && policy::is_allowed_navigation(&url) && url != "about:blank" {
-                defer(&handle, move |app| {
+            let browser = handle.state::<Browser>();
+            let opener = browser.with_list(|list| list.get(id).map(|tab| tab.url.clone())).unwrap_or_default();
+            let filtered = !browser.blocking_off_for(&opener)
+                && with_blocker(|blocker| blocker.should_block(&url, &opener, Kind::Other)).unwrap_or(false);
+            match policy::popup_action(&url, blocker::same_site(&opener, &url), user_initiated.as_bool(), filtered) {
+                PopupAction::Drop => {
+                    POPUPS_DROPPED.fetch_add(1, Ordering::Relaxed);
+                }
+                PopupAction::OpenBackground => defer(&handle, move |app| {
                     let _ = browser::open_tab(app, Some(&url), false);
-                });
-            } else {
-                POPUPS_DROPPED.fetch_add(1, Ordering::Relaxed);
+                }),
+                PopupAction::Hold => {
+                    browser.hold_popup(&url);
+                    browser::emit_tabs(&handle);
+                }
             }
             Ok(())
         })),
@@ -385,6 +524,49 @@ unsafe fn wire(
         &mut token,
     )?;
 
+    // Every request of the page, its frames and its workers passes through here.
+    core.cast::<ICoreWebView2_22>()?.AddWebResourceRequestedFilterWithRequestSourceKinds(
+        &HSTRING::from("*"),
+        COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
+        COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_ALL,
+    )?;
+    let handle = app.clone();
+    let env = env.clone();
+    core.add_WebResourceRequested(
+        &WebResourceRequestedEventHandler::create(Box::new(move |_sender, args| {
+            let Some(args) = args else { return Ok(()) };
+            let request = args.Request()?;
+            let url = read_text(|p| request.Uri(p));
+            let mut context = COREWEBVIEW2_WEB_RESOURCE_CONTEXT(0);
+            args.ResourceContext(&mut context)?;
+            let browser = handle.state::<Browser>();
+            let Some((page, main_nav)) =
+                browser.with_list(|list| list.get(id).map(|tab| (tab.url.clone(), tab.main_nav.clone())))
+            else {
+                return Ok(());
+            };
+            let Some(kind) = request_kind(context, &url, &main_nav) else {
+                return Ok(());
+            };
+            if browser.blocking_off_for(&page) {
+                return Ok(());
+            }
+            if with_blocker(|blocker| blocker.should_block(&url, &page, kind)).unwrap_or(false) {
+                let response = env.CreateWebResourceResponse(
+                    None::<&IStream>,
+                    403,
+                    &HSTRING::from("Blocked"),
+                    &HSTRING::from(""),
+                )?;
+                args.SetResponse(&response)?;
+                browser.with_list(|list| list.update(id, |tab| tab.blocked += 1));
+                browser::emit_tabs_soon(&handle);
+            }
+            Ok(())
+        })),
+        &mut token,
+    )?;
+
     Ok(())
 }
 
@@ -451,7 +633,7 @@ unsafe fn create(app: &AppHandle, id: u32) -> Result<ICoreWebView2, AppError> {
     }
     let core = controller.CoreWebView2().map_err(internal)?;
     harden(&core).map_err(internal)?;
-    wire(app, id, &controller, &core).map_err(internal)?;
+    wire(app, id, &env, &controller, &core).map_err(internal)?;
     engine(|e| e.tabs.insert(id, LiveTab { container, controller, core: core.clone() }));
     layout(app);
     Ok(core)
@@ -631,4 +813,19 @@ pub(super) fn is_visible(app: &AppHandle, id: u32) -> Option<bool> {
 #[cfg(debug_assertions)]
 pub(super) fn live_count() -> usize {
     engine(|e| e.tabs.len())
+}
+
+/// Debug only. Whether the profile of tab `id` uses strict tracking prevention.
+#[cfg(debug_assertions)]
+pub(super) fn tracking_is_strict(app: &AppHandle, id: u32) -> Option<bool> {
+    browser::on_main(app, move || {
+        let core = engine(|e| e.tabs.get(&id).map(|t| t.core.clone()))?;
+        let mut level = COREWEBVIEW2_TRACKING_PREVENTION_LEVEL(0);
+        unsafe {
+            let profile = core.cast::<ICoreWebView2_13>().ok()?.Profile().ok()?;
+            profile.cast::<ICoreWebView2Profile3>().ok()?.PreferredTrackingPreventionLevel(&mut level).ok()?;
+        }
+        Some(level == COREWEBVIEW2_TRACKING_PREVENTION_LEVEL_STRICT)
+    })
+    .flatten()
 }

@@ -1,3 +1,7 @@
+use std::collections::HashSet;
+
+use url::{Host, Url};
+
 pub const SEARCH_URL: &str = "https://duckduckgo.com/?q=";
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -26,9 +30,38 @@ fn has_other_scheme(text: &str) -> bool {
     looks_like_scheme && !scheme.contains('.') && !looks_like_port && !scheme.eq_ignore_ascii_case("localhost")
 }
 
+/// True for names that always mean this machine.
+pub fn is_local_name(host: &str) -> bool {
+    let host = host.to_ascii_lowercase();
+    host == "localhost" || host.ends_with(".localhost") || host.starts_with("127.")
+}
+
 fn is_local_host(text: &str) -> bool {
-    let host = text.split(['/', ':']).next().unwrap_or("");
-    host.eq_ignore_ascii_case("localhost") || host.starts_with("127.")
+    is_local_name(text.split(['/', ':']).next().unwrap_or(""))
+}
+
+/// The host of a URL, in lower case.
+pub fn host_of(url: &str) -> Option<String> {
+    Url::parse(url).ok()?.host_str().map(str::to_ascii_lowercase)
+}
+
+/// The `https://` address to load instead of `url`, when `url` is plain HTTP to another
+/// machine and the user has not allowed plain HTTP for its host.
+pub fn https_upgrade(url: &str, allowed_hosts: &HashSet<String>) -> Option<String> {
+    let mut parsed = Url::parse(url).ok()?;
+    if parsed.scheme() != "http" {
+        return None;
+    }
+    let local = match parsed.host()? {
+        Host::Domain(name) => is_local_name(name),
+        Host::Ipv4(ip) => ip.is_loopback(),
+        Host::Ipv6(ip) => ip.is_loopback(),
+    };
+    if local || allowed_hosts.contains(&parsed.host_str()?.to_ascii_lowercase()) {
+        return None;
+    }
+    parsed.set_scheme("https").ok()?;
+    Some(parsed.to_string())
 }
 
 fn looks_like_host(text: &str) -> bool {
@@ -73,6 +106,40 @@ pub fn resolve_input(input: &str) -> Option<String> {
 /// The only URLs a tab may load. Checked again on every navigation the page itself starts.
 pub fn is_allowed_navigation(url: &str) -> bool {
     has_http_scheme(url) || url == "about:blank"
+}
+
+/// How many held popups are remembered. Older ones fall off.
+pub const MAX_HELD: usize = 20;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum PopupAction {
+    /// Forget it.
+    Drop,
+    /// Open it as a tab without switching to it.
+    OpenBackground,
+    /// Keep its address for the user to open or clear.
+    Hold,
+}
+
+/// What to do when a page asks for a new window.
+pub fn popup_action(target: &str, same_site: bool, user_initiated: bool, filter_blocked: bool) -> PopupAction {
+    if !is_allowed_navigation(target) || target == "about:blank" || filter_blocked {
+        PopupAction::Drop
+    } else if same_site && user_initiated {
+        PopupAction::OpenBackground
+    } else {
+        PopupAction::Hold
+    }
+}
+
+/// Adds `url` as the newest held popup.
+pub fn push_held(held: &mut Vec<String>, url: &str) {
+    held.retain(|existing| existing != url);
+    held.push(url.to_string());
+    if held.len() > MAX_HELD {
+        let excess = held.len() - MAX_HELD;
+        held.drain(..excess);
+    }
 }
 
 /// Maps a key pressed inside a page to a browser action. Virtual-key codes are Windows VK_*.
@@ -153,6 +220,66 @@ mod tests {
         for url in ["file:///C:/x", "edge://settings", "chrome://gpu", "javascript:1", "data:text/html,x", "ms-settings:", ""] {
             assert!(!is_allowed_navigation(url), "{url} was allowed");
         }
+    }
+
+    #[test]
+    fn popups_never_open_by_themselves() {
+        use PopupAction::*;
+        let url = "https://example.com/next";
+        // (target, same site, user clicked, on a filter list) -> action
+        assert_eq!(popup_action(url, true, true, false), OpenBackground);
+        assert_eq!(popup_action(url, false, true, false), Hold);
+        assert_eq!(popup_action(url, true, false, false), Hold);
+        assert_eq!(popup_action(url, false, false, false), Hold);
+        assert_eq!(popup_action(url, true, true, true), Drop);
+        assert_eq!(popup_action("about:blank", true, true, false), Drop);
+        assert_eq!(popup_action("javascript:alert(1)", true, true, false), Drop);
+        assert_eq!(popup_action("", true, true, false), Drop);
+    }
+
+    #[test]
+    fn the_held_list_is_short_and_has_no_duplicates() {
+        let mut held = Vec::new();
+        push_held(&mut held, "https://a.example/");
+        push_held(&mut held, "https://b.example/");
+        push_held(&mut held, "https://a.example/");
+        assert_eq!(held, ["https://b.example/", "https://a.example/"]);
+        for n in 0..MAX_HELD + 5 {
+            push_held(&mut held, &format!("https://n{n}.example/"));
+        }
+        assert_eq!(held.len(), MAX_HELD);
+        assert_eq!(held.last().unwrap(), &format!("https://n{}.example/", MAX_HELD + 4));
+        assert!(!held.contains(&"https://a.example/".to_string()));
+    }
+
+    #[test]
+    fn plain_http_is_upgraded_except_on_this_machine_or_when_allowed() {
+        use std::collections::HashSet;
+        let none = HashSet::new();
+        assert_eq!(https_upgrade("http://example.com/a?b=1#c", &none).unwrap(), "https://example.com/a?b=1#c");
+        assert_eq!(https_upgrade("http://Example.com:8080/", &none).unwrap(), "https://example.com:8080/");
+        for local in ["http://localhost:3000/", "http://app.localhost/", "http://127.0.0.1:8080/x", "http://[::1]:9/"] {
+            assert_eq!(https_upgrade(local, &none), None, "{local}");
+        }
+        assert_eq!(https_upgrade("https://example.com/", &none), None);
+        assert_eq!(https_upgrade("about:blank", &none), None);
+        assert_eq!(https_upgrade("not a url", &none), None);
+        let allowed = HashSet::from(["example.com".to_string()]);
+        assert_eq!(https_upgrade("http://example.com/a", &allowed), None);
+        assert!(https_upgrade("http://www.example.com/a", &allowed).is_some(), "allowing is per host");
+    }
+
+    #[test]
+    fn hosts_are_read_in_lower_case() {
+        assert_eq!(host_of("http://Example.COM:81/x").unwrap(), "example.com");
+        assert_eq!(host_of("about:blank"), None);
+    }
+
+    #[test]
+    fn names_under_localhost_are_local() {
+        assert_eq!(resolve_input("app.localhost:3000/x").unwrap(), "http://app.localhost:3000/x");
+        assert!(is_local_name("LOCALHOST") && is_local_name("a.b.localhost") && is_local_name("127.9.9.9"));
+        assert!(!is_local_name("localhost.example.com") && !is_local_name("notlocalhost"));
     }
 
     #[test]
