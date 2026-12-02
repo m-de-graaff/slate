@@ -19,6 +19,9 @@ function tab(id: number, title: string, extra: Partial<TabInfo> = {}): TabInfo {
     can_go_back: false,
     can_go_forward: false,
     audible: false,
+    site: "example.com",
+    blocked: 0,
+    http_warning: null,
     ...extra,
   };
 }

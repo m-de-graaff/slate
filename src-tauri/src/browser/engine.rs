@@ -220,6 +220,7 @@ unsafe fn sync(app: &AppHandle, id: u32, core: &ICoreWebView2) {
     app.state::<Browser>().with_list(|list| {
         list.update(id, |tab| {
             if !url.is_empty() && url != "about:blank" {
+                tab.site = blocker::site_of(&url).unwrap_or_default();
                 tab.url = url;
             }
             tab.title = if title.is_empty() { tab.url.clone() } else { title };

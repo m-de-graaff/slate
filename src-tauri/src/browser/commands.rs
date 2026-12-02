@@ -1,7 +1,6 @@
 use tauri::{AppHandle, State};
 
-use crate::browser::model::TabsSnapshot;
-use crate::browser::{self, Browser};
+use crate::browser::{self, Browser, BrowserSnapshot};
 use crate::error::AppError;
 use crate::state::AppState;
 
@@ -12,8 +11,8 @@ fn require_session(state: &AppState) -> CmdResult<()> {
 }
 
 #[tauri::command]
-pub fn browser_tabs(browser: State<'_, Browser>) -> TabsSnapshot {
-    browser.snapshot()
+pub fn browser_tabs(browser: State<'_, Browser>) -> BrowserSnapshot {
+    browser.full_snapshot()
 }
 
 // `async` attribute (here and on `browser_navigate`): a plain command runs on the main thread

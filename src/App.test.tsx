@@ -36,7 +36,7 @@ const profile = { id: "a".repeat(32), name: "Notes", ephemeral: false };
 beforeEach(() => {
   vi.clearAllMocks();
   lockedHandler = undefined;
-  mockedBrowser.tabs.mockResolvedValue({ tabs: [], active: null });
+  mockedBrowser.tabs.mockResolvedValue({ tabs: [], active: null, sites_off: [], held: [] });
   mockedBrowser.open.mockResolvedValue(1);
   mockedBrowser.setBounds.mockResolvedValue();
   mockedBrowser.setPageVisible.mockResolvedValue();

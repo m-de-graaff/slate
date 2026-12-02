@@ -14,7 +14,7 @@ type Props = {
 type View = "page" | "settings";
 
 export default function Browser({ profile, onProfileChange, onLocked }: Props) {
-  const [snapshot, setSnapshot] = useState<TabsSnapshot>({ tabs: [], active: null });
+  const [snapshot, setSnapshot] = useState<TabsSnapshot>({ tabs: [], active: null, sites_off: [], held: [] });
   const [view, setView] = useState<View>("page");
   const [collapsed, setCollapsed] = useState(false);
   // A wish to put the cursor in the address bar: of tab `tab`, or of whichever tab is active.

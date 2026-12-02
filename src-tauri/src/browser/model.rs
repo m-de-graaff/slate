@@ -13,6 +13,17 @@ pub struct TabInfo {
     pub can_go_back: bool,
     pub can_go_forward: bool,
     pub audible: bool,
+    /// The registrable domain of `url`, or empty. What the blocking switch applies to.
+    pub site: String,
+    /// Requests blocked since this tab last started loading a page.
+    pub blocked: u32,
+    /// Set when the secure version of this address could not be loaded: the plain-HTTP
+    /// address the user may choose to continue to.
+    pub http_warning: Option<String>,
+    /// The address of the top-level load in progress, without fragment. Tells the request
+    /// hook which document request is the page itself.
+    #[serde(skip)]
+    pub main_nav: String,
     /// A video is playing, possibly muted. Only used to pause the idle lock.
     #[serde(skip)]
     pub playing: bool,
@@ -64,6 +75,10 @@ impl TabList {
             can_go_back: false,
             can_go_forward: false,
             audible: false,
+            site: String::new(),
+            blocked: 0,
+            http_warning: None,
+            main_nav: String::new(),
             playing: false,
         });
         if activate || self.active.is_none() {
@@ -255,6 +270,19 @@ mod tests {
         assert_eq!(json["tabs"][0]["title"], NEW_TAB_TITLE);
         assert!(json["tabs"][0].get("playing").is_none());
         assert_eq!(json["tabs"][0]["audible"], false);
+    }
+
+    #[test]
+    fn a_new_tab_has_nothing_blocked_and_no_warning() {
+        let mut list = TabList::default();
+        let id = list.open(true).unwrap();
+        let tab = list.get(id).unwrap();
+        assert_eq!((tab.site.as_str(), tab.blocked, &tab.http_warning), ("", 0, &None));
+        let json = serde_json::to_value(tab).unwrap();
+        assert_eq!(json["blocked"], 0);
+        assert_eq!(json["site"], "");
+        assert!(json["http_warning"].is_null());
+        assert!(json.get("main_nav").is_none(), "internal field leaked to the UI");
     }
 
     #[test]

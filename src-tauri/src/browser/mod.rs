@@ -10,14 +10,16 @@ pub mod policy;
 #[cfg(debug_assertions)]
 pub mod selftest;
 
+use std::collections::HashSet;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{mpsc, Mutex, OnceLock};
+use std::sync::{mpsc, Mutex, MutexGuard, OnceLock};
 use std::thread::{self, ThreadId};
 use std::time::Duration;
 
+use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager};
 
 use crate::error::AppError;
@@ -47,8 +49,26 @@ pub fn on_main<T: Send + 'static>(
     rx.recv_timeout(Duration::from_secs(60)).ok()
 }
 
+fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// Everything the UI draws the browser from.
+#[derive(Clone, Debug, Serialize)]
+pub struct BrowserSnapshot {
+    #[serde(flatten)]
+    pub tabs: TabsSnapshot,
+    /// Sites where the user switched blocking off, sorted.
+    pub sites_off: Vec<String>,
+    /// Addresses of windows that pages tried to open and that are waiting for the user.
+    pub held: Vec<String>,
+}
+
 pub struct Browser {
     list: Mutex<TabList>,
+    /// Sites with blocking switched off. `None` until loaded for the open session.
+    sites_off: Mutex<Option<HashSet<String>>>,
+    held: Mutex<Vec<String>>,
     bounds: Mutex<Rect>,
     page_visible: AtomicBool,
     work_root: PathBuf,
@@ -66,6 +86,8 @@ impl Browser {
         let _ = fs::remove_dir_all(&work_root);
         Self {
             list: Mutex::new(TabList::default()),
+            sites_off: Mutex::new(None),
+            held: Mutex::new(Vec::new()),
             bounds: Mutex::new(Rect::default()),
             page_visible: AtomicBool::new(true),
             work_root,
@@ -92,6 +114,13 @@ impl Browser {
         self.with_list(|list| list.snapshot())
     }
 
+    pub fn full_snapshot(&self) -> BrowserSnapshot {
+        let mut sites_off: Vec<String> = locked(&self.sites_off).iter().flatten().cloned().collect();
+        sites_off.sort();
+        let held = locked(&self.held).clone();
+        BrowserSnapshot { tabs: self.snapshot(), sites_off, held }
+    }
+
     pub fn media_active(&self) -> bool {
         self.with_list(|list| list.media_active())
     }
@@ -115,7 +144,23 @@ impl Browser {
 }
 
 pub fn emit_tabs(app: &AppHandle) {
-    let _ = app.emit("tabs-changed", app.state::<Browser>().snapshot());
+    let _ = app.emit("tabs-changed", app.state::<Browser>().full_snapshot());
+}
+
+static EMIT_PENDING: AtomicBool = AtomicBool::new(false);
+
+/// Like `emit_tabs`, but many calls in a quarter of a second become one event. For changes that
+/// arrive in bursts, such as the blocked-request count.
+pub fn emit_tabs_soon(app: &AppHandle) {
+    if EMIT_PENDING.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let app = app.clone();
+    thread::spawn(move || {
+        thread::sleep(Duration::from_millis(250));
+        EMIT_PENDING.store(false, Ordering::SeqCst);
+        emit_tabs(&app);
+    });
 }
 
 /// Builds a filter engine from `lists` and installs it. Parsing is slow (about a second for
@@ -168,6 +213,7 @@ pub fn navigate(app: &AppHandle, id: u32, input: &str) -> Result<(), AppError> {
     let known = app.state::<Browser>().with_list(|list| {
         list.update(id, |tab| {
             tab.url = url.clone();
+            tab.site = blocker::site_of(&url).unwrap_or_default();
             tab.loading = true;
         })
     });
@@ -284,6 +330,8 @@ pub fn shutdown(app: &AppHandle) {
     let was_fullscreen = on_main(app, engine::was_fullscreen).unwrap_or(false);
     let work_dir = on_main(app, engine::close_all).flatten();
     app.state::<Browser>().with_list(|list| list.clear());
+    *locked(&app.state::<Browser>().sites_off) = None;
+    locked(&app.state::<Browser>().held).clear();
     emit_tabs(app);
     if was_fullscreen {
         if let Some(window) = app.get_webview_window("main") {
@@ -292,5 +340,22 @@ pub fn shutdown(app: &AppHandle) {
     }
     if let Some(dir) = work_dir {
         remove_dir_retrying(dir);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_snapshot_sent_to_the_ui_is_flat() {
+        let root = tempfile::tempdir().unwrap();
+        let browser = Browser::new(root.path());
+        browser.with_list(|list| list.open(true));
+        let json = serde_json::to_value(browser.full_snapshot()).unwrap();
+        assert_eq!(json["tabs"].as_array().unwrap().len(), 1);
+        assert_eq!(json["active"], 1);
+        assert_eq!(json["sites_off"], serde_json::json!([]));
+        assert_eq!(json["held"], serde_json::json!([]));
     }
 }

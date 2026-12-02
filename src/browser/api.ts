@@ -9,9 +9,22 @@ export type TabInfo = {
   can_go_back: boolean;
   can_go_forward: boolean;
   audible: boolean;
+  /** Registrable domain of `url`, or "" when there is none. */
+  site: string;
+  /** Requests blocked since the tab last started loading a page. */
+  blocked: number;
+  /** The plain-HTTP address waiting for the user's decision, or null. */
+  http_warning: string | null;
 };
 
-export type TabsSnapshot = { tabs: TabInfo[]; active: number | null };
+export type TabsSnapshot = {
+  tabs: TabInfo[];
+  active: number | null;
+  /** Sites where blocking is switched off. */
+  sites_off: string[];
+  /** Addresses of windows pages tried to open. */
+  held: string[];
+};
 
 export type Bounds = { x: number; y: number; width: number; height: number };
 

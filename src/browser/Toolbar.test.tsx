@@ -25,6 +25,9 @@ const base: TabInfo = {
   can_go_back: true,
   can_go_forward: false,
   audible: false,
+  site: "example.com",
+  blocked: 0,
+  http_warning: null,
 };
 
 function renderToolbar(tab: TabInfo | null = base) {

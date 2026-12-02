@@ -52,14 +52,21 @@ const oneTab: TabsSnapshot = {
       can_go_back: false,
       can_go_forward: false,
       audible: false,
+      site: "example.com",
+      blocked: 0,
+      http_warning: null,
     },
   ],
   active: 1,
+  sites_off: [],
+  held: [],
 };
 
 const blankTab: TabsSnapshot = {
-  tabs: [{ ...oneTab.tabs[0], url: "", title: "New tab" }],
+  tabs: [{ ...oneTab.tabs[0], url: "", site: "", title: "New tab" }],
   active: 1,
+  sites_off: [],
+  held: [],
 };
 
 function renderBrowser() {
@@ -85,7 +92,7 @@ beforeEach(() => {
 });
 
 test("opens a first tab when there are none", async () => {
-  mockedBrowser.tabs.mockResolvedValue({ tabs: [], active: null });
+  mockedBrowser.tabs.mockResolvedValue({ tabs: [], active: null, sites_off: [], held: [] });
   renderBrowser();
   await vi.waitFor(() => expect(mockedBrowser.open).toHaveBeenCalledTimes(1));
 });
@@ -112,7 +119,7 @@ test("follows tab changes from the backend", async () => {
   mockedBrowser.tabs.mockResolvedValue(oneTab);
   renderBrowser();
   await screen.findByRole("button", { name: "Example" });
-  act(() => tabsHandler?.({ tabs: [{ ...oneTab.tabs[0], title: "Renamed" }], active: 1 }));
+  act(() => tabsHandler?.({ tabs: [{ ...oneTab.tabs[0], title: "Renamed" }], active: 1, sites_off: [], held: [] }));
   expect(screen.getByRole("button", { name: "Renamed" })).toBeInTheDocument();
 });
 
@@ -174,8 +181,10 @@ test("the sidebar collapses and expands", async () => {
 });
 
 const twoTabs: TabsSnapshot = {
-  tabs: [oneTab.tabs[0], { ...oneTab.tabs[0], id: 2, url: "", title: "New tab" }],
+  tabs: [oneTab.tabs[0], { ...oneTab.tabs[0], id: 2, url: "", site: "", title: "New tab" }],
   active: 2,
+  sites_off: [],
+  held: [],
 };
 
 test("Ctrl+T focuses the new tab's address bar even when the tab list arrives later", async () => {
