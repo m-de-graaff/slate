@@ -189,7 +189,7 @@ unsafe fn make_controller(
     webview2_com::wait_with_pump(rx).map_err(|_| windows::core::Error::from(E_UNEXPECTED))?
 }
 
-/// No channel from page to app, and nothing that reports browsing to Microsoft.
+/// No channel from page to app, nothing that reports browsing to Microsoft, strict tracking prevention.
 unsafe fn harden(core: &ICoreWebView2) -> windows::core::Result<()> {
     let settings = core.Settings()?;
     settings.SetIsWebMessageEnabled(false)?;
@@ -199,6 +199,11 @@ unsafe fn harden(core: &ICoreWebView2) -> windows::core::Result<()> {
     settings4.SetIsPasswordAutosaveEnabled(false)?;
     settings4.SetIsGeneralAutofillEnabled(false)?;
     settings.cast::<ICoreWebView2Settings8>()?.SetIsReputationCheckingRequired(false)?;
+    // Edge's own tracker blocking, at its strictest, underneath the filter lists.
+    core.cast::<ICoreWebView2_13>()?
+        .Profile()?
+        .cast::<ICoreWebView2Profile3>()?
+        .SetPreferredTrackingPreventionLevel(COREWEBVIEW2_TRACKING_PREVENTION_LEVEL_STRICT)?;
     Ok(())
 }
 
@@ -808,4 +813,19 @@ pub(super) fn is_visible(app: &AppHandle, id: u32) -> Option<bool> {
 #[cfg(debug_assertions)]
 pub(super) fn live_count() -> usize {
     engine(|e| e.tabs.len())
+}
+
+/// Debug only. Whether the profile of tab `id` uses strict tracking prevention.
+#[cfg(debug_assertions)]
+pub(super) fn tracking_is_strict(app: &AppHandle, id: u32) -> Option<bool> {
+    browser::on_main(app, move || {
+        let core = engine(|e| e.tabs.get(&id).map(|t| t.core.clone()))?;
+        let mut level = COREWEBVIEW2_TRACKING_PREVENTION_LEVEL(0);
+        unsafe {
+            let profile = core.cast::<ICoreWebView2_13>().ok()?.Profile().ok()?;
+            profile.cast::<ICoreWebView2Profile3>().ok()?.PreferredTrackingPreventionLevel(&mut level).ok()?;
+        }
+        Some(level == COREWEBVIEW2_TRACKING_PREVENTION_LEVEL_STRICT)
+    })
+    .flatten()
 }

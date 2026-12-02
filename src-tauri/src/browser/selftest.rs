@@ -337,6 +337,20 @@ pub fn run(app: AppHandle) {
     let blocked = || browser.snapshot().tabs.iter().find(|t| t.id == a).map(|t| t.blocked).unwrap_or(0);
     report.check("blocked requests are counted", wait_for(5, || blocked() == 1), blocked());
 
+    // Another site sees only the origin of the page a request came from (Chromium's default);
+    // the request hook cannot remove the header. The site itself still gets the full address.
+    let cross = seen("site-b.localhost", "/ok.png");
+    report.info("referrer sent to another site (cannot be removed at this layer)", format!("{cross:?}"));
+    wait_for(5, || !seen("site-a.localhost", "/same.png").is_empty());
+    let same = seen("site-a.localhost", "/same.png");
+    report.check(
+        "the referrer is still sent within a site",
+        !same.is_empty() && same.iter().all(|r| r.starts_with(&site_a)),
+        format!("{same:?}"),
+    );
+    let strict = engine::tracking_is_strict(&app, a);
+    report.check("tracking prevention is strict", strict == Some(true), format!("{strict:?}"));
+
     // Blocking can be switched off for one site, and back on.
     report.check("blocking switched off for the site", browser::set_site_blocking(&app, a, false).is_ok(), "");
     report.check(
