@@ -371,6 +371,10 @@ pub fn run(app: AppHandle) {
         "",
     );
 
+    // A listed host is blocked as a sub-resource only: as the page itself it still loads.
+    let _ = browser::navigate(&app, a, &format!("http://ads.localhost:{port}/two"));
+    report.check("a listed host still loads as the page itself", wait_for(30, || loaded(a, "Selftest Two")), format!("{:?}", title_of(a)));
+
     // Plain HTTP to another machine is tried over HTTPS first; when that fails the user is asked.
     // The name cannot resolve, so both attempts fail without leaving this machine.
     let plain = "http://slate-selftest.invalid/";

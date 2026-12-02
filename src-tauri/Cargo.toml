@@ -28,7 +28,7 @@ adblock = "0.13"
 psl = "2"
 url = "2"
 ureq = "3"
-rusqlite ={ version = "0.32", features = ["bundled-sqlcipher-vendored-openssl"] }
+rusqlite = { version = "0.32", features = ["bundled-sqlcipher-vendored-openssl"] }
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.62", features = [
