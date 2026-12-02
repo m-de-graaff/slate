@@ -1,3 +1,38 @@
+use std::path::Path;
+
+use rusqlite::{Connection, OptionalExtension};
+use zeroize::Zeroizing;
+
+use crate::crypto::Key;
+
+pub fn open(path: &Path, key: &Key) -> rusqlite::Result<Connection> {
+    let conn = Connection::open(path)?;
+    let hex_key = Zeroizing::new(hex::encode(&key[..]));
+    let pragma = Zeroizing::new(format!("x'{}'", hex_key.as_str()));
+    conn.pragma_update(None, "key", pragma.as_str())?;
+    // Keep SQLite's temporary tables and indices out of plaintext temp files.
+    conn.execute_batch("PRAGMA temp_store = MEMORY;")?;
+    // Fails with NotADatabase here if the key is wrong.
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL) STRICT;",
+    )?;
+    Ok(conn)
+}
+
+pub fn get_meta(conn: &Connection, key: &str) -> rusqlite::Result<Option<String>> {
+    conn.query_row("SELECT value FROM meta WHERE key = ?1", [key], |row| row.get(0))
+        .optional()
+}
+
+pub fn set_meta(conn: &Connection, key: &str, value: &str) -> rusqlite::Result<()> {
+    conn.execute(
+        "INSERT INTO meta (key, value) VALUES (?1, ?2)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        [key, value],
+    )?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

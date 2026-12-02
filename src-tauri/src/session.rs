@@ -1,3 +1,105 @@
+use std::io;
+
+use rusqlite::Connection;
+use serde::Serialize;
+
+use crate::crypto::{self, Key};
+use crate::db;
+use crate::media::MediaStore;
+use crate::names;
+use crate::vault::Unlocked;
+
+pub const MAX_NAME_LEN: usize = 40;
+const DB_KEY_INFO: &str = "slate/db/v1";
+const MEDIA_KEY_INFO: &str = "slate/media/v1";
+
+#[derive(Debug, thiserror::Error)]
+pub enum SessionError {
+    #[error("database: {0}")]
+    Db(#[from] rusqlite::Error),
+    #[error("io: {0}")]
+    Io(#[from] io::Error),
+    #[error("invalid profile name")]
+    InvalidName,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct ProfileInfo {
+    pub id: String,
+    pub name: String,
+    pub ephemeral: bool,
+}
+
+/// An unlocked profile. Dropping it closes the database and wipes the keys from memory.
+pub struct Session {
+    id: String,
+    ephemeral: bool,
+    master: Key,
+    db: Connection,
+    media: MediaStore,
+}
+
+impl Session {
+    pub fn open(unlocked: Unlocked) -> Result<Self, SessionError> {
+        let db = db::open(
+            &unlocked.dir.join("library.db"),
+            &crypto::subkey(&unlocked.master, DB_KEY_INFO),
+        )?;
+        let media = MediaStore::new(
+            unlocked.dir.join("media"),
+            crypto::subkey(&unlocked.master, MEDIA_KEY_INFO),
+        )?;
+        if db::get_meta(&db, "name")?.is_none() {
+            db::set_meta(&db, "name", &names::generate())?;
+        }
+        Ok(Self {
+            id: unlocked.id,
+            ephemeral: unlocked.ephemeral,
+            master: unlocked.master,
+            db,
+            media,
+        })
+    }
+
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+
+    pub fn is_ephemeral(&self) -> bool {
+        self.ephemeral
+    }
+
+    pub fn info(&self) -> Result<ProfileInfo, SessionError> {
+        Ok(ProfileInfo {
+            id: self.id.clone(),
+            name: db::get_meta(&self.db, "name")?.unwrap_or_default(),
+            ephemeral: self.ephemeral,
+        })
+    }
+
+    pub fn rename(&self, name: &str) -> Result<(), SessionError> {
+        let name = name.trim();
+        if name.is_empty() || name.chars().count() > MAX_NAME_LEN {
+            return Err(SessionError::InvalidName);
+        }
+        db::set_meta(&self.db, "name", name)?;
+        Ok(())
+    }
+
+    pub fn db(&self) -> &Connection {
+        &self.db
+    }
+
+    pub fn media(&self) -> &MediaStore {
+        &self.media
+    }
+
+    /// For later pieces that need their own key (saved logins use "slate/cookies/v1").
+    pub fn subkey(&self, info: &str) -> Key {
+        crypto::subkey(&self.master, info)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
