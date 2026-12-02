@@ -6,6 +6,7 @@
 //! - The ENGINE mutex is never held across `wait_with_pump`.
 //! - Event handlers touch only the tab list, the counters and `emit`; the rest goes via `defer`.
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -32,6 +33,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SWP_SHOWWINDOW, SW_HIDE, WINDOW_EX_STYLE, WS_CHILD, WS_CLIPCHILDREN, WS_CLIPSIBLINGS,
 };
 
+use crate::browser::blocker::{self, Blocker, Kind};
 use crate::browser::model::Rect;
 use crate::browser::policy::{self, Shortcut};
 use crate::browser::{self, Browser};
@@ -74,6 +76,34 @@ struct MainOnly<T>(T);
 unsafe impl<T> Send for MainOnly<T> {}
 
 static ENGINE: Mutex<Option<MainOnly<Engine>>> = Mutex::new(None);
+
+thread_local! {
+    /// The filter engine cannot move between threads, so it lives on the main thread only.
+    /// Every WebView2 event handler runs there too.
+    static BLOCKER: RefCell<Option<Blocker>> = const { RefCell::new(None) };
+}
+
+/// Main thread only. Replaces the filter engine with one rebuilt from `bytes`.
+pub(super) fn install_blocker(bytes: &[u8]) -> bool {
+    match Blocker::from_serialized(bytes) {
+        Some(blocker) => {
+            BLOCKER.with(|slot| *slot.borrow_mut() = Some(blocker));
+            true
+        }
+        None => false,
+    }
+}
+
+/// Main thread only. `None` until a filter engine has been installed.
+fn with_blocker<T>(f: impl FnOnce(&Blocker) -> T) -> Option<T> {
+    BLOCKER.with(|slot| slot.borrow().as_ref().map(f))
+}
+
+/// Debug only, main thread only. What the installed engine says about a script request.
+#[cfg(debug_assertions)]
+pub(super) fn would_block(url: &str, page_url: &str) -> Option<bool> {
+    with_blocker(|blocker| blocker.should_block(url, page_url, Kind::Script))
+}
 
 fn guard() -> MutexGuard<'static, Option<MainOnly<Engine>>> {
     ENGINE.lock().unwrap_or_else(|poisoned| poisoned.into_inner())

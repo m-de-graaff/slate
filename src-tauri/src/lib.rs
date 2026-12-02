@@ -36,6 +36,7 @@ pub fn run() {
             let hotkey = state.settings().panic_hotkey;
             app.manage(state);
             app.manage(Browser::new(&data_root));
+            browser::start_blocker(app.handle());
             // A hotkey already taken by another program must not stop the app starting.
             let _ = app.global_shortcut().register(hotkey.as_str());
             lockwatch::spawn(app.handle().clone());

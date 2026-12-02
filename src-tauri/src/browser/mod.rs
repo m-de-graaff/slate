@@ -4,6 +4,7 @@
 pub mod blocker;
 pub mod commands;
 mod engine;
+pub mod filters;
 pub mod model;
 pub mod policy;
 #[cfg(debug_assertions)]
@@ -51,6 +52,8 @@ pub struct Browser {
     bounds: Mutex<Rect>,
     page_visible: AtomicBool,
     work_root: PathBuf,
+    data_root: PathBuf,
+    blocker_ready: AtomicBool,
     /// Counts shutdowns. A page whose creation straddles one must not be kept.
     generation: AtomicU64,
 }
@@ -66,8 +69,19 @@ impl Browser {
             bounds: Mutex::new(Rect::default()),
             page_visible: AtomicBool::new(true),
             work_root,
+            data_root: data_root.to_path_buf(),
+            blocker_ready: AtomicBool::new(false),
             generation: AtomicU64::new(0),
         }
+    }
+
+    pub fn data_root(&self) -> &Path {
+        &self.data_root
+    }
+
+    /// True once a filter engine is installed. Until then nothing is blocked.
+    pub fn blocker_ready(&self) -> bool {
+        self.blocker_ready.load(Ordering::Relaxed)
     }
 
     pub fn with_list<T>(&self, f: impl FnOnce(&mut TabList) -> T) -> T {
@@ -102,6 +116,27 @@ impl Browser {
 
 pub fn emit_tabs(app: &AppHandle) {
     let _ = app.emit("tabs-changed", app.state::<Browser>().snapshot());
+}
+
+/// Builds a filter engine from `lists` and installs it. Parsing is slow (about a second for
+/// the real lists): never call this on the main thread.
+pub fn rebuild_blocker(app: &AppHandle, lists: Vec<String>) -> bool {
+    let texts: Vec<&str> = lists.iter().map(String::as_str).collect();
+    let bytes = blocker::Blocker::from_lists(&texts).serialize();
+    let installed = on_main(app, move || engine::install_blocker(&bytes)).unwrap_or(false);
+    if installed {
+        app.state::<Browser>().blocker_ready.store(true, Ordering::Relaxed);
+    }
+    installed
+}
+
+/// Loads the filter lists in the background. Call once at startup.
+pub fn start_blocker(app: &AppHandle) {
+    let app = app.clone();
+    thread::spawn(move || {
+        let (lists, _) = filters::load(app.state::<Browser>().data_root());
+        rebuild_blocker(&app, lists);
+    });
 }
 
 /// Re-applies visibility and position of every tab, then tells the UI.
