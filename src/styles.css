@@ -1,0 +1,28 @@
+:root {
+  color-scheme: dark;
+  font-family: "Segoe UI", system-ui, sans-serif;
+  font-size: 15px;
+  background: #16181d;
+  color: #e6e8ec;
+}
+body { margin: 0; }
+main { max-width: 420px; margin: 0 auto; padding: 48px 24px; }
+h1 { font-size: 20px; font-weight: 600; margin: 0 0 24px; }
+h2 { font-size: 15px; font-weight: 600; margin: 32px 0 12px; }
+label { display: block; margin: 12px 0 4px; color: #a8aebb; }
+input[type="password"], input[type="text"], input[type="number"] {
+  width: 100%; box-sizing: border-box; padding: 9px 10px; border-radius: 6px;
+  border: 1px solid #343944; background: #1e2128; color: inherit; font: inherit;
+}
+input:focus-visible, button:focus-visible { outline: 2px solid #7aa2f7; outline-offset: 2px; }
+button {
+  margin-top: 12px; padding: 9px 14px; border-radius: 6px; border: 1px solid #343944;
+  background: #262a33; color: inherit; font: inherit; cursor: pointer;
+}
+button.primary { background: #3b5bdb; border-color: #3b5bdb; }
+button.danger { color: #ff8787; }
+button:disabled { opacity: 0.5; cursor: default; }
+.row { display: flex; gap: 8px; }
+.error { color: #ff8787; margin-top: 12px; min-height: 1.4em; }
+.note { color: #a8aebb; margin-top: 12px; }
+.check { display: flex; align-items: center; gap: 8px; margin: 12px 0 0; color: inherit; }
