@@ -51,6 +51,18 @@ pub fn browser_set_site_blocking(
     browser::set_site_blocking(&app, id, enabled)
 }
 
+// `async` for the reason given above `browser_open`.
+#[tauri::command(async)]
+pub fn browser_open_held(app: AppHandle, state: State<'_, AppState>, url: String) -> CmdResult<u32> {
+    require_session(&state)?;
+    browser::open_held(&app, &url)
+}
+
+#[tauri::command]
+pub fn browser_clear_held(app: AppHandle) {
+    browser::clear_held(&app);
+}
+
 #[tauri::command]
 pub fn browser_close(app: AppHandle, id: u32) {
     browser::close_tab(&app, id);

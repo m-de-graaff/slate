@@ -5,7 +5,7 @@ import Sidebar from "./Sidebar";
 import { browserApi, type TabInfo } from "./api";
 
 vi.mock("./api", () => ({
-  browserApi: { open: vi.fn(), close: vi.fn(), activate: vi.fn() },
+  browserApi: { open: vi.fn(), close: vi.fn(), activate: vi.fn(), openHeld: vi.fn(), clearHeld: vi.fn() },
 }));
 
 const mocked = vi.mocked(browserApi);
@@ -33,6 +33,7 @@ function renderSidebar(collapsed = false) {
       tabs={[tab(1, "First"), tab(2, "Second", { audible: true })]}
       active={2}
       collapsed={collapsed}
+      held={[]}
       {...handlers}
     />,
   );
@@ -84,4 +85,59 @@ test("a collapsed sidebar still names every control", () => {
   expect(screen.getByRole("button", { name: "Expand sidebar" })).toBeInTheDocument();
   expect(screen.getByRole("button", { name: "First" })).toBeInTheDocument();
   expect(screen.getByRole("button", { name: "Lock" })).toBeInTheDocument();
+});
+
+test("held popups are hidden until asked for, then can be opened or cleared", async () => {
+  render(
+    <Sidebar
+      tabs={[]}
+      active={null}
+      collapsed={false}
+      held={["https://a.example/", "https://b.example/x"]}
+      onToggleCollapsed={() => {}}
+      onSettings={() => {}}
+      onLock={() => {}}
+    />,
+  );
+  const toggle = screen.getByRole("button", { name: "2 popups held" });
+  expect(toggle).toHaveAttribute("aria-expanded", "false");
+  expect(screen.queryByRole("button", { name: "Open https://a.example/" })).not.toBeInTheDocument();
+  await userEvent.click(toggle);
+  expect(toggle).toHaveAttribute("aria-expanded", "true");
+  await userEvent.click(screen.getByRole("button", { name: "Open https://b.example/x" }));
+  expect(browserApi.openHeld).toHaveBeenCalledWith("https://b.example/x");
+  await userEvent.click(screen.getByRole("button", { name: "Clear held popups" }));
+  expect(browserApi.clearHeld).toHaveBeenCalled();
+});
+
+test("no popup control when nothing is held; one popup is singular", () => {
+  const props = {
+    tabs: [],
+    active: null,
+    collapsed: false,
+    onToggleCollapsed: () => {},
+    onSettings: () => {},
+    onLock: () => {},
+  };
+  const { rerender } = render(<Sidebar {...props} held={[]} />);
+  expect(screen.queryByRole("button", { name: /popups? held/ })).not.toBeInTheDocument();
+  rerender(<Sidebar {...props} held={["https://a.example/"]} />);
+  expect(screen.getByRole("button", { name: "1 popup held" })).toBeInTheDocument();
+});
+
+test("a collapsed sidebar expands to show held popups", async () => {
+  const onToggleCollapsed = vi.fn();
+  render(
+    <Sidebar
+      tabs={[]}
+      active={null}
+      collapsed={true}
+      held={["https://a.example/"]}
+      onToggleCollapsed={onToggleCollapsed}
+      onSettings={() => {}}
+      onLock={() => {}}
+    />,
+  );
+  await userEvent.click(screen.getByRole("button", { name: "1 popup held" }));
+  expect(onToggleCollapsed).toHaveBeenCalled();
 });

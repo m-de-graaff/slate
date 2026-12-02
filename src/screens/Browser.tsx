@@ -125,6 +125,7 @@ export default function Browser({ profile, onProfileChange, onLocked }: Props) {
         tabs={snapshot.tabs}
         active={snapshot.active}
         collapsed={collapsed}
+        held={snapshot.held}
         onToggleCollapsed={() => setCollapsed((value) => !value)}
         onSettings={() => setView("settings")}
         onLock={() => void lock()}

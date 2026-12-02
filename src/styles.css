@@ -56,3 +56,6 @@ button:disabled { opacity: 0.5; cursor: default; }
 .settings-view main { padding-top: 16px; }
 .toolbar .blocking { white-space: nowrap; font-variant-numeric: tabular-nums; }
 .toolbar .blocking.off { color: #ffd43b; border-color: #ffd43b; }
+.held-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; max-height: 30vh; overflow-y: auto; }
+.held-list button { width: 100%; text-align: left; }
+.held-open { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

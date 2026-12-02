@@ -128,6 +128,11 @@ impl Browser {
         locked(&self.sites_off).as_ref().is_some_and(|sites| sites.contains(&site))
     }
 
+    /// Remembers a window a page asked for. Safe from an event handler.
+    pub fn hold_popup(&self, url: &str) {
+        policy::push_held(&mut locked(&self.held), url);
+    }
+
     pub fn media_active(&self) -> bool {
         self.with_list(|list| list.media_active())
     }
@@ -238,6 +243,28 @@ pub fn set_site_blocking(app: &AppHandle, id: u32, enabled: bool) -> Result<(), 
     on_main(app, move || engine::history(id, "reload"));
     emit_tabs(app);
     Ok(())
+}
+
+/// Opens a held popup as the active tab and takes it off the list.
+pub fn open_held(app: &AppHandle, url: &str) -> Result<u32, AppError> {
+    let browser = app.state::<Browser>();
+    let was_held = {
+        let mut held = locked(&browser.held);
+        let before = held.len();
+        held.retain(|existing| existing != url);
+        held.len() != before
+    };
+    if !was_held {
+        return Err(AppError::InvalidAddress);
+    }
+    let opened = open_tab(app, Some(url), true);
+    emit_tabs(app);
+    opened
+}
+
+pub fn clear_held(app: &AppHandle) {
+    locked(&app.state::<Browser>().held).clear();
+    emit_tabs(app);
 }
 
 /// Re-applies visibility and position of every tab, then tells the UI.

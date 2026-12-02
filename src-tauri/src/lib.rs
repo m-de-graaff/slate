@@ -82,6 +82,8 @@ pub fn run() {
             browser::commands::browser_set_bounds,
             browser::commands::browser_set_page_visible,
             browser::commands::browser_set_site_blocking,
+            browser::commands::browser_open_held,
+            browser::commands::browser_clear_held,
         ])
         .build(tauri::generate_context!())
         .expect("error while building Slate");

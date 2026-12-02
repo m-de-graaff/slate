@@ -75,6 +75,40 @@ pub fn is_allowed_navigation(url: &str) -> bool {
     has_http_scheme(url) || url == "about:blank"
 }
 
+/// How many held popups are remembered. Older ones fall off.
+pub const MAX_HELD: usize = 20;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum PopupAction {
+    /// Forget it.
+    Drop,
+    /// Open it as a tab without switching to it.
+    OpenBackground,
+    /// Keep its address for the user to open or clear.
+    Hold,
+}
+
+/// What to do when a page asks for a new window.
+pub fn popup_action(target: &str, same_site: bool, user_initiated: bool, filter_blocked: bool) -> PopupAction {
+    if !is_allowed_navigation(target) || target == "about:blank" || filter_blocked {
+        PopupAction::Drop
+    } else if same_site && user_initiated {
+        PopupAction::OpenBackground
+    } else {
+        PopupAction::Hold
+    }
+}
+
+/// Adds `url` as the newest held popup.
+pub fn push_held(held: &mut Vec<String>, url: &str) {
+    held.retain(|existing| existing != url);
+    held.push(url.to_string());
+    if held.len() > MAX_HELD {
+        let excess = held.len() - MAX_HELD;
+        held.drain(..excess);
+    }
+}
+
 /// Maps a key pressed inside a page to a browser action. Virtual-key codes are Windows VK_*.
 pub fn shortcut(virtual_key: u32, ctrl: bool, shift: bool) -> Option<Shortcut> {
     const VK_TAB: u32 = 0x09;
@@ -153,6 +187,36 @@ mod tests {
         for url in ["file:///C:/x", "edge://settings", "chrome://gpu", "javascript:1", "data:text/html,x", "ms-settings:", ""] {
             assert!(!is_allowed_navigation(url), "{url} was allowed");
         }
+    }
+
+    #[test]
+    fn popups_never_open_by_themselves() {
+        use PopupAction::*;
+        let url = "https://example.com/next";
+        // (target, same site, user clicked, on a filter list) -> action
+        assert_eq!(popup_action(url, true, true, false), OpenBackground);
+        assert_eq!(popup_action(url, false, true, false), Hold);
+        assert_eq!(popup_action(url, true, false, false), Hold);
+        assert_eq!(popup_action(url, false, false, false), Hold);
+        assert_eq!(popup_action(url, true, true, true), Drop);
+        assert_eq!(popup_action("about:blank", true, true, false), Drop);
+        assert_eq!(popup_action("javascript:alert(1)", true, true, false), Drop);
+        assert_eq!(popup_action("", true, true, false), Drop);
+    }
+
+    #[test]
+    fn the_held_list_is_short_and_has_no_duplicates() {
+        let mut held = Vec::new();
+        push_held(&mut held, "https://a.example/");
+        push_held(&mut held, "https://b.example/");
+        push_held(&mut held, "https://a.example/");
+        assert_eq!(held, ["https://b.example/", "https://a.example/"]);
+        for n in 0..MAX_HELD + 5 {
+            push_held(&mut held, &format!("https://n{n}.example/"));
+        }
+        assert_eq!(held.len(), MAX_HELD);
+        assert_eq!(held.last().unwrap(), &format!("https://n{}.example/", MAX_HELD + 4));
+        assert!(!held.contains(&"https://a.example/".to_string()));
     }
 
     #[test]

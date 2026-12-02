@@ -257,6 +257,20 @@ pub fn run(app: AppHandle) {
     wait_for(30, || loaded(a, "Selftest Popup"));
     thread::sleep(Duration::from_millis(1500));
     report.check("script popup opens no tab", browser.snapshot().tabs.len() == tabs_before, browser.snapshot().tabs.len());
+    let wanted = format!("{base}/two");
+    report.check(
+        "script popup is held for the user",
+        wait_for(5, || browser.full_snapshot().held == vec![wanted.clone()]),
+        format!("{:?}", browser.full_snapshot().held),
+    );
+    report.check("an address that is not held cannot be opened as one", browser::open_held(&app, "https://example.com/").is_err(), "");
+    let opened = browser::open_held(&app, &wanted).unwrap_or(0);
+    report.check("a held popup opens as a tab on request", wait_for(30, || loaded(opened, "Selftest Two")), format!("{:?}", title_of(opened)));
+    report.check("an opened popup leaves the held list", browser.full_snapshot().held.is_empty(), "");
+    browser::close_tab(&app, opened);
+    // Closing the popup's tab activated its neighbour; the checks below need `a` in front
+    // (a hidden page's permission request is never raised).
+    browser::activate_tab(&app, a);
     report.info("popups dropped", engine::POPUPS_DROPPED.load(Ordering::Relaxed));
 
     // Permission prompts are denied without asking.

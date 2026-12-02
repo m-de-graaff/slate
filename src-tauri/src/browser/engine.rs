@@ -36,7 +36,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 use crate::browser::blocker::{self, Blocker, Kind};
 use crate::browser::model::Rect;
-use crate::browser::policy::{self, Shortcut};
+use crate::browser::policy::{self, PopupAction, Shortcut};
 use crate::browser::{self, Browser};
 use crate::crypto;
 use crate::error::AppError;
@@ -368,8 +368,7 @@ unsafe fn wire(
         &mut token,
     )?;
 
-    // New windows never open by themselves. A user-initiated one to an allowed URL becomes a
-    // background tab; everything else is dropped. Plan 2b replaces this with the popup policy.
+    // A page never gets a window by asking. See `policy::popup_action`.
     let handle = app.clone();
     core.add_NewWindowRequested(
         &NewWindowRequestedEventHandler::create(Box::new(move |_sender, args| {
@@ -378,12 +377,21 @@ unsafe fn wire(
             let url = read_text(|p| args.Uri(p));
             let mut user_initiated = BOOL(0);
             let _ = args.IsUserInitiated(&mut user_initiated);
-            if user_initiated.as_bool() && policy::is_allowed_navigation(&url) && url != "about:blank" {
-                defer(&handle, move |app| {
+            let browser = handle.state::<Browser>();
+            let opener = browser.with_list(|list| list.get(id).map(|tab| tab.url.clone())).unwrap_or_default();
+            let filtered = !browser.blocking_off_for(&opener)
+                && with_blocker(|blocker| blocker.should_block(&url, &opener, Kind::Other)).unwrap_or(false);
+            match policy::popup_action(&url, blocker::same_site(&opener, &url), user_initiated.as_bool(), filtered) {
+                PopupAction::Drop => {
+                    POPUPS_DROPPED.fetch_add(1, Ordering::Relaxed);
+                }
+                PopupAction::OpenBackground => defer(&handle, move |app| {
                     let _ = browser::open_tab(app, Some(&url), false);
-                });
-            } else {
-                POPUPS_DROPPED.fetch_add(1, Ordering::Relaxed);
+                }),
+                PopupAction::Hold => {
+                    browser.hold_popup(&url);
+                    browser::emit_tabs(&handle);
+                }
             }
             Ok(())
         })),
