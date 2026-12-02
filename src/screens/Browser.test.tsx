@@ -24,6 +24,8 @@ vi.mock("../browser/api", () => ({
     setPageVisible: vi.fn(),
     allowHttp: vi.fn(),
     dismissHttpWarning: vi.fn(),
+    blockingStatus: vi.fn().mockResolvedValue({ ready: true, fetched_at: null }),
+    updateLists: vi.fn(),
     onTabsChanged: vi.fn(async (handler: (snapshot: TabsSnapshot) => void) => {
       tabsHandler = handler;
       return () => {};
@@ -84,6 +86,7 @@ beforeEach(() => {
   mockedBrowser.open.mockResolvedValue(1);
   mockedBrowser.setBounds.mockResolvedValue();
   mockedBrowser.setPageVisible.mockResolvedValue();
+  mockedBrowser.blockingStatus.mockResolvedValue({ ready: true, fetched_at: null });
   mockedApi.lock.mockResolvedValue();
   mockedApi.getSettings.mockResolvedValue({
     panic_hotkey: "Ctrl+Shift+F12",

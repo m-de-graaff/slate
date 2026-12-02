@@ -27,6 +27,7 @@ webview2-com = "0.39"
 adblock = "0.13"
 psl = "2"
 url = "2"
+ureq = "3"
 rusqlite ={ version = "0.32", features = ["bundled-sqlcipher-vendored-openssl"] }
 
 [target.'cfg(windows)'.dependencies]

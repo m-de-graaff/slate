@@ -203,6 +203,30 @@ pub fn start_blocker(app: &AppHandle) {
     });
 }
 
+#[derive(Clone, Debug, Serialize)]
+pub struct BlockingStatus {
+    /// False until the filter engine has been built after launch.
+    pub ready: bool,
+    /// When the lists in use were fetched, in seconds since 1970. `None` for the built-in ones.
+    pub fetched_at: Option<u64>,
+}
+
+pub fn blocking_status(app: &AppHandle) -> BlockingStatus {
+    let browser = app.state::<Browser>();
+    BlockingStatus { ready: browser.blocker_ready(), fetched_at: filters::load(browser.data_root()).1 }
+}
+
+/// Downloads fresh lists and rebuilds the filter engine. Slow: never call on the main thread.
+pub fn update_lists(app: &AppHandle) -> Result<BlockingStatus, AppError> {
+    let data_root = app.state::<Browser>().data_root().to_path_buf();
+    filters::update(&data_root)?;
+    let (lists, _) = filters::load(&data_root);
+    if !rebuild_blocker(app, lists) {
+        return Err(AppError::UpdateFailed);
+    }
+    Ok(blocking_status(app))
+}
+
 /// Where the profile keeps the sites with blocking switched off: a JSON array of site names.
 const SITES_OFF_KEY: &str = "blocking_off_sites";
 

@@ -2,7 +2,10 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 use std::time::UNIX_EPOCH;
+
+use crate::error::AppError;
 
 /// (file name, text) of each list shipped with the app.
 pub const BUNDLED: [(&str, &str); 2] = [
@@ -39,6 +42,57 @@ pub fn load(data_root: &Path) -> (Vec<String>, Option<u64>) {
         }
     }
     (texts, fetched_at)
+}
+
+/// (file name, address) of each list. The only addresses the app itself ever contacts.
+pub const SOURCES: [(&str, &str); 2] = [
+    ("easylist.txt", "https://easylist.to/easylist/easylist.txt"),
+    ("easyprivacy.txt", "https://easylist.to/easylist/easyprivacy.txt"),
+];
+
+/// Writes the fetched lists, each through a temporary file so a crash leaves no half list.
+pub fn store(data_root: &Path, lists: &[(&str, String)]) -> std::io::Result<()> {
+    let folder = dir(data_root);
+    fs::create_dir_all(&folder)?;
+    for (name, text) in lists {
+        let temporary = folder.join(format!("{name}.part"));
+        fs::write(&temporary, text)?;
+        fs::rename(&temporary, folder.join(name))?;
+    }
+    Ok(())
+}
+
+/// Fetches every list with `fetch` and stores them. Nothing is stored unless all are sane.
+pub fn update_with(
+    data_root: &Path,
+    mut fetch: impl FnMut(&str) -> Result<String, AppError>,
+) -> Result<(), AppError> {
+    let mut lists = Vec::new();
+    for (name, url) in SOURCES {
+        let text = fetch(url)?;
+        if !looks_like_list(&text) {
+            return Err(AppError::UpdateFailed);
+        }
+        lists.push((name, text));
+    }
+    store(data_root, &lists).map_err(|_| AppError::UpdateFailed)
+}
+
+fn download(url: &str) -> Result<String, AppError> {
+    let config = ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(60))).build();
+    let agent: ureq::Agent = config.into();
+    agent
+        .get(url)
+        .call()
+        .map_err(|_| AppError::UpdateFailed)?
+        .body_mut()
+        .read_to_string()
+        .map_err(|_| AppError::UpdateFailed)
+}
+
+/// Fetches fresh lists from easylist.to. Blocks for as long as the downloads take.
+pub fn update(data_root: &Path) -> Result<(), AppError> {
+    update_with(data_root, download)
 }
 
 #[cfg(test)]
@@ -83,6 +137,43 @@ mod tests {
         let (texts, fetched_at) = load(root.path());
         assert!(texts[0].contains("one.example") && texts[1].contains("two.example"));
         assert!(fetched_at.is_some());
+    }
+
+    #[test]
+    fn an_update_stores_every_list_and_load_then_uses_them() {
+        let root = tempfile::tempdir().unwrap();
+        let fetched = update_with(root.path(), |url| Ok(fake_list(&format!("from-{}", url.len()))));
+        assert!(fetched.is_ok());
+        let (texts, fetched_at) = load(root.path());
+        assert!(fetched_at.is_some());
+        assert!(texts.iter().all(|text| text.contains("from-")));
+    }
+
+    #[test]
+    fn a_failed_or_bogus_download_changes_nothing() {
+        let root = tempfile::tempdir().unwrap();
+        update_with(root.path(), |_| Ok(fake_list("good.example"))).unwrap();
+        // The second list fails to download.
+        let mut calls = 0;
+        let failed = update_with(root.path(), |_| {
+            calls += 1;
+            if calls == 1 { Ok(fake_list("newer.example")) } else { Err(AppError::UpdateFailed) }
+        });
+        assert!(matches!(failed, Err(AppError::UpdateFailed)));
+        assert!(load(root.path()).0.iter().all(|text| text.contains("good.example")));
+        // A download that is not a list.
+        let bogus = update_with(root.path(), |_| Ok("<html>captive portal</html>".to_string()));
+        assert!(matches!(bogus, Err(AppError::UpdateFailed)));
+        assert!(load(root.path()).0.iter().all(|text| text.contains("good.example")));
+    }
+
+    #[test]
+    fn lists_come_only_from_easylist_over_https() {
+        assert_eq!(SOURCES.len(), BUNDLED.len());
+        for ((name, url), (bundled_name, _)) in SOURCES.iter().zip(BUNDLED) {
+            assert_eq!(*name, bundled_name);
+            assert!(url.starts_with("https://easylist.to/"), "{url}");
+        }
     }
 
     #[test]

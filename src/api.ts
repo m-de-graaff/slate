@@ -36,6 +36,7 @@ const MESSAGES: Record<string, string> = {
   too_many_tabs: "Too many tabs are open.",
   invalid_address: "Enter an address or a search.",
   no_such_tab: "That tab is no longer open.",
+  update_failed: "The filter lists could not be updated.",
   internal: "Something went wrong.",
 };
 

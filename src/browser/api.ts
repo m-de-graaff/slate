@@ -26,7 +26,9 @@ export type TabsSnapshot = {
   held: string[];
 };
 
-export type Bounds = { x: number; y: number; width: number; height: number };
+export type BlockingStatus = { ready: boolean; fetched_at: number | null };
+
+export type Bounds ={ x: number; y: number; width: number; height: number };
 
 export const browserApi = {
   tabs: () => invoke<TabsSnapshot>("browser_tabs"),
@@ -47,6 +49,8 @@ export const browserApi = {
   clearHeld: () => invoke<void>("browser_clear_held"),
   allowHttp: (id: number) => invoke<void>("browser_allow_http", { id }),
   dismissHttpWarning: (id: number) => invoke<void>("browser_dismiss_http_warning", { id }),
+  blockingStatus: () => invoke<BlockingStatus>("blocking_status"),
+  updateLists: () => invoke<BlockingStatus>("blocking_update"),
   onTabsChanged: (handler: (snapshot: TabsSnapshot) => void): Promise<UnlistenFn> =>
     listen<TabsSnapshot>("tabs-changed", (event) => handler(event.payload)),
   onFocusAddress: (handler: () => void): Promise<UnlistenFn> =>

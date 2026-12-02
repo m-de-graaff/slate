@@ -61,3 +61,4 @@ button:disabled { opacity: 0.5; cursor: default; }
 .held-open { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .http-warning { max-width: 520px; margin: 15vh auto 0; padding: 0 24px; }
 .http-warning h2 { margin: 0 0 8px; }
+.blocking-settings { max-width: 520px; margin-top: 24px; }

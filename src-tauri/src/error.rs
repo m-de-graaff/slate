@@ -25,6 +25,8 @@ pub enum AppError {
     InvalidAddress,
     #[error("no such tab")]
     NoSuchTab,
+    #[error("filter lists could not be updated")]
+    UpdateFailed,
     #[error("internal error: {0}")]
     Internal(String),
 }
@@ -43,6 +45,7 @@ impl AppError {
             AppError::TooManyTabs => "too_many_tabs",
             AppError::InvalidAddress => "invalid_address",
             AppError::NoSuchTab => "no_such_tab",
+            AppError::UpdateFailed => "update_failed",
             AppError::Internal(_) => "internal",
         }
     }
@@ -101,6 +104,7 @@ mod tests {
             serde_json::to_string(&AppError::Internal("disk detail".into())).unwrap(),
             "\"internal\""
         );
+        assert_eq!(AppError::UpdateFailed.code(), "update_failed");
     }
 
     #[test]

@@ -1,6 +1,6 @@
 use tauri::{AppHandle, State};
 
-use crate::browser::{self, Browser, BrowserSnapshot};
+use crate::browser::{self, BlockingStatus, Browser, BrowserSnapshot};
 use crate::error::AppError;
 use crate::state::AppState;
 
@@ -72,6 +72,18 @@ pub fn browser_allow_http(app: AppHandle, state: State<'_, AppState>, id: u32) -
 #[tauri::command]
 pub fn browser_dismiss_http_warning(app: AppHandle, id: u32) {
     browser::dismiss_http_warning(&app, id);
+}
+
+#[tauri::command]
+pub fn blocking_status(app: AppHandle) -> BlockingStatus {
+    browser::blocking_status(&app)
+}
+
+// `async`: this downloads and parses, which must not happen on the main thread.
+#[tauri::command(async)]
+pub fn blocking_update(app: AppHandle, state: State<'_, AppState>) -> CmdResult<BlockingStatus> {
+    require_session(&state)?;
+    browser::update_lists(&app)
 }
 
 #[tauri::command]
