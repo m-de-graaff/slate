@@ -1,6 +1,7 @@
 //! The browser: a list of tabs (`model`), the rules for addresses (`policy`), and the WebView2
 //! engine that renders them (`engine`). Functions here are safe to call from any thread.
 
+pub mod blocker;
 pub mod commands;
 mod engine;
 pub mod model;
