@@ -22,6 +22,7 @@ use std::time::Duration;
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager};
 
+use crate::db;
 use crate::error::AppError;
 use crate::state::AppState;
 use model::{Rect, TabList, TabsSnapshot};
@@ -121,6 +122,12 @@ impl Browser {
         BrowserSnapshot { tabs: self.snapshot(), sites_off, held }
     }
 
+    /// True if the user switched blocking off for the site of `page_url`.
+    pub fn blocking_off_for(&self, page_url: &str) -> bool {
+        let Some(site) = blocker::site_of(page_url) else { return false };
+        locked(&self.sites_off).as_ref().is_some_and(|sites| sites.contains(&site))
+    }
+
     pub fn media_active(&self) -> bool {
         self.with_list(|list| list.media_active())
     }
@@ -184,6 +191,55 @@ pub fn start_blocker(app: &AppHandle) {
     });
 }
 
+/// Where the profile keeps the sites with blocking switched off: a JSON array of site names.
+const SITES_OFF_KEY: &str = "blocking_off_sites";
+
+/// Reads the open session's switched-off sites, once per session. An ephemeral session starts
+/// with none. Does nothing while locked.
+fn load_sites_off(app: &AppHandle) {
+    let browser = app.state::<Browser>();
+    if locked(&browser.sites_off).is_some() {
+        return;
+    }
+    let stored = app.state::<AppState>().with_session(|session| Ok(db::get_meta(session.db(), SITES_OFF_KEY)?));
+    let Ok(stored) = stored else { return };
+    let sites: HashSet<String> = stored
+        .and_then(|json| serde_json::from_str::<Vec<String>>(&json).ok())
+        .unwrap_or_default()
+        .into_iter()
+        .collect();
+    locked(&browser.sites_off).get_or_insert(sites);
+}
+
+/// Switches blocking on or off for the site shown in tab `id`, remembers it in the profile and
+/// reloads the tab.
+pub fn set_site_blocking(app: &AppHandle, id: u32, enabled: bool) -> Result<(), AppError> {
+    let browser = app.state::<Browser>();
+    let site = browser
+        .with_list(|list| list.get(id).map(|tab| tab.site.clone()))
+        .ok_or(AppError::NoSuchTab)?;
+    if site.is_empty() {
+        return Err(AppError::InvalidAddress);
+    }
+    load_sites_off(app);
+    let json = {
+        let mut guard = locked(&browser.sites_off);
+        let sites = guard.as_mut().ok_or(AppError::Locked)?;
+        if enabled {
+            sites.remove(&site);
+        } else {
+            sites.insert(site);
+        }
+        let mut sorted: Vec<&String> = sites.iter().collect();
+        sorted.sort();
+        serde_json::to_string(&sorted).map_err(|e| AppError::Internal(e.to_string()))?
+    };
+    app.state::<AppState>().with_session(|session| Ok(db::set_meta(session.db(), SITES_OFF_KEY, &json)?))?;
+    on_main(app, move || engine::history(id, "reload"));
+    emit_tabs(app);
+    Ok(())
+}
+
 /// Re-applies visibility and position of every tab, then tells the UI.
 fn refresh(app: &AppHandle) {
     let handle = app.clone();
@@ -209,6 +265,7 @@ pub fn open_tab(app: &AppHandle, input: Option<&str>, activate: bool) -> Result<
 }
 
 pub fn navigate(app: &AppHandle, id: u32, input: &str) -> Result<(), AppError> {
+    load_sites_off(app);
     let url = policy::resolve_input(input).ok_or(AppError::InvalidAddress)?;
     let known = app.state::<Browser>().with_list(|list| {
         list.update(id, |tab| {
@@ -357,5 +414,18 @@ mod tests {
         assert_eq!(json["active"], 1);
         assert_eq!(json["sites_off"], serde_json::json!([]));
         assert_eq!(json["held"], serde_json::json!([]));
+    }
+
+    #[test]
+    fn switched_off_sites_decide_blocking_by_site_not_by_address() {
+        let root = tempfile::tempdir().unwrap();
+        let browser = Browser::new(root.path());
+        assert!(!browser.blocking_off_for("https://www.example.com/a"));
+        *locked(&browser.sites_off) = Some(HashSet::from(["example.com".to_string()]));
+        assert!(browser.blocking_off_for("https://www.example.com/a"));
+        assert!(browser.blocking_off_for("http://cdn.example.com:8080/"));
+        assert!(!browser.blocking_off_for("https://example.org/"));
+        assert!(!browser.blocking_off_for("about:blank"));
+        assert_eq!(browser.full_snapshot().sites_off, vec!["example.com".to_string()]);
     }
 }

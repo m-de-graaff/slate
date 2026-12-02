@@ -5,9 +5,10 @@ import { browserApi, type TabInfo } from "./api";
 type Props = {
   tab: TabInfo | null;
   addressRef: RefObject<HTMLInputElement | null>;
+  sitesOff: string[];
 };
 
-export default function Toolbar({ tab, addressRef }: Props) {
+export default function Toolbar({ tab, addressRef, sitesOff }: Props) {
   // While the field has focus it shows what the user is typing; otherwise the tab's address.
   const [draft, setDraft] = useState<string | null>(null);
   const [error, setError] = useState("");
@@ -33,6 +34,15 @@ export default function Toolbar({ tab, addressRef }: Props) {
       event.currentTarget.blur();
     }
   }
+
+  const site = tab?.site ?? "";
+  const blockingOff = site !== "" && sitesOff.includes(site);
+  const blockingLabel =
+    site === ""
+      ? "Blocking"
+      : blockingOff
+        ? `Blocking is off for ${site}`
+        : `Blocking is on for ${site}, ${tab?.blocked ?? 0} blocked`;
 
   return (
     <form className="toolbar" onSubmit={submit}>
@@ -84,6 +94,17 @@ export default function Toolbar({ tab, addressRef }: Props) {
         onChange={(e) => setDraft(e.target.value)}
         onKeyDown={onKeyDown}
       />
+      <button
+        type="button"
+        className={blockingOff ? "blocking off" : "blocking"}
+        aria-label={blockingLabel}
+        aria-pressed={site === "" ? undefined : !blockingOff}
+        title={blockingLabel}
+        disabled={!tab || site === ""}
+        onClick={() => tab && void browserApi.setSiteBlocking(tab.id, blockingOff)}
+      >
+        <span aria-hidden="true">{blockingOff ? "Off" : `Blocked ${tab?.blocked ?? 0}`}</span>
+      </button>
       {error && (
         <span className="toolbar-error" role="alert">
           {error}

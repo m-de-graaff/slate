@@ -323,6 +323,26 @@ pub fn run(app: AppHandle) {
     let blocked = || browser.snapshot().tabs.iter().find(|t| t.id == a).map(|t| t.blocked).unwrap_or(0);
     report.check("blocked requests are counted", wait_for(5, || blocked() == 1), blocked());
 
+    // Blocking can be switched off for one site, and back on.
+    report.check("blocking switched off for the site", browser::set_site_blocking(&app, a, false).is_ok(), "");
+    report.check(
+        "the site is listed as off",
+        browser.full_snapshot().sites_off == vec!["site-a.localhost".to_string()],
+        format!("{:?}", browser.full_snapshot().sites_off),
+    );
+    report.check(
+        "with blocking off the listed host is requested",
+        wait_for(15, || !seen("ads.localhost", "/ad.js").is_empty()),
+        "",
+    );
+    report.check("blocking switched back on", browser::set_site_blocking(&app, a, true).is_ok(), "");
+    report.check("no site is listed as off", browser.full_snapshot().sites_off.is_empty(), "");
+    report.check(
+        "blocking a tab with no site is refused",
+        browser::set_site_blocking(&app, 9999, false).is_err(),
+        "",
+    );
+
     // Bad input.
     report.check("blank address is rejected", browser::navigate(&app, a, "  ").is_err(), "");
     report.check("unknown tab is rejected", browser::navigate(&app, 9999, "example.com").is_err(), "");

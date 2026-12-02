@@ -130,7 +130,7 @@ export default function Browser({ profile, onProfileChange, onLocked }: Props) {
         onLock={() => void lock()}
       />
       <div className="browser-main">
-        <Toolbar key={activeTab?.id ?? "none"} tab={activeTab} addressRef={addressRef} />
+        <Toolbar key={activeTab?.id ?? "none"} tab={activeTab} addressRef={addressRef} sitesOff={snapshot.sites_off} />
         <div className="page-area" ref={pageRef}>
           {view === "settings" && (
             <div className="settings-view">

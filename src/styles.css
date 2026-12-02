@@ -54,3 +54,5 @@ button:disabled { opacity: 0.5; cursor: default; }
 .start-page { color: #a8aebb; text-align: center; margin-top: 20vh; }
 .settings-view { padding: 16px 24px; }
 .settings-view main { padding-top: 16px; }
+.toolbar .blocking { white-space: nowrap; font-variant-numeric: tabular-nums; }
+.toolbar .blocking.off { color: #ffd43b; border-color: #ffd43b; }

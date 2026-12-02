@@ -41,6 +41,8 @@ export const browserApi = {
   stop: (id: number) => invoke<void>("browser_stop", { id }),
   setBounds: (bounds: Bounds) => invoke<void>("browser_set_bounds", bounds),
   setPageVisible: (visible: boolean) => invoke<void>("browser_set_page_visible", { visible }),
+  setSiteBlocking: (id: number, enabled: boolean) =>
+    invoke<void>("browser_set_site_blocking", { id, enabled }),
   onTabsChanged: (handler: (snapshot: TabsSnapshot) => void): Promise<UnlistenFn> =>
     listen<TabsSnapshot>("tabs-changed", (event) => handler(event.payload)),
   onFocusAddress: (handler: () => void): Promise<UnlistenFn> =>

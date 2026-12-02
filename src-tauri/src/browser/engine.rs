@@ -482,6 +482,9 @@ unsafe fn wire(
             let Some(kind) = request_kind(context, &url, &main_nav) else {
                 return Ok(());
             };
+            if browser.blocking_off_for(&page) {
+                return Ok(());
+            }
             if with_blocker(|blocker| blocker.should_block(&url, &page, kind)).unwrap_or(false) {
                 let response = env.CreateWebResourceResponse(
                     None::<&IStream>,

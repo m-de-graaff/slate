@@ -41,6 +41,17 @@ pub fn browser_navigate(
 }
 
 #[tauri::command]
+pub fn browser_set_site_blocking(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: u32,
+    enabled: bool,
+) -> CmdResult<()> {
+    require_session(&state)?;
+    browser::set_site_blocking(&app, id, enabled)
+}
+
+#[tauri::command]
 pub fn browser_close(app: AppHandle, id: u32) {
     browser::close_tab(&app, id);
 }
