@@ -1,5 +1,8 @@
 pub mod crypto;
+pub mod db;
 pub mod media;
+pub mod names;
+pub mod session;
 pub mod vault;
 
 pub fn run() {

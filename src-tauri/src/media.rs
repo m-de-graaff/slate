@@ -1,3 +1,163 @@
+use std::fs::{self, File};
+use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::path::PathBuf;
+
+use zeroize::Zeroizing;
+
+use crate::crypto::{self, CryptoError, Key, PREFIX_LEN, TAG_LEN};
+
+pub const CHUNK: usize = 64 * 1024;
+const MAGIC: &[u8; 8] = b"SLATEM01";
+const HEADER_LEN: u64 = (MAGIC.len() + PREFIX_LEN) as u64;
+const SEALED: u64 = (CHUNK + TAG_LEN) as u64;
+
+#[derive(Debug, thiserror::Error)]
+pub enum MediaError {
+    #[error("io: {0}")]
+    Io(#[from] io::Error),
+    #[error("crypto: {0}")]
+    Crypto(#[from] CryptoError),
+    #[error("invalid blob id")]
+    BadId,
+    #[error("corrupt blob")]
+    Corrupt,
+}
+
+pub struct MediaStore {
+    dir: PathBuf,
+    key: Key,
+}
+
+/// Fills `buf` as far as the source allows. Returns fewer bytes than `buf.len()` only at EOF.
+fn read_full(src: &mut impl Read, buf: &mut [u8]) -> io::Result<usize> {
+    let mut filled = 0;
+    while filled < buf.len() {
+        match src.read(&mut buf[filled..]) {
+            Ok(0) => break,
+            Ok(n) => filled += n,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(filled)
+}
+
+/// From the encrypted body length, returns (number of chunks, plaintext length).
+fn layout(body: u64) -> Result<(u64, u64), MediaError> {
+    if body < TAG_LEN as u64 {
+        return Err(MediaError::Corrupt);
+    }
+    let chunks = body.div_ceil(SEALED);
+    let last_sealed = body - (chunks - 1) * SEALED;
+    if last_sealed < TAG_LEN as u64 {
+        return Err(MediaError::Corrupt);
+    }
+    Ok((chunks, body - chunks * TAG_LEN as u64))
+}
+
+impl MediaStore {
+    pub fn new(dir: PathBuf, key: Key) -> io::Result<Self> {
+        fs::create_dir_all(&dir)?;
+        Ok(Self { dir, key })
+    }
+
+    fn path(&self, id: &str) -> Result<PathBuf, MediaError> {
+        if id.len() == 32 && id.chars().all(|c| c.is_ascii_hexdigit()) {
+            Ok(self.dir.join(id))
+        } else {
+            Err(MediaError::BadId)
+        }
+    }
+
+    /// Opens a blob and returns (file, prefix, chunk count, plaintext length, body length).
+    fn open(&self, id: &str) -> Result<(File, [u8; PREFIX_LEN], u64, u64, u64), MediaError> {
+        let mut file = File::open(self.path(id)?)?;
+        let file_len = file.metadata()?.len();
+        if file_len < HEADER_LEN {
+            return Err(MediaError::Corrupt);
+        }
+        let mut magic = [0u8; 8];
+        file.read_exact(&mut magic)?;
+        if &magic != MAGIC {
+            return Err(MediaError::Corrupt);
+        }
+        let mut prefix = [0u8; PREFIX_LEN];
+        file.read_exact(&mut prefix)?;
+        let body = file_len - HEADER_LEN;
+        let (chunks, plain_len) = layout(body)?;
+        Ok((file, prefix, chunks, plain_len, body))
+    }
+
+    pub fn put(&self, mut src: impl Read) -> Result<String, MediaError> {
+        let id = hex::encode(crypto::random_bytes::<16>());
+        let prefix = crypto::random_bytes::<PREFIX_LEN>();
+        let tmp = self.dir.join(format!("{id}.part"));
+        let mut out = File::create(&tmp)?;
+        out.write_all(MAGIC)?;
+        out.write_all(&prefix)?;
+
+        let mut cur = Zeroizing::new(vec![0u8; CHUNK]);
+        let mut next = Zeroizing::new(vec![0u8; CHUNK]);
+        let mut cur_len = read_full(&mut src, &mut cur)?;
+        let mut index: u32 = 0;
+        loop {
+            // Read one chunk ahead so the final chunk can be sealed with last = true.
+            let next_len = if cur_len == CHUNK { read_full(&mut src, &mut next)? } else { 0 };
+            let last = next_len == 0;
+            out.write_all(&crypto::seal_chunk(&self.key, &prefix, index, last, &cur[..cur_len]))?;
+            if last {
+                break;
+            }
+            std::mem::swap(&mut cur, &mut next);
+            cur_len = next_len;
+            index = index.checked_add(1).ok_or(MediaError::Corrupt)?;
+        }
+        out.sync_all()?;
+        drop(out);
+        fs::rename(&tmp, self.dir.join(&id))?;
+        Ok(id)
+    }
+
+    pub fn len(&self, id: &str) -> Result<u64, MediaError> {
+        let (_file, _prefix, _chunks, plain_len, _body) = self.open(id)?;
+        Ok(plain_len)
+    }
+
+    pub fn read_range(&self, id: &str, offset: u64, len: usize) -> Result<Vec<u8>, MediaError> {
+        let (mut file, prefix, chunks, plain_len, body) = self.open(id)?;
+        if len == 0 || offset >= plain_len {
+            return Ok(Vec::new());
+        }
+        let end = plain_len.min(offset + len as u64);
+        let chunk = CHUNK as u64;
+        let first = offset / chunk;
+        let last = (end - 1) / chunk;
+        let mut out = Vec::with_capacity((end - offset) as usize);
+        for i in first..=last {
+            let is_last = i == chunks - 1;
+            let sealed_len = if is_last { body - i * SEALED } else { SEALED };
+            let mut sealed = vec![0u8; sealed_len as usize];
+            file.seek(SeekFrom::Start(HEADER_LEN + i * SEALED))?;
+            file.read_exact(&mut sealed)?;
+            let index = u32::try_from(i).map_err(|_| MediaError::Corrupt)?;
+            let plain =
+                Zeroizing::new(crypto::open_chunk(&self.key, &prefix, index, is_last, &sealed)?);
+            let from = if i == first { (offset - i * chunk) as usize } else { 0 };
+            let to = (chunk.min(end - i * chunk) as usize).min(plain.len());
+            if from > to {
+                return Err(MediaError::Corrupt);
+            }
+            out.extend_from_slice(&plain[from..to]);
+        }
+        Ok(out)
+    }
+
+    pub fn delete(&self, id: &str) -> Result<(), MediaError> {
+        fs::remove_file(self.path(id)?)?;
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
