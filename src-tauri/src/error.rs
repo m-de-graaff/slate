@@ -19,6 +19,12 @@ pub enum AppError {
     Ephemeral,
     #[error("hotkey could not be registered")]
     BadHotkey,
+    #[error("too many tabs")]
+    TooManyTabs,
+    #[error("invalid address")]
+    InvalidAddress,
+    #[error("no such tab")]
+    NoSuchTab,
     #[error("internal error: {0}")]
     Internal(String),
 }
@@ -34,6 +40,9 @@ impl AppError {
             AppError::InvalidName => "invalid_name",
             AppError::Ephemeral => "ephemeral",
             AppError::BadHotkey => "bad_hotkey",
+            AppError::TooManyTabs => "too_many_tabs",
+            AppError::InvalidAddress => "invalid_address",
+            AppError::NoSuchTab => "no_such_tab",
             AppError::Internal(_) => "internal",
         }
     }
@@ -102,5 +111,8 @@ mod tests {
         assert_eq!(AppError::from(SessionError::InvalidName).code(), "invalid_name");
         assert_eq!(AppError::Ephemeral.code(), "ephemeral");
         assert_eq!(AppError::BadHotkey.code(), "bad_hotkey");
+        assert_eq!(AppError::TooManyTabs.code(), "too_many_tabs");
+        assert_eq!(AppError::InvalidAddress.code(), "invalid_address");
+        assert_eq!(AppError::NoSuchTab.code(), "no_such_tab");
     }
 }

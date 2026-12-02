@@ -1,0 +1,87 @@
+use tauri::{AppHandle, State};
+
+use crate::browser::model::TabsSnapshot;
+use crate::browser::{self, Browser};
+use crate::error::AppError;
+use crate::state::AppState;
+
+type CmdResult<T> = Result<T, AppError>;
+
+fn require_session(state: &AppState) -> CmdResult<()> {
+    state.with_session(|_| Ok(()))
+}
+
+#[tauri::command]
+pub fn browser_tabs(browser: State<'_, Browser>) -> TabsSnapshot {
+    browser.snapshot()
+}
+
+// `async` attribute (here and on `browser_navigate`): a plain command runs on the main thread
+// inside the app UI's own WebView2 callback, and a page cannot be created there, because
+// WebView2 delivers no completion while one of its callbacks is on the stack. A worker thread
+// reaches the main thread through `on_main` instead.
+#[tauri::command(async)]
+pub fn browser_open(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    input: Option<String>,
+) -> CmdResult<u32> {
+    require_session(&state)?;
+    browser::open_tab(&app, input.as_deref(), true)
+}
+
+#[tauri::command(async)]
+pub fn browser_navigate(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: u32,
+    input: String,
+) -> CmdResult<()> {
+    require_session(&state)?;
+    browser::navigate(&app, id, &input)
+}
+
+#[tauri::command]
+pub fn browser_close(app: AppHandle, id: u32) {
+    browser::close_tab(&app, id);
+}
+
+#[tauri::command]
+pub fn browser_activate(app: AppHandle, id: u32) {
+    browser::activate_tab(&app, id);
+}
+
+#[tauri::command]
+pub fn browser_cycle(app: AppHandle, forward: bool) {
+    browser::cycle(&app, forward);
+}
+
+#[tauri::command]
+pub fn browser_back(app: AppHandle, id: u32) {
+    browser::history(&app, id, "back");
+}
+
+#[tauri::command]
+pub fn browser_forward(app: AppHandle, id: u32) {
+    browser::history(&app, id, "forward");
+}
+
+#[tauri::command]
+pub fn browser_reload(app: AppHandle, id: u32) {
+    browser::history(&app, id, "reload");
+}
+
+#[tauri::command]
+pub fn browser_stop(app: AppHandle, id: u32) {
+    browser::history(&app, id, "stop");
+}
+
+#[tauri::command]
+pub fn browser_set_bounds(app: AppHandle, x: f64, y: f64, width: f64, height: f64) {
+    browser::set_bounds(&app, x, y, width, height);
+}
+
+#[tauri::command]
+pub fn browser_set_page_visible(app: AppHandle, visible: bool) {
+    browser::set_page_visible(&app, visible);
+}

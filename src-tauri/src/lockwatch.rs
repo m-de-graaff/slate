@@ -21,6 +21,8 @@ pub struct Probe {
     pub idle_secs: u64,
     pub tick_gap_secs: u64,
     pub os_locked: bool,
+    /// A tab is playing audio or video. Watching counts as activity.
+    pub media_active: bool,
 }
 
 pub fn decide(probe: &Probe, settings: &Settings) -> Option<LockReason> {
@@ -30,23 +32,26 @@ pub fn decide(probe: &Probe, settings: &Settings) -> Option<LockReason> {
     if settings.lock_on_os_lock && probe.tick_gap_secs >= RESUME_GAP_SECS {
         return Some(LockReason::Resumed);
     }
-    if settings.idle_lock_secs > 0 && probe.idle_secs >= settings.idle_lock_secs {
+    if settings.idle_lock_secs > 0 && !probe.media_active && probe.idle_secs >= settings.idle_lock_secs {
         return Some(LockReason::Idle);
     }
     None
 }
 
-/// The single path by which the app locks. Later pieces that must react to locking
-/// (closing tabs, pausing downloads) listen for the `session-locked` event.
+/// The single path by which the app locks: hide (for the panic key), destroy every tab and its
+/// working folder, then close the session. A tab whose opening was already under way when the
+/// session closed is destroyed by the second sweep.
 pub fn lock_app(app: &AppHandle, hide: bool) {
-    if app.state::<AppState>().lock() {
-        let _ = app.emit("session-locked", ());
-    }
     if hide {
         if let Some(window) = app.get_webview_window("main") {
             let _ = window.hide();
         }
     }
+    crate::browser::shutdown(app);
+    if app.state::<AppState>().lock() {
+        let _ = app.emit("session-locked", ());
+    }
+    crate::browser::shutdown(app);
 }
 
 /// Panic key: visible window -> lock and hide. Hidden window -> show the launch screen.
@@ -71,10 +76,13 @@ pub fn spawn(app: AppHandle) {
             let now = SystemTime::now();
             let tick_gap_secs = now.duration_since(last_tick).map(|d| d.as_secs()).unwrap_or(0);
             last_tick = now;
+            // Answers to this probe arrive before the next tick and are read then.
+            crate::browser::probe_media(&app);
             let probe = Probe {
                 idle_secs: os::idle_secs(),
                 tick_gap_secs,
                 os_locked: os::os_locked(),
+                media_active: app.state::<crate::browser::Browser>().media_active(),
             };
             let settings = app.state::<AppState>().settings();
             if decide(&probe, &settings).is_some() {
@@ -155,7 +163,7 @@ mod tests {
     use crate::settings::Settings;
 
     fn quiet() -> Probe {
-        Probe { idle_secs: 0, tick_gap_secs: POLL_SECS, os_locked: false }
+        Probe { idle_secs: 0, tick_gap_secs: POLL_SECS, os_locked: false, media_active: false }
     }
 
     #[test]
@@ -191,5 +199,26 @@ mod tests {
         let s = Settings { lock_on_os_lock: false, ..Settings::default() };
         assert_eq!(decide(&Probe { os_locked: true, ..quiet() }, &s), None);
         assert_eq!(decide(&Probe { tick_gap_secs: 3600, ..quiet() }, &s), None);
+    }
+
+    #[test]
+    fn idle_lock_is_paused_while_media_plays() {
+        let s = Settings::default();
+        let watching = Probe { idle_secs: 99_999, media_active: true, ..quiet() };
+        assert_eq!(decide(&watching, &s), None);
+        assert_eq!(decide(&Probe { media_active: false, ..watching }, &s), Some(LockReason::Idle));
+    }
+
+    #[test]
+    fn media_does_not_stop_windows_lock_or_resume_from_locking() {
+        let s = Settings::default();
+        assert_eq!(
+            decide(&Probe { os_locked: true, media_active: true, ..quiet() }, &s),
+            Some(LockReason::OsLocked)
+        );
+        assert_eq!(
+            decide(&Probe { tick_gap_secs: RESUME_GAP_SECS, media_active: true, ..quiet() }, &s),
+            Some(LockReason::Resumed)
+        );
     }
 }

@@ -1,0 +1,217 @@
+import { act, render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { beforeEach, expect, test, vi } from "vitest";
+import Browser from "./Browser";
+import { api } from "../api";
+import { browserApi, type TabsSnapshot } from "../browser/api";
+
+let tabsHandler: ((snapshot: TabsSnapshot) => void) | undefined;
+let focusHandler: (() => void) | undefined;
+
+vi.mock("../browser/api", () => ({
+  browserApi: {
+    tabs: vi.fn(),
+    open: vi.fn(),
+    navigate: vi.fn(),
+    close: vi.fn(),
+    activate: vi.fn(),
+    cycle: vi.fn(),
+    back: vi.fn(),
+    forward: vi.fn(),
+    reload: vi.fn(),
+    stop: vi.fn(),
+    setBounds: vi.fn(),
+    setPageVisible: vi.fn(),
+    onTabsChanged: vi.fn(async (handler: (snapshot: TabsSnapshot) => void) => {
+      tabsHandler = handler;
+      return () => {};
+    }),
+    onFocusAddress: vi.fn(async (handler: () => void) => {
+      focusHandler = handler;
+      return () => {};
+    }),
+  },
+}));
+
+vi.mock("../api", async () => {
+  const actual = await vi.importActual<typeof import("../api")>("../api");
+  return { ...actual, api: { lock: vi.fn(), getSettings: vi.fn() } };
+});
+
+const mockedBrowser = vi.mocked(browserApi);
+const mockedApi = vi.mocked(api);
+const profile = { id: "a".repeat(32), name: "Notes", ephemeral: false };
+
+const oneTab: TabsSnapshot = {
+  tabs: [
+    {
+      id: 1,
+      url: "https://example.com/",
+      title: "Example",
+      loading: false,
+      can_go_back: false,
+      can_go_forward: false,
+      audible: false,
+    },
+  ],
+  active: 1,
+};
+
+const blankTab: TabsSnapshot = {
+  tabs: [{ ...oneTab.tabs[0], url: "", title: "New tab" }],
+  active: 1,
+};
+
+function renderBrowser() {
+  const onLocked = vi.fn();
+  render(<Browser profile={profile} onProfileChange={() => {}} onLocked={onLocked} />);
+  return { onLocked };
+}
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  tabsHandler = undefined;
+  focusHandler = undefined;
+  mockedBrowser.open.mockResolvedValue(1);
+  mockedBrowser.setBounds.mockResolvedValue();
+  mockedBrowser.setPageVisible.mockResolvedValue();
+  mockedApi.lock.mockResolvedValue();
+  mockedApi.getSettings.mockResolvedValue({
+    panic_hotkey: "Ctrl+Shift+F12",
+    idle_lock_secs: 300,
+    lock_on_minimize: true,
+    lock_on_os_lock: true,
+  });
+});
+
+test("opens a first tab when there are none", async () => {
+  mockedBrowser.tabs.mockResolvedValue({ tabs: [], active: null });
+  renderBrowser();
+  await vi.waitFor(() => expect(mockedBrowser.open).toHaveBeenCalledTimes(1));
+});
+
+test("shows existing tabs without opening another", async () => {
+  mockedBrowser.tabs.mockResolvedValue(oneTab);
+  renderBrowser();
+  expect(await screen.findByRole("button", { name: "Example" })).toBeInTheDocument();
+  expect(screen.getByLabelText("Address or search")).toHaveValue("https://example.com/");
+  expect(mockedBrowser.open).not.toHaveBeenCalled();
+});
+
+test("reports the page area and shows it", async () => {
+  mockedBrowser.tabs.mockResolvedValue(oneTab);
+  renderBrowser();
+  await screen.findByRole("button", { name: "Example" });
+  expect(mockedBrowser.setBounds).toHaveBeenCalledWith(
+    expect.objectContaining({ x: expect.any(Number), y: expect.any(Number), width: expect.any(Number), height: expect.any(Number) }),
+  );
+  expect(mockedBrowser.setPageVisible).toHaveBeenLastCalledWith(true);
+});
+
+test("follows tab changes from the backend", async () => {
+  mockedBrowser.tabs.mockResolvedValue(oneTab);
+  renderBrowser();
+  await screen.findByRole("button", { name: "Example" });
+  act(() => tabsHandler?.({ tabs: [{ ...oneTab.tabs[0], title: "Renamed" }], active: 1 }));
+  expect(screen.getByRole("button", { name: "Renamed" })).toBeInTheDocument();
+});
+
+test("a blank tab shows the start page hint", async () => {
+  mockedBrowser.tabs.mockResolvedValue(blankTab);
+  renderBrowser();
+  expect(await screen.findByText("Type an address or a search above.")).toBeInTheDocument();
+});
+
+test("settings hides the page and shows profile management; back restores it", async () => {
+  mockedBrowser.tabs.mockResolvedValue(oneTab);
+  renderBrowser();
+  await screen.findByRole("button", { name: "Example" });
+  await userEvent.click(screen.getByRole("button", { name: "Settings" }));
+  expect(mockedBrowser.setPageVisible).toHaveBeenLastCalledWith(false);
+  expect(screen.getByRole("heading", { name: "Notes" })).toBeInTheDocument();
+  await userEvent.click(screen.getByRole("button", { name: "Back to browsing" }));
+  expect(mockedBrowser.setPageVisible).toHaveBeenLastCalledWith(true);
+  expect(screen.queryByRole("heading", { name: "Notes" })).not.toBeInTheDocument();
+});
+
+test("lock asks the backend, then reports locked", async () => {
+  mockedBrowser.tabs.mockResolvedValue(oneTab);
+  const { onLocked } = renderBrowser();
+  await screen.findByRole("button", { name: "Example" });
+  await userEvent.click(screen.getByRole("button", { name: "Lock" }));
+  expect(mockedApi.lock).toHaveBeenCalledTimes(1);
+  expect(onLocked).toHaveBeenCalledTimes(1);
+});
+
+test("keyboard shortcuts in the app's own UI", async () => {
+  mockedBrowser.tabs.mockResolvedValue(oneTab);
+  renderBrowser();
+  await screen.findByRole("button", { name: "Example" });
+  await userEvent.keyboard("{Control>}t{/Control}");
+  expect(mockedBrowser.open).toHaveBeenCalledTimes(1);
+  await userEvent.keyboard("{Control>}w{/Control}");
+  expect(mockedBrowser.close).toHaveBeenCalledWith(1);
+  await userEvent.keyboard("{Control>}{Tab}{/Control}");
+  expect(mockedBrowser.cycle).toHaveBeenCalledWith(true);
+  await userEvent.keyboard("{Control>}l{/Control}");
+  expect(screen.getByLabelText("Address or search")).toHaveFocus();
+});
+
+test("a focus-address event from a page focuses the address bar", async () => {
+  mockedBrowser.tabs.mockResolvedValue(oneTab);
+  renderBrowser();
+  await screen.findByRole("button", { name: "Example" });
+  act(() => focusHandler?.());
+  expect(screen.getByLabelText("Address or search")).toHaveFocus();
+});
+
+test("the sidebar collapses and expands", async () => {
+  mockedBrowser.tabs.mockResolvedValue(oneTab);
+  renderBrowser();
+  await screen.findByRole("button", { name: "Example" });
+  await userEvent.click(screen.getByRole("button", { name: "Collapse sidebar" }));
+  expect(screen.getByRole("button", { name: "Expand sidebar" })).toBeInTheDocument();
+});
+
+const twoTabs: TabsSnapshot = {
+  tabs: [oneTab.tabs[0], { ...oneTab.tabs[0], id: 2, url: "", title: "New tab" }],
+  active: 2,
+};
+
+test("Ctrl+T focuses the new tab's address bar even when the tab list arrives later", async () => {
+  mockedBrowser.tabs.mockResolvedValue(oneTab);
+  mockedBrowser.open.mockResolvedValue(2);
+  renderBrowser();
+  await screen.findByRole("button", { name: "Example" });
+  await userEvent.keyboard("{Control>}t{/Control}");
+  act(() => tabsHandler?.(twoTabs));
+  const address = screen.getByLabelText("Address or search");
+  expect(address).toHaveValue("");
+  expect(address).toHaveFocus();
+});
+
+test("a new tab opened from a page gets the address bar focus", async () => {
+  mockedBrowser.tabs.mockResolvedValue(oneTab);
+  renderBrowser();
+  await screen.findByRole("button", { name: "Example" });
+  // The backend emits the new tab list and then the focus request, back to back.
+  act(() => {
+    tabsHandler?.(twoTabs);
+    focusHandler?.();
+  });
+  const address = screen.getByLabelText("Address or search");
+  expect(address).toHaveValue("");
+  expect(address).toHaveFocus();
+});
+
+test("a focus request for a tab that is no longer active is dropped", async () => {
+  mockedBrowser.tabs.mockResolvedValue(oneTab);
+  mockedBrowser.open.mockResolvedValue(2);
+  renderBrowser();
+  await screen.findByRole("button", { name: "Example" });
+  await userEvent.keyboard("{Control>}t{/Control}");
+  act(() => tabsHandler?.({ ...twoTabs, active: 1 }));
+  expect(screen.getByLabelText("Address or search")).not.toHaveFocus();
+  act(() => tabsHandler?.(twoTabs));
+  expect(screen.getByLabelText("Address or search")).not.toHaveFocus();
+});

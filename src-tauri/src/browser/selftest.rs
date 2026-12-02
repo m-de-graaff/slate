@@ -1,0 +1,362 @@
+//! Debug-only scripted run of the real app against a local test site.
+//! Start with the environment variable SLATE_SELFTEST=1. Results go to
+//! %TEMP%\slate-selftest.log and the process exits 0 on success, 1 on any failure.
+#![cfg(debug_assertions)]
+
+use std::fs;
+use std::io::{Read, Write};
+use std::net::TcpListener;
+use std::path::Path;
+use std::sync::atomic::Ordering;
+use std::thread;
+use std::time::{Duration, Instant};
+
+use tauri::{AppHandle, Manager};
+
+use crate::browser::{self, engine, Browser};
+use crate::lockwatch;
+use crate::state::AppState;
+
+const PAGE_CANARY: &str = "CANARY-PAGE-BODY-41c7";
+const COOKIE_CANARY: &str = "CANARY-COOKIE-93aa";
+
+fn page(path: &str) -> (&'static str, String) {
+    match path {
+        "/" => ("text/html", format!(
+            "<!doctype html><title>Selftest One</title><body>{PAGE_CANARY}\
+             <script>document.cookie='canary={COOKIE_CANARY}; max-age=3600; path=/'</script>"
+        )),
+        "/two" => ("text/html", "<!doctype html><title>Selftest Two</title><body>two".into()),
+        "/popup" => ("text/html",
+            "<!doctype html><title>Selftest Popup</title><body><script>window.open('/two')</script>".into()),
+        "/perm" => ("text/html",
+            "<!doctype html><title>Selftest Perm</title><body>\
+             <script>navigator.geolocation.getCurrentPosition(()=>{},()=>{})</script>".into()),
+        "/video" => ("text/html",
+            "<!doctype html><title>Selftest Video</title><body><canvas id=c width=64 height=64></canvas>\
+             <video id=v muted playsinline></video><script>\
+             const c=document.getElementById('c');const x=c.getContext('2d');\
+             setInterval(()=>{x.fillStyle='#'+Math.floor(Math.random()*4095).toString(16).padStart(3,'0');x.fillRect(0,0,64,64)},50);\
+             const v=document.getElementById('v');v.srcObject=c.captureStream(20);v.play();</script>".into()),
+        "/download" => ("application/octet-stream", "binary".into()),
+        _ => ("text/plain", "not found".into()),
+    }
+}
+
+/// Serves the test pages on a random loopback port and returns the port.
+fn serve() -> u16 {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind test server");
+    let port = listener.local_addr().expect("local addr").port();
+    thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { continue };
+            thread::spawn(move || {
+                let mut buffer = [0u8; 4096];
+                let read = stream.read(&mut buffer).unwrap_or(0);
+                let request = String::from_utf8_lossy(&buffer[..read]).to_string();
+                let path = request.split_whitespace().nth(1).unwrap_or("/").to_string();
+                let (content_type, body) = page(&path);
+                let extra = if path == "/download" {
+                    "Content-Disposition: attachment; filename=\"selftest.bin\"\r\n"
+                } else {
+                    ""
+                };
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Type: {content_type}\r\n{extra}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+            });
+        }
+    });
+    port
+}
+
+fn wait_for(seconds: u64, mut condition: impl FnMut() -> bool) -> bool {
+    let deadline = Instant::now() + Duration::from_secs(seconds);
+    while Instant::now() < deadline {
+        if condition() {
+            return true;
+        }
+        thread::sleep(Duration::from_millis(100));
+    }
+    condition()
+}
+
+/// Collects the files that contain a canary and the files that could not be read.
+fn scan(dir: &Path, hits: &mut Vec<String>, unreadable: &mut Vec<String>) {
+    let Ok(entries) = fs::read_dir(dir) else { return };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            scan(&path, hits, unreadable);
+            continue;
+        }
+        match fs::read(&path) {
+            Ok(bytes) => {
+                for needle in [PAGE_CANARY.as_bytes(), COOKIE_CANARY.as_bytes()] {
+                    if bytes.windows(needle.len()).any(|w| w == needle) {
+                        hits.push(path.display().to_string());
+                    }
+                }
+            }
+            Err(_) => unreadable.push(path.display().to_string()),
+        }
+    }
+}
+
+/// Every file called `Cookies` under `dir`: Chromium's cookie databases.
+fn cookie_dbs(dir: &Path, found: &mut Vec<std::path::PathBuf>) {
+    let Ok(entries) = fs::read_dir(dir) else { return };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            cookie_dbs(&path, found);
+        } else if path.file_name().is_some_and(|name| name == "Cookies") {
+            found.push(path);
+        }
+    }
+}
+
+/// Rows in a cookie database's `cookies` table. A database with no such table holds none.
+fn cookie_rows(path: &Path) -> Result<i64, String> {
+    let conn = rusqlite::Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .map_err(|e| e.to_string())?;
+    match conn.query_row("SELECT count(*) FROM cookies", [], |row| row.get(0)) {
+        Ok(rows) => Ok(rows),
+        Err(e) if e.to_string().contains("no such table") => Ok(0),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+struct Report {
+    lines: Vec<String>,
+    failed: bool,
+}
+
+impl Report {
+    fn check(&mut self, name: &str, ok: bool, detail: impl std::fmt::Display) {
+        self.failed |= !ok;
+        self.lines.push(format!("{} {name}: {detail}", if ok { "PASS" } else { "FAIL" }));
+    }
+
+    fn info(&mut self, name: &str, detail: impl std::fmt::Display) {
+        self.lines.push(format!("INFO {name}: {detail}"));
+    }
+}
+
+pub fn run(app: AppHandle) {
+    let mut report = Report { lines: Vec::new(), failed: false };
+    let port = serve();
+    let base = format!("http://127.0.0.1:{port}");
+    let state = app.state::<AppState>();
+    let browser = app.state::<Browser>();
+    let title_of = |id: u32| browser.snapshot().tabs.iter().find(|t| t.id == id).map(|t| t.title.clone());
+    let loaded = |id: u32, title: &str| {
+        browser.snapshot().tabs.iter().any(|t| t.id == id && t.title == title && !t.loading)
+    };
+
+    report.check("ephemeral session starts", state.start_ephemeral().is_ok(), "");
+    browser::set_bounds(&app, 0.0, 0.0, 800.0, 600.0);
+    browser::set_page_visible(&app, true);
+
+    // A blank tab has no page and no working folder yet.
+    let blank = browser::open_tab(&app, None, true);
+    report.check("blank tab opens", blank.is_ok(), format!("{blank:?}"));
+    report.check("blank tab creates no working folder", engine::work_dir().is_none(), "");
+
+    // Loading a page.
+    let a = browser::open_tab(&app, Some(&format!("{base}/")), true).unwrap_or(0);
+    report.check("page loads and reports its title", wait_for(30, || loaded(a, "Selftest One")), format!("{:?}", title_of(a)));
+    let url = browser.snapshot().tabs.iter().find(|t| t.id == a).map(|t| t.url.clone()).unwrap_or_default();
+    report.check("tab reports its url", url == format!("{base}/"), &url);
+
+    // Nothing of the app's is visible to the page.
+    let exposed = engine::eval(&app, a, "typeof window.__TAURI_INTERNALS__ + ',' + typeof window.__TAURI__ + ',' + typeof window.ipc");
+    report.check("no app objects in the page", exposed == "\"undefined,undefined,undefined\"", &exposed);
+
+    // Switching.
+    let b = browser::open_tab(&app, Some(&format!("{base}/two")), true).unwrap_or(0);
+    report.check("second tab loads", wait_for(30, || loaded(b, "Selftest Two")), format!("{:?}", title_of(b)));
+    report.check("new tab is active", browser.snapshot().active == Some(b), format!("{:?}", browser.snapshot().active));
+    report.check(
+        "only the active tab is visible",
+        engine::is_visible(&app, a) == Some(false) && engine::is_visible(&app, b) == Some(true),
+        format!("a={:?} b={:?}", engine::is_visible(&app, a), engine::is_visible(&app, b)),
+    );
+    browser::activate_tab(&app, a);
+    report.check(
+        "activating swaps visibility",
+        engine::is_visible(&app, a) == Some(true) && engine::is_visible(&app, b) == Some(false),
+        format!("a={:?} b={:?}", engine::is_visible(&app, a), engine::is_visible(&app, b)),
+    );
+    browser::set_page_visible(&app, false);
+    report.check("hiding the page area hides the active tab", engine::is_visible(&app, a) == Some(false), "");
+    browser::set_page_visible(&app, true);
+
+    // Back and forward state follows navigation.
+    let _ = browser::navigate(&app, a, &format!("{base}/two"));
+    report.check("navigation in an existing tab", wait_for(30, || loaded(a, "Selftest Two")), format!("{:?}", title_of(a)));
+    report.check(
+        "history is reported",
+        wait_for(5, || browser.snapshot().tabs.iter().any(|t| t.id == a && t.can_go_back && !t.can_go_forward)),
+        "",
+    );
+
+    // Script-opened windows never become tabs on their own.
+    let tabs_before = browser.snapshot().tabs.len();
+    let _ = browser::navigate(&app, a, &format!("{base}/popup"));
+    wait_for(30, || loaded(a, "Selftest Popup"));
+    thread::sleep(Duration::from_millis(1500));
+    report.check("script popup opens no tab", browser.snapshot().tabs.len() == tabs_before, browser.snapshot().tabs.len());
+    report.info("popups dropped", engine::POPUPS_DROPPED.load(Ordering::Relaxed));
+
+    // Permission prompts are denied without asking.
+    let _ = browser::navigate(&app, a, &format!("{base}/perm"));
+    wait_for(30, || loaded(a, "Selftest Perm"));
+    report.check(
+        "permission request denied",
+        wait_for(5, || engine::PERMISSIONS_DENIED.load(Ordering::Relaxed) >= 1),
+        engine::PERMISSIONS_DENIED.load(Ordering::Relaxed),
+    );
+
+    // Downloads are cancelled.
+    let _ = browser::navigate(&app, a, &format!("{base}/download"));
+    report.check(
+        "download cancelled",
+        wait_for(10, || engine::DOWNLOADS_CANCELLED.load(Ordering::Relaxed) >= 1),
+        engine::DOWNLOADS_CANCELLED.load(Ordering::Relaxed),
+    );
+
+    // A playing video, even muted, counts as media activity once probed.
+    let _ = browser::navigate(&app, a, &format!("{base}/video"));
+    wait_for(30, || loaded(a, "Selftest Video"));
+    report.check(
+        "muted playing video is detected",
+        wait_for(15, || {
+            browser::probe_media(&app);
+            thread::sleep(Duration::from_millis(300));
+            browser.media_active()
+        }),
+        browser.media_active(),
+    );
+    let _ = browser::navigate(&app, a, &format!("{base}/two"));
+    wait_for(30, || loaded(a, "Selftest Two"));
+    report.check(
+        "media activity ends when the video is gone",
+        wait_for(15, || {
+            browser::probe_media(&app);
+            thread::sleep(Duration::from_millis(300));
+            !browser.media_active()
+        }),
+        browser.media_active(),
+    );
+
+    // Cycling and closing.
+    browser::cycle(&app, true);
+    report.check("cycle moves to another tab", browser.snapshot().active != Some(a), format!("{:?}", browser.snapshot().active));
+    let before = browser.snapshot().tabs.len();
+    browser::close_tab(&app, b);
+    report.check("closing removes the tab", browser.snapshot().tabs.len() == before - 1, browser.snapshot().tabs.len());
+    report.check("a closed tab has no page", engine::is_visible(&app, b).is_none(), "");
+
+    // Bad input.
+    report.check("blank address is rejected", browser::navigate(&app, a, "  ").is_err(), "");
+    report.check("unknown tab is rejected", browser::navigate(&app, 9999, "example.com").is_err(), "");
+
+    // The working folder exists, is where it should be, and holds no page content.
+    let work_dir = engine::work_dir();
+    let inside = work_dir.as_ref().is_some_and(|d| d.starts_with(browser.work_root()) && d.is_dir());
+    report.check("working folder is under the webview root", inside, format!("{work_dir:?}"));
+    let (mut hits, mut unreadable) = (Vec::new(), Vec::new());
+    if let Some(dir) = &work_dir {
+        scan(dir, &mut hits, &mut unreadable);
+    }
+    report.check("no page text or cookie value on disk while open", hits.is_empty(), format!("{hits:?}"));
+    // Files WebView2 holds open exclusively cannot be scanned; name them so the gap is visible.
+    report.info("working-folder files that could not be read", unreadable.len());
+    for path in &unreadable {
+        let relative = work_dir.as_ref().and_then(|d| Path::new(path).strip_prefix(d).ok());
+        report.info("  not read", relative.map(|p| p.display().to_string()).unwrap_or_else(|| path.clone()));
+    }
+
+    // Locking destroys everything.
+    lockwatch::lock_app(&app, false);
+    report.check("lock closes every tab", browser.snapshot().tabs.is_empty() && browser.snapshot().active.is_none(), "");
+    report.check("lock closes the session", matches!(state.status(), Ok(None)), "");
+    let gone = work_dir.as_ref().map(|d| wait_for(15, || !d.exists())).unwrap_or(false);
+    report.check("working folder deleted after lock", gone, format!("{work_dir:?}"));
+
+    // A second session gets a fresh, empty browser.
+    report.check("second ephemeral session starts", state.start_ephemeral().is_ok(), "");
+    let c = browser::open_tab(&app, Some(&format!("{base}/")), true).unwrap_or(0);
+    report.check("page loads in the second session", wait_for(30, || loaded(c, "Selftest One")), format!("{:?}", title_of(c)));
+    let second_dir = engine::work_dir();
+    report.check("second session has a different working folder", second_dir.is_some() && second_dir != work_dir, format!("{second_dir:?}"));
+
+    // While tabs are open WebView2 holds its cookie databases exclusively, so the scan above
+    // could not read them. Close the tabs but keep the folder, then look inside everything.
+    let kept = browser::on_main(&app, engine::close_all).flatten();
+    report.check("tabs closed with the working folder kept", kept.is_some() && kept == second_dir, format!("{kept:?}"));
+    if let Some(dir) = &kept {
+        let mut dbs = Vec::new();
+        cookie_dbs(dir, &mut dbs);
+        let mut rows = Vec::new();
+        for db in &dbs {
+            wait_for(20, || fs::File::open(db).is_ok());
+            let name = db.strip_prefix(dir).unwrap_or(db).display().to_string();
+            rows.push((name, cookie_rows(db)));
+        }
+        report.check(
+            "cookie databases on disk hold no cookies",
+            !rows.is_empty() && rows.iter().all(|(_, count)| *count == Ok(0)),
+            format!("{rows:?}"),
+        );
+        let (mut hits, mut unreadable) = (Vec::new(), Vec::new());
+        wait_for(20, || {
+            hits.clear();
+            unreadable.clear();
+            scan(dir, &mut hits, &mut unreadable);
+            unreadable.is_empty()
+        });
+        report.check("every working-folder file readable after close", unreadable.is_empty(), format!("{unreadable:?}"));
+        report.check("no page text or cookie value on disk after close", hits.is_empty(), format!("{hits:?}"));
+        report.check("kept working folder deleted", wait_for(15, || fs::remove_dir_all(dir).is_ok() || !dir.exists()), "");
+    }
+    lockwatch::lock_app(&app, false);
+
+    // A lock that lands while a tab is being opened must leave no page behind. The first
+    // rounds race the lock against the open itself; the later ones land during creation.
+    for delay_ms in [0u64, 0, 0, 5, 50, 300] {
+        let started = state.start_ephemeral().is_ok();
+        let racing = {
+            let app = app.clone();
+            let url = format!("{base}/");
+            thread::spawn(move || {
+                // What the `browser_open` command does.
+                if app.state::<AppState>().with_session(|_| Ok(())).is_ok() {
+                    let _ = browser::open_tab(&app, Some(&url), true);
+                }
+            })
+        };
+        thread::sleep(Duration::from_millis(delay_ms));
+        lockwatch::lock_app(&app, false);
+        let _ = racing.join();
+        thread::sleep(Duration::from_millis(500));
+        let live = engine::live_count();
+        let listed = browser.snapshot().tabs.len();
+        report.check(
+            &format!("lock {delay_ms} ms into opening a tab leaves no page"),
+            started && live == 0 && listed == 0 && matches!(state.status(), Ok(None)),
+            format!("live pages={live} listed tabs={listed}"),
+        );
+        // Whatever survived a failed round must not leak into the next one.
+        browser::shutdown(&app);
+    }
+    let emptied = wait_for(20, || fs::read_dir(browser.work_root()).map(|mut d| d.next().is_none()).unwrap_or(true));
+    report.check("webview root is empty after the lock races", emptied, "");
+
+    report.lines.push(if report.failed { "RESULT FAIL".into() } else { "RESULT PASS".into() });
+    let _ = fs::write(std::env::temp_dir().join("slate-selftest.log"), report.lines.join("\r\n"));
+    app.exit(if report.failed { 1 } else { 0 });
+}

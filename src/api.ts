@@ -33,6 +33,9 @@ const MESSAGES: Record<string, string> = {
   invalid_name: "Name must be 1 to 40 characters.",
   ephemeral: "Not available in an ephemeral session.",
   bad_hotkey: "That key combination could not be registered.",
+  too_many_tabs: "Too many tabs are open.",
+  invalid_address: "Enter an address or a search.",
+  no_such_tab: "That tab is no longer open.",
   internal: "Something went wrong.",
 };
 

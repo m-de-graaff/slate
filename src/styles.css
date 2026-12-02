@@ -26,3 +26,31 @@ button:disabled { opacity: 0.5; cursor: default; }
 .error { color: #ff8787; margin-top: 12px; min-height: 1.4em; }
 .note { color: #a8aebb; margin-top: 12px; }
 .check { display: flex; align-items: center; gap: 8px; margin: 12px 0 0; color: inherit; }
+.browser { display: flex; height: 100vh; overflow: hidden; }
+.sidebar {
+  width: 220px; flex: none; display: flex; flex-direction: column; gap: 4px;
+  padding: 8px; box-sizing: border-box; background: #1b1e24; border-right: 1px solid #2a2e37;
+}
+.browser.collapsed .sidebar { width: 52px; }
+.sidebar button, .toolbar button { margin-top: 0; }
+.sidebar-action { text-align: left; white-space: nowrap; overflow: hidden; }
+.browser.collapsed .sidebar-action { text-align: center; padding-left: 0; padding-right: 0; }
+.sidebar-spacer { flex: 1; }
+.tab-list { display: flex; flex-direction: column; gap: 2px; overflow-y: auto; min-height: 0; }
+.tab { display: flex; border-radius: 6px; }
+.tab.active { background: #2f3542; }
+.tab-title {
+  flex: 1; min-width: 0; text-align: left; border: none; background: transparent;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.browser.collapsed .tab-title { text-align: center; padding-left: 0; padding-right: 0; }
+.tab-close { flex: none; border: none; background: transparent; padding: 9px 10px; color: #a8aebb; }
+.tab-close:hover, .tab-title:hover { background: #363c4a; }
+.browser-main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.toolbar { display: flex; align-items: center; gap: 6px; padding: 8px; border-bottom: 1px solid #2a2e37; }
+.toolbar .address { flex: 1; min-width: 0; }
+.toolbar-error { color: #ff8787; white-space: nowrap; }
+.page-area { flex: 1; min-height: 0; position: relative; overflow: auto; }
+.start-page { color: #a8aebb; text-align: center; margin-top: 20vh; }
+.settings-view { padding: 16px 24px; }
+.settings-view main { padding-top: 16px; }

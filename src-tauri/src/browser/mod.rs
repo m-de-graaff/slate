@@ -1,0 +1,260 @@
+//! The browser: a list of tabs (`model`), the rules for addresses (`policy`), and the WebView2
+//! engine that renders them (`engine`). Functions here are safe to call from any thread.
+
+pub mod commands;
+mod engine;
+pub mod model;
+pub mod policy;
+#[cfg(debug_assertions)]
+pub mod selftest;
+
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{mpsc, Mutex, OnceLock};
+use std::thread::{self, ThreadId};
+use std::time::Duration;
+
+use tauri::{AppHandle, Emitter, Manager};
+
+use crate::error::AppError;
+use crate::state::AppState;
+use model::{Rect, TabList, TabsSnapshot};
+
+static MAIN_THREAD: OnceLock<ThreadId> = OnceLock::new();
+
+/// Records the calling thread as the main thread. Call once from Tauri's `setup`.
+pub fn init_main_thread() {
+    let _ = MAIN_THREAD.set(thread::current().id());
+}
+
+/// Runs `f` on the main thread and returns its result. Runs it directly when already there.
+pub fn on_main<T: Send + 'static>(
+    app: &AppHandle,
+    f: impl FnOnce() -> T + Send + 'static,
+) -> Option<T> {
+    if MAIN_THREAD.get() == Some(&thread::current().id()) {
+        return Some(f());
+    }
+    let (tx, rx) = mpsc::channel();
+    app.run_on_main_thread(move || {
+        let _ = tx.send(f());
+    })
+    .ok()?;
+    rx.recv_timeout(Duration::from_secs(60)).ok()
+}
+
+pub struct Browser {
+    list: Mutex<TabList>,
+    bounds: Mutex<Rect>,
+    page_visible: AtomicBool,
+    work_root: PathBuf,
+    /// Counts shutdowns. A page whose creation straddles one must not be kept.
+    generation: AtomicU64,
+}
+
+impl Browser {
+    /// `data_root` is the app's local data folder. Anything a previous run left in its
+    /// `webview` folder is removed.
+    pub fn new(data_root: &Path) -> Self {
+        let work_root = data_root.join("webview");
+        let _ = fs::remove_dir_all(&work_root);
+        Self {
+            list: Mutex::new(TabList::default()),
+            bounds: Mutex::new(Rect::default()),
+            page_visible: AtomicBool::new(true),
+            work_root,
+            generation: AtomicU64::new(0),
+        }
+    }
+
+    pub fn with_list<T>(&self, f: impl FnOnce(&mut TabList) -> T) -> T {
+        f(&mut self.list.lock().unwrap_or_else(|poisoned| poisoned.into_inner()))
+    }
+
+    pub fn snapshot(&self) -> TabsSnapshot {
+        self.with_list(|list| list.snapshot())
+    }
+
+    pub fn media_active(&self) -> bool {
+        self.with_list(|list| list.media_active())
+    }
+
+    pub fn bounds(&self) -> Rect {
+        *self.bounds.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    pub fn page_visible(&self) -> bool {
+        self.page_visible.load(Ordering::Relaxed)
+    }
+
+    pub fn work_root(&self) -> &Path {
+        &self.work_root
+    }
+
+    /// Changes every time `shutdown` runs.
+    pub fn generation(&self) -> u64 {
+        self.generation.load(Ordering::SeqCst)
+    }
+}
+
+pub fn emit_tabs(app: &AppHandle) {
+    let _ = app.emit("tabs-changed", app.state::<Browser>().snapshot());
+}
+
+/// Re-applies visibility and position of every tab, then tells the UI.
+fn refresh(app: &AppHandle) {
+    let handle = app.clone();
+    on_main(app, move || engine::layout(&handle));
+    emit_tabs(app);
+}
+
+pub fn open_tab(app: &AppHandle, input: Option<&str>, activate: bool) -> Result<u32, AppError> {
+    let id = app
+        .state::<Browser>()
+        .with_list(|list| list.open(activate))
+        .ok_or(AppError::TooManyTabs)?;
+    match input {
+        Some(input) => {
+            if let Err(e) = navigate(app, id, input) {
+                close_tab(app, id);
+                return Err(e);
+            }
+        }
+        None => refresh(app),
+    }
+    Ok(id)
+}
+
+pub fn navigate(app: &AppHandle, id: u32, input: &str) -> Result<(), AppError> {
+    let url = policy::resolve_input(input).ok_or(AppError::InvalidAddress)?;
+    let known = app.state::<Browser>().with_list(|list| {
+        list.update(id, |tab| {
+            tab.url = url.clone();
+            tab.loading = true;
+        })
+    });
+    if !known {
+        return Err(AppError::NoSuchTab);
+    }
+    let handle = app.clone();
+    let loaded = on_main(app, move || {
+        // Checked here, on the main thread, and not only by the caller: a lock can close the
+        // session between a caller's check and this point, and its sweep of the tabs also runs
+        // on this thread. `lock_app` sweeps again after the session closes, so a page made
+        // just before that is still destroyed.
+        if handle.state::<AppState>().with_session(|_| Ok(())).is_err() {
+            return Err(AppError::Locked);
+        }
+        let result = engine::load(&handle, id, &url);
+        if result.is_ok() && handle.state::<Browser>().snapshot().active == Some(id) {
+            engine::focus(id);
+        }
+        result
+    })
+    .unwrap_or_else(|| Err(AppError::Internal("main thread did not respond".into())));
+    if loaded.is_err() {
+        app.state::<Browser>().with_list(|list| list.update(id, |tab| tab.loading = false));
+    }
+    refresh(app);
+    loaded
+}
+
+pub fn close_tab(app: &AppHandle, id: u32) {
+    app.state::<Browser>().with_list(|list| list.close(id));
+    on_main(app, move || engine::close(id));
+    refresh(app);
+}
+
+pub fn activate_tab(app: &AppHandle, id: u32) {
+    if app.state::<Browser>().with_list(|list| list.activate(id)) {
+        refresh(app);
+        on_main(app, move || engine::focus(id));
+    }
+}
+
+pub fn cycle(app: &AppHandle, forward: bool) {
+    if let Some(id) = app.state::<Browser>().with_list(|list| list.cycle(forward)) {
+        refresh(app);
+        on_main(app, move || engine::focus(id));
+    }
+}
+
+/// `action` is one of "back", "forward", "reload", "stop".
+pub fn history(app: &AppHandle, id: u32, action: &'static str) {
+    on_main(app, move || engine::history(id, action));
+}
+
+/// Where the page area is, in CSS pixels relative to the window's top-left corner.
+pub fn set_bounds(app: &AppHandle, x: f64, y: f64, width: f64, height: f64) {
+    let scale = app
+        .get_webview_window("main")
+        .and_then(|window| window.scale_factor().ok())
+        .unwrap_or(1.0);
+    let browser = app.state::<Browser>();
+    *browser.bounds.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) =
+        model::to_physical(x, y, width, height, scale);
+    let handle = app.clone();
+    on_main(app, move || engine::layout(&handle));
+}
+
+/// False while the app's own UI needs the page area (settings, for example).
+pub fn set_page_visible(app: &AppHandle, visible: bool) {
+    app.state::<Browser>().page_visible.store(visible, Ordering::Relaxed);
+    let handle = app.clone();
+    on_main(app, move || engine::layout(&handle));
+}
+
+/// Asks every tab whether a video is playing. Called by the lock watcher.
+pub fn probe_media(app: &AppHandle) {
+    let handle = app.clone();
+    on_main(app, move || engine::probe_media(&handle));
+}
+
+/// Deletions still running in the background, so that exit can wait for them.
+static REMOVALS: Mutex<Vec<thread::JoinHandle<()>>> = Mutex::new(Vec::new());
+
+fn remove_dir_retrying(dir: PathBuf) {
+    // WebView2's processes release their files a moment after the controllers close.
+    let removal = thread::spawn(move || {
+        for _ in 0..75 {
+            match fs::remove_dir_all(&dir) {
+                Ok(()) => return,
+                Err(e) if e.kind() == io::ErrorKind::NotFound => return,
+                Err(_) => thread::sleep(Duration::from_millis(200)),
+            }
+        }
+    });
+    let mut removals = REMOVALS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    removals.retain(|running| !running.is_finished());
+    removals.push(removal);
+}
+
+/// Waits until every working folder handed to deletion is gone, or its retries (15 seconds)
+/// run out. Call at exit, after `shutdown`: the process would otherwise end before the
+/// deletion does, and leave the folder on disk until the next launch.
+pub fn finish_removals() {
+    let removals = std::mem::take(&mut *REMOVALS.lock().unwrap_or_else(|poisoned| poisoned.into_inner()));
+    for removal in removals {
+        let _ = removal.join();
+    }
+}
+
+/// Destroys every tab, forgets the tab list and deletes the working folder. Called on every
+/// lock, before a different session opens, and at exit.
+pub fn shutdown(app: &AppHandle) {
+    app.state::<Browser>().generation.fetch_add(1, Ordering::SeqCst);
+    let was_fullscreen = on_main(app, engine::was_fullscreen).unwrap_or(false);
+    let work_dir = on_main(app, engine::close_all).flatten();
+    app.state::<Browser>().with_list(|list| list.clear());
+    emit_tabs(app);
+    if was_fullscreen {
+        if let Some(window) = app.get_webview_window("main") {
+            let _ = window.set_fullscreen(false);
+        }
+    }
+    if let Some(dir) = work_dir {
+        remove_dir_retrying(dir);
+    }
+}

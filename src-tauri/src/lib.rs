@@ -1,3 +1,4 @@
+pub mod browser;
 pub mod commands;
 pub mod crypto;
 pub mod db;
@@ -13,6 +14,7 @@ pub mod vault;
 use tauri::{Manager, RunEvent, WindowEvent};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
 
+use crate::browser::Browser;
 use crate::crypto::KdfParams;
 use crate::state::AppState;
 
@@ -28,13 +30,20 @@ pub fn run() {
                 .build(),
         )
         .setup(|app| {
+            browser::init_main_thread();
             let data_root = app.path().app_local_data_dir()?;
-            let state = AppState::new(data_root, KdfParams::PRODUCTION)?;
+            let state = AppState::new(data_root.clone(), KdfParams::PRODUCTION)?;
             let hotkey = state.settings().panic_hotkey;
             app.manage(state);
+            app.manage(Browser::new(&data_root));
             // A hotkey already taken by another program must not stop the app starting.
             let _ = app.global_shortcut().register(hotkey.as_str());
             lockwatch::spawn(app.handle().clone());
+            #[cfg(debug_assertions)]
+            if std::env::var_os("SLATE_SELFTEST").is_some() {
+                let handle = app.handle().clone();
+                std::thread::spawn(move || browser::selftest::run(handle));
+            }
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -59,14 +68,29 @@ pub fn run() {
             commands::reset_everything,
             commands::get_settings,
             commands::set_settings,
+            browser::commands::browser_tabs,
+            browser::commands::browser_open,
+            browser::commands::browser_navigate,
+            browser::commands::browser_close,
+            browser::commands::browser_activate,
+            browser::commands::browser_cycle,
+            browser::commands::browser_back,
+            browser::commands::browser_forward,
+            browser::commands::browser_reload,
+            browser::commands::browser_stop,
+            browser::commands::browser_set_bounds,
+            browser::commands::browser_set_page_visible,
         ])
         .build(tauri::generate_context!())
         .expect("error while building Slate");
 
     app.run(|app, event| {
         if let RunEvent::Exit = event {
-            // Removes an ephemeral session's folder and wipes keys before the process ends.
+            // Destroys tabs and their working folder, removes an ephemeral session's folder,
+            // and wipes keys before the process ends.
+            browser::shutdown(app);
             app.state::<AppState>().lock();
+            browser::finish_removals();
         }
     });
 }

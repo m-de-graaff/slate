@@ -1,0 +1,150 @@
+import { useEffect, useRef, useState } from "react";
+import { api, type ProfileInfo } from "../api";
+import { browserApi, type TabsSnapshot } from "../browser/api";
+import Sidebar from "../browser/Sidebar";
+import Toolbar from "../browser/Toolbar";
+import Home from "./Home";
+
+type Props = {
+  profile: ProfileInfo;
+  onProfileChange: (info: ProfileInfo) => void;
+  onLocked: () => void;
+};
+
+type View = "page" | "settings";
+
+export default function Browser({ profile, onProfileChange, onLocked }: Props) {
+  const [snapshot, setSnapshot] = useState<TabsSnapshot>({ tabs: [], active: null });
+  const [view, setView] = useState<View>("page");
+  const [collapsed, setCollapsed] = useState(false);
+  // A wish to put the cursor in the address bar: of tab `tab`, or of whichever tab is active.
+  const [focusRequest, setFocusRequest] = useState<{ tab: number | null } | null>(null);
+  const pageRef = useRef<HTMLDivElement>(null);
+  const addressRef = useRef<HTMLInputElement>(null);
+  const activeRef = useRef<number | null>(null);
+  activeRef.current = snapshot.active;
+
+  const activeTab = snapshot.tabs.find((tab) => tab.id === snapshot.active) ?? null;
+
+  function focusAddress(tab: number | null = null) {
+    setView("page");
+    setFocusRequest({ tab });
+  }
+
+  // The toolbar is rebuilt whenever the active tab changes, so focusing has to wait until the
+  // toolbar of the wanted tab is the one on screen. Running after render guarantees that,
+  // whichever of the request and the new tab list arrives first.
+  useEffect(() => {
+    if (!focusRequest) return;
+    const { tab } = focusRequest;
+    if (tab !== null && tab !== snapshot.active) {
+      // Not showing yet. If it is already in the list, something else was activated instead.
+      if (snapshot.tabs.some((candidate) => candidate.id === tab)) setFocusRequest(null);
+      return;
+    }
+    addressRef.current?.focus();
+    addressRef.current?.select();
+    setFocusRequest(null);
+  }, [focusRequest, snapshot]);
+
+  // Load the tab list, open a first tab if there is none, and follow backend events.
+  useEffect(() => {
+    let cancelled = false;
+    void browserApi.tabs().then((current) => {
+      if (cancelled) return;
+      setSnapshot(current);
+      if (current.tabs.length === 0) void browserApi.open();
+    });
+    const stopTabs = browserApi.onTabsChanged((next) => {
+      if (!cancelled) setSnapshot(next);
+    });
+    const stopFocus = browserApi.onFocusAddress(() => {
+      if (!cancelled) focusAddress();
+    });
+    return () => {
+      cancelled = true;
+      void stopTabs.then((stop) => stop());
+      void stopFocus.then((stop) => stop());
+    };
+  }, []);
+
+  // Tell the backend where the page area is; the native tab is laid exactly over it.
+  useEffect(() => {
+    const element = pageRef.current;
+    if (!element) return;
+    const report = () => {
+      const rect = element.getBoundingClientRect();
+      void browserApi.setBounds({ x: rect.left, y: rect.top, width: rect.width, height: rect.height });
+    };
+    report();
+    const observer = new ResizeObserver(report);
+    observer.observe(element);
+    window.addEventListener("resize", report);
+    return () => {
+      observer.disconnect();
+      window.removeEventListener("resize", report);
+    };
+  }, []);
+
+  // The native tab covers the page area, so it must be hidden while the app's UI needs it.
+  useEffect(() => {
+    void browserApi.setPageVisible(view === "page");
+  }, [view]);
+
+  // The same shortcuts a page handles (see policy::shortcut), for when focus is in the app UI.
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (!event.ctrlKey || event.altKey) return;
+      const key = event.key.toLowerCase();
+      if (key === "t" && !event.shiftKey) {
+        event.preventDefault();
+        void browserApi.open().then((id) => focusAddress(id));
+      } else if (key === "w" && !event.shiftKey) {
+        event.preventDefault();
+        if (activeRef.current !== null) void browserApi.close(activeRef.current);
+      } else if (key === "l" && !event.shiftKey) {
+        event.preventDefault();
+        focusAddress();
+      } else if (key === "tab") {
+        event.preventDefault();
+        void browserApi.cycle(!event.shiftKey);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
+
+  async function lock() {
+    await api.lock();
+    onLocked();
+  }
+
+  return (
+    <div className={collapsed ? "browser collapsed" : "browser"}>
+      <Sidebar
+        tabs={snapshot.tabs}
+        active={snapshot.active}
+        collapsed={collapsed}
+        onToggleCollapsed={() => setCollapsed((value) => !value)}
+        onSettings={() => setView("settings")}
+        onLock={() => void lock()}
+      />
+      <div className="browser-main">
+        <Toolbar key={activeTab?.id ?? "none"} tab={activeTab} addressRef={addressRef} />
+        <div className="page-area" ref={pageRef}>
+          {view === "settings" && (
+            <div className="settings-view">
+              <button type="button" onClick={() => setView("page")}>
+                Back to browsing
+              </button>
+              <Home profile={profile} onProfileChange={onProfileChange} onLocked={onLocked} />
+            </div>
+          )}
+          {view === "page" && activeTab?.url === "" && (
+            <p className="start-page">Type an address or a search above.</p>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}

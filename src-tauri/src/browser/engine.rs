@@ -1,0 +1,634 @@
+//! WebView2 tab engine. Tabs are raw controllers in child windows of the Tauri window, created
+//! without Tauri or wry so that nothing is injected into remote pages.
+//!
+//! Rules (see the plan's Global Constraints):
+//! - Everything that touches COM runs on the main thread.
+//! - The ENGINE mutex is never held across `wait_with_pump`.
+//! - Event handlers touch only the tab list, the counters and `emit`; the rest goes via `defer`.
+
+use std::collections::HashMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{mpsc, Mutex, MutexGuard};
+use std::thread;
+
+use tauri::{AppHandle, Emitter, Manager};
+use webview2_com::Microsoft::Web::WebView2::Win32::*;
+use webview2_com::{
+    take_pwstr, AcceleratorKeyPressedEventHandler, ContainsFullScreenElementChangedEventHandler,
+    CoreWebView2EnvironmentOptions, CreateCoreWebView2ControllerCompletedHandler,
+    CreateCoreWebView2EnvironmentCompletedHandler, DocumentTitleChangedEventHandler,
+    DownloadStartingEventHandler, ExecuteScriptCompletedHandler, HistoryChangedEventHandler,
+    IsDocumentPlayingAudioChangedEventHandler, NavigationCompletedEventHandler,
+    NavigationStartingEventHandler, NewWindowRequestedEventHandler,
+    PermissionRequestedEventHandler, SourceChangedEventHandler,
+};
+use windows::core::{w, Interface, BOOL, HSTRING, PCWSTR, PWSTR};
+use windows::Win32::Foundation::{E_POINTER, E_UNEXPECTED, HWND, RECT};
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL, VK_SHIFT};
+use windows::Win32::UI::WindowsAndMessaging::{
+    CreateWindowExW, DestroyWindow, GetClientRect, SetWindowPos, ShowWindow, HWND_TOP,
+    SWP_SHOWWINDOW, SW_HIDE, WINDOW_EX_STYLE, WS_CHILD, WS_CLIPCHILDREN, WS_CLIPSIBLINGS,
+};
+
+use crate::browser::model::Rect;
+use crate::browser::policy::{self, Shortcut};
+use crate::browser::{self, Browser};
+use crate::crypto;
+use crate::error::AppError;
+
+pub(super) static POPUPS_DROPPED: AtomicU32 = AtomicU32::new(0);
+pub(super) static PERMISSIONS_DENIED: AtomicU32 = AtomicU32::new(0);
+pub(super) static DOWNLOADS_CANCELLED: AtomicU32 = AtomicU32::new(0);
+
+/// Edge features that contact Microsoft are switched off, and WebRTC may not reveal local
+/// addresses. Blocking and further hardening arrive in plan 2b.
+const BROWSER_ARGS: &str = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection \
+    --force-webrtc-ip-handling-policy=disable_non_proxied_udp";
+
+/// All tabs of one session share one in-memory profile.
+const PROFILE_NAME: &str = "session";
+
+/// True if any video in the page's main document is playing.
+const MEDIA_PROBE: &str =
+    "[...document.querySelectorAll('video')].some(v => !v.paused && !v.ended && v.readyState > 2)";
+
+struct LiveTab {
+    container: HWND,
+    controller: ICoreWebView2Controller,
+    core: ICoreWebView2,
+}
+
+#[derive(Default)]
+struct Engine {
+    parent: Option<HWND>,
+    env: Option<ICoreWebView2Environment>,
+    work_dir: Option<PathBuf>,
+    tabs: HashMap<u32, LiveTab>,
+    fullscreen: Option<u32>,
+}
+
+/// COM pointers are only touched on the main thread; the wrapper lets them sit in a static.
+struct MainOnly<T>(T);
+unsafe impl<T> Send for MainOnly<T> {}
+
+static ENGINE: Mutex<Option<MainOnly<Engine>>> = Mutex::new(None);
+
+fn guard() -> MutexGuard<'static, Option<MainOnly<Engine>>> {
+    ENGINE.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// Runs `f` with the engine state. Keep `f` short and never pump messages inside it.
+fn engine<T>(f: impl FnOnce(&mut Engine) -> T) -> T {
+    let mut guard = guard();
+    f(&mut guard.get_or_insert_with(|| MainOnly(Engine::default())).0)
+}
+
+fn internal(e: impl std::fmt::Display) -> AppError {
+    AppError::Internal(e.to_string())
+}
+
+/// Runs `f` on the main thread soon, from any thread, including from inside an event handler.
+pub(super) fn defer(app: &AppHandle, f: impl FnOnce(&AppHandle) + Send + 'static) {
+    let app = app.clone();
+    thread::spawn(move || {
+        let inner = app.clone();
+        browser::on_main(&app, move || f(&inner));
+    });
+}
+
+pub(super) fn work_dir() -> Option<PathBuf> {
+    engine(|e| e.work_dir.clone())
+}
+
+unsafe fn make_env(dir: &Path) -> windows::core::Result<ICoreWebView2Environment> {
+    let (tx, rx) = mpsc::channel();
+    let options = CoreWebView2EnvironmentOptions::default();
+    options.set_additional_browser_arguments(BROWSER_ARGS.to_string());
+    CreateCoreWebView2EnvironmentWithOptions(
+        PCWSTR::null(),
+        &HSTRING::from(dir.as_os_str()),
+        &ICoreWebView2EnvironmentOptions::from(options),
+        &CreateCoreWebView2EnvironmentCompletedHandler::create(Box::new(move |err, env| {
+            let result = err.and_then(|_| env.ok_or_else(|| windows::core::Error::from(E_POINTER)));
+            tx.send(result).map_err(|_| windows::core::Error::from(E_UNEXPECTED))
+        })),
+    )?;
+    webview2_com::wait_with_pump(rx).map_err(|_| windows::core::Error::from(E_UNEXPECTED))?
+}
+
+/// A plain child window: it keeps the tab above the app's own webview in z-order and gives one
+/// handle to move, show and hide. Created hidden; `layout` shows it.
+unsafe fn make_container(parent: HWND) -> windows::core::Result<HWND> {
+    CreateWindowExW(
+        WINDOW_EX_STYLE(0),
+        w!("STATIC"),
+        None,
+        WS_CHILD | WS_CLIPCHILDREN | WS_CLIPSIBLINGS,
+        0,
+        0,
+        1,
+        1,
+        Some(parent),
+        None,
+        None,
+        None,
+    )
+}
+
+unsafe fn make_controller(
+    env: &ICoreWebView2Environment,
+    container: HWND,
+) -> windows::core::Result<ICoreWebView2Controller> {
+    let (tx, rx) = mpsc::channel();
+    let env10 = env.cast::<ICoreWebView2Environment10>()?;
+    let options = env10.CreateCoreWebView2ControllerOptions()?;
+    options.SetIsInPrivateModeEnabled(true)?;
+    options.SetProfileName(&HSTRING::from(PROFILE_NAME))?;
+    env10.CreateCoreWebView2ControllerWithOptions(
+        container,
+        &options,
+        &CreateCoreWebView2ControllerCompletedHandler::create(Box::new(move |err, controller| {
+            let result =
+                err.and_then(|_| controller.ok_or_else(|| windows::core::Error::from(E_POINTER)));
+            tx.send(result).map_err(|_| windows::core::Error::from(E_UNEXPECTED))
+        })),
+    )?;
+    webview2_com::wait_with_pump(rx).map_err(|_| windows::core::Error::from(E_UNEXPECTED))?
+}
+
+/// No channel from page to app, and nothing that reports browsing to Microsoft.
+unsafe fn harden(core: &ICoreWebView2) -> windows::core::Result<()> {
+    let settings = core.Settings()?;
+    settings.SetIsWebMessageEnabled(false)?;
+    settings.SetAreHostObjectsAllowed(false)?;
+    settings.SetAreDevToolsEnabled(false)?;
+    let settings4 = settings.cast::<ICoreWebView2Settings4>()?;
+    settings4.SetIsPasswordAutosaveEnabled(false)?;
+    settings4.SetIsGeneralAutofillEnabled(false)?;
+    settings.cast::<ICoreWebView2Settings8>()?.SetIsReputationCheckingRequired(false)?;
+    Ok(())
+}
+
+unsafe fn read_text(read: impl FnOnce(*mut PWSTR) -> windows::core::Result<()>) -> String {
+    let mut text = PWSTR::null();
+    if read(&mut text).is_ok() {
+        take_pwstr(text)
+    } else {
+        String::new()
+    }
+}
+
+/// Copies url, title and history state from the page into the tab list and tells the UI.
+unsafe fn sync(app: &AppHandle, id: u32, core: &ICoreWebView2) {
+    let url = read_text(|p| core.Source(p));
+    let title = read_text(|p| core.DocumentTitle(p));
+    let (mut back, mut forward) = (BOOL(0), BOOL(0));
+    let _ = core.CanGoBack(&mut back);
+    let _ = core.CanGoForward(&mut forward);
+    app.state::<Browser>().with_list(|list| {
+        list.update(id, |tab| {
+            if !url.is_empty() && url != "about:blank" {
+                tab.url = url;
+            }
+            tab.title = if title.is_empty() { tab.url.clone() } else { title };
+            tab.can_go_back = back.as_bool();
+            tab.can_go_forward = forward.as_bool();
+        })
+    });
+    browser::emit_tabs(app);
+}
+
+fn run_shortcut(app: &AppHandle, shortcut: Shortcut) {
+    let active = app.state::<Browser>().snapshot().active;
+    match shortcut {
+        Shortcut::NewTab => {
+            let _ = browser::open_tab(app, None, true);
+        }
+        Shortcut::CloseTab => {
+            if let Some(id) = active {
+                browser::close_tab(app, id);
+            }
+        }
+        Shortcut::NextTab => browser::cycle(app, true),
+        Shortcut::PrevTab => browser::cycle(app, false),
+        Shortcut::FocusAddress => {}
+    }
+    if matches!(shortcut, Shortcut::NewTab | Shortcut::FocusAddress) {
+        if let Some(window) = app.get_webview_window("main") {
+            let _ = window.set_focus();
+            // Focusing the window leaves the keyboard in the page that had it. This moves it
+            // into the app's own UI, where the address bar is.
+            let _ = AsRef::<tauri::Webview>::as_ref(&window).set_focus();
+        }
+        let _ = app.emit("focus-address", ());
+    }
+}
+
+/// Registers every event handler for one tab.
+unsafe fn wire(
+    app: &AppHandle,
+    id: u32,
+    controller: &ICoreWebView2Controller,
+    core: &ICoreWebView2,
+) -> windows::core::Result<()> {
+    let mut token = 0i64;
+
+    let handle = app.clone();
+    core.add_NavigationStarting(
+        &NavigationStartingEventHandler::create(Box::new(move |_sender, args| {
+            let Some(args) = args else { return Ok(()) };
+            let url = read_text(|p| args.Uri(p));
+            if !policy::is_allowed_navigation(&url) {
+                return args.SetCancel(true);
+            }
+            handle.state::<Browser>().with_list(|list| list.update(id, |tab| tab.loading = true));
+            browser::emit_tabs(&handle);
+            Ok(())
+        })),
+        &mut token,
+    )?;
+
+    let handle = app.clone();
+    core.add_NavigationCompleted(
+        &NavigationCompletedEventHandler::create(Box::new(move |sender, _args| {
+            handle.state::<Browser>().with_list(|list| list.update(id, |tab| tab.loading = false));
+            if let Some(core) = sender {
+                sync(&handle, id, &core);
+            }
+            Ok(())
+        })),
+        &mut token,
+    )?;
+
+    let handle = app.clone();
+    core.add_SourceChanged(
+        &SourceChangedEventHandler::create(Box::new(move |sender, _args| {
+            if let Some(core) = sender {
+                sync(&handle, id, &core);
+            }
+            Ok(())
+        })),
+        &mut token,
+    )?;
+
+    let handle = app.clone();
+    core.add_DocumentTitleChanged(
+        &DocumentTitleChangedEventHandler::create(Box::new(move |sender, _args| {
+            if let Some(core) = sender {
+                sync(&handle, id, &core);
+            }
+            Ok(())
+        })),
+        &mut token,
+    )?;
+
+    let handle = app.clone();
+    core.add_HistoryChanged(
+        &HistoryChangedEventHandler::create(Box::new(move |sender, _args| {
+            if let Some(core) = sender {
+                sync(&handle, id, &core);
+            }
+            Ok(())
+        })),
+        &mut token,
+    )?;
+
+    // New windows never open by themselves. A user-initiated one to an allowed URL becomes a
+    // background tab; everything else is dropped. Plan 2b replaces this with the popup policy.
+    let handle = app.clone();
+    core.add_NewWindowRequested(
+        &NewWindowRequestedEventHandler::create(Box::new(move |_sender, args| {
+            let Some(args) = args else { return Ok(()) };
+            args.SetHandled(true)?;
+            let url = read_text(|p| args.Uri(p));
+            let mut user_initiated = BOOL(0);
+            let _ = args.IsUserInitiated(&mut user_initiated);
+            if user_initiated.as_bool() && policy::is_allowed_navigation(&url) && url != "about:blank" {
+                defer(&handle, move |app| {
+                    let _ = browser::open_tab(app, Some(&url), false);
+                });
+            } else {
+                POPUPS_DROPPED.fetch_add(1, Ordering::Relaxed);
+            }
+            Ok(())
+        })),
+        &mut token,
+    )?;
+
+    core.add_PermissionRequested(
+        &PermissionRequestedEventHandler::create(Box::new(move |_sender, args| {
+            let Some(args) = args else { return Ok(()) };
+            PERMISSIONS_DENIED.fetch_add(1, Ordering::Relaxed);
+            args.SetState(COREWEBVIEW2_PERMISSION_STATE_DENY)
+        })),
+        &mut token,
+    )?;
+
+    core.cast::<ICoreWebView2_4>()?.add_DownloadStarting(
+        &DownloadStartingEventHandler::create(Box::new(move |_sender, args| {
+            let Some(args) = args else { return Ok(()) };
+            DOWNLOADS_CANCELLED.fetch_add(1, Ordering::Relaxed);
+            args.SetCancel(true)
+        })),
+        &mut token,
+    )?;
+
+    let handle = app.clone();
+    core.cast::<ICoreWebView2_8>()?.add_IsDocumentPlayingAudioChanged(
+        &IsDocumentPlayingAudioChangedEventHandler::create(Box::new(move |sender, _args| {
+            let Some(core) = sender else { return Ok(()) };
+            let mut audible = BOOL(0);
+            core.cast::<ICoreWebView2_8>()?.IsDocumentPlayingAudio(&mut audible)?;
+            handle
+                .state::<Browser>()
+                .with_list(|list| list.update(id, |tab| tab.audible = audible.as_bool()));
+            browser::emit_tabs(&handle);
+            Ok(())
+        })),
+        &mut token,
+    )?;
+
+    let handle = app.clone();
+    core.add_ContainsFullScreenElementChanged(
+        &ContainsFullScreenElementChangedEventHandler::create(Box::new(move |sender, _args| {
+            let Some(core) = sender else { return Ok(()) };
+            let mut fullscreen = BOOL(0);
+            core.ContainsFullScreenElement(&mut fullscreen)?;
+            let on = fullscreen.as_bool();
+            defer(&handle, move |app| set_fullscreen(app, id, on));
+            Ok(())
+        })),
+        &mut token,
+    )?;
+
+    let handle = app.clone();
+    controller.add_AcceleratorKeyPressed(
+        &AcceleratorKeyPressedEventHandler::create(Box::new(move |_sender, args| {
+            let Some(args) = args else { return Ok(()) };
+            let mut kind = COREWEBVIEW2_KEY_EVENT_KIND(0);
+            args.KeyEventKind(&mut kind)?;
+            if kind != COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN {
+                return Ok(());
+            }
+            let mut key = 0u32;
+            args.VirtualKey(&mut key)?;
+            let ctrl = GetKeyState(VK_CONTROL.0 as i32) < 0;
+            let shift = GetKeyState(VK_SHIFT.0 as i32) < 0;
+            if let Some(shortcut) = policy::shortcut(key, ctrl, shift) {
+                args.SetHandled(true)?;
+                defer(&handle, move |app| run_shortcut(app, shortcut));
+            }
+            Ok(())
+        })),
+        &mut token,
+    )?;
+
+    Ok(())
+}
+
+/// Makes sure tab `id` has a live page, then loads `url` in it.
+pub(super) fn load(app: &AppHandle, id: u32, url: &str) -> Result<(), AppError> {
+    let existing = engine(|e| e.tabs.get(&id).map(|t| t.core.clone()));
+    let core = match existing {
+        Some(core) => core,
+        None => unsafe { create(app, id)? },
+    };
+    unsafe { core.Navigate(&HSTRING::from(url)).map_err(internal) }
+}
+
+unsafe fn create(app: &AppHandle, id: u32) -> Result<ICoreWebView2, AppError> {
+    // The two waits below pump messages, so a shutdown can run in the middle of this function.
+    // What was made for the session that ended is then thrown away instead of kept.
+    let generation = app.state::<Browser>().generation();
+    let parent = match engine(|e| e.parent) {
+        Some(parent) => parent,
+        None => {
+            let window = app.get_webview_window("main").ok_or_else(|| internal("no main window"))?;
+            let parent = HWND(window.hwnd().map_err(internal)?.0 as _);
+            engine(|e| e.parent = Some(parent));
+            parent
+        }
+    };
+    let env = match engine(|e| e.env.clone()) {
+        Some(env) => env,
+        None => {
+            let dir = app
+                .state::<Browser>()
+                .work_root()
+                .join(hex::encode(crypto::random_bytes::<16>()));
+            fs::create_dir_all(&dir)?;
+            // Pumps messages: the ENGINE mutex is not held here.
+            let env = make_env(&dir).map_err(internal)?;
+            if app.state::<Browser>().generation() != generation {
+                drop(env);
+                browser::remove_dir_retrying(dir);
+                return Err(AppError::Locked);
+            }
+            engine(|e| {
+                e.env = Some(env.clone());
+                e.work_dir = Some(dir);
+            });
+            env
+        }
+    };
+    let container = make_container(parent).map_err(internal)?;
+    // Pumps messages: the ENGINE mutex is not held here.
+    let controller = match make_controller(&env, container) {
+        Ok(controller) => controller,
+        Err(e) => {
+            let _ = DestroyWindow(container);
+            return Err(internal(e));
+        }
+    };
+    let browser = app.state::<Browser>();
+    let stale = browser.generation() != generation;
+    if stale || browser.with_list(|list| list.get(id).is_none()) {
+        let _ = controller.Close();
+        let _ = DestroyWindow(container);
+        return Err(if stale { AppError::Locked } else { AppError::NoSuchTab });
+    }
+    let core = controller.CoreWebView2().map_err(internal)?;
+    harden(&core).map_err(internal)?;
+    wire(app, id, &controller, &core).map_err(internal)?;
+    engine(|e| e.tabs.insert(id, LiveTab { container, controller, core: core.clone() }));
+    layout(app);
+    Ok(core)
+}
+
+unsafe fn client_rect(parent: HWND) -> Rect {
+    let mut rect = RECT::default();
+    let _ = GetClientRect(parent, &mut rect);
+    Rect { x: 0, y: 0, width: rect.right - rect.left, height: rect.bottom - rect.top }
+}
+
+/// Shows the active tab over the page area (or the whole window when it is fullscreen) and
+/// hides every other tab.
+pub(super) fn layout(app: &AppHandle) {
+    let browser = app.state::<Browser>();
+    let active = browser.snapshot().active;
+    let page_visible = browser.page_visible();
+    let bounds = browser.bounds();
+    let (parent, fullscreen, tabs) = engine(|e| {
+        let tabs: Vec<_> = e.tabs.iter().map(|(id, t)| (*id, t.container, t.controller.clone())).collect();
+        (e.parent, e.fullscreen, tabs)
+    });
+    for (id, container, controller) in tabs {
+        let rect = match (fullscreen == Some(id), parent) {
+            (true, Some(parent)) => unsafe { client_rect(parent) },
+            _ => bounds,
+        };
+        let show = page_visible && active == Some(id) && rect.width > 0 && rect.height > 0;
+        unsafe {
+            if show {
+                let _ = SetWindowPos(container, Some(HWND_TOP), rect.x, rect.y, rect.width, rect.height, SWP_SHOWWINDOW);
+                let _ = controller.SetBounds(RECT { left: 0, top: 0, right: rect.width, bottom: rect.height });
+                let _ = controller.SetIsVisible(true);
+            } else {
+                let _ = controller.SetIsVisible(false);
+                let _ = ShowWindow(container, SW_HIDE);
+            }
+        }
+    }
+}
+
+fn set_fullscreen(app: &AppHandle, id: u32, on: bool) {
+    let changed = engine(|e| {
+        let next = if on { Some(id) } else if e.fullscreen == Some(id) { None } else { e.fullscreen };
+        let changed = next != e.fullscreen;
+        e.fullscreen = next;
+        changed
+    });
+    if !changed {
+        return;
+    }
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.set_fullscreen(on);
+    }
+    layout(app);
+}
+
+/// Gives keyboard focus to the page in tab `id`.
+pub(super) fn focus(id: u32) {
+    if let Some(controller) = engine(|e| e.tabs.get(&id).map(|t| t.controller.clone())) {
+        unsafe {
+            let _ = controller.MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
+        }
+    }
+}
+
+pub(super) fn close(id: u32) {
+    let tab = engine(|e| {
+        if e.fullscreen == Some(id) {
+            e.fullscreen = None;
+        }
+        e.tabs.remove(&id)
+    });
+    if let Some(tab) = tab {
+        unsafe {
+            let _ = tab.controller.Close();
+            let _ = DestroyWindow(tab.container);
+        }
+    }
+}
+
+/// Destroys every tab and the environment. Returns the working folder, which the caller deletes.
+pub(super) fn close_all() -> Option<PathBuf> {
+    let state = guard().take()?.0;
+    for tab in state.tabs.into_values() {
+        unsafe {
+            let _ = ShowWindow(tab.container, SW_HIDE);
+            let _ = tab.controller.Close();
+            let _ = DestroyWindow(tab.container);
+        }
+    }
+    drop(state.env);
+    state.work_dir
+}
+
+pub(super) fn was_fullscreen() -> bool {
+    engine(|e| e.fullscreen.is_some())
+}
+
+/// History and reload controls. `action` is one of "back", "forward", "reload", "stop".
+pub(super) fn history(id: u32, action: &str) {
+    let Some(core) = engine(|e| e.tabs.get(&id).map(|t| t.core.clone())) else {
+        return;
+    };
+    unsafe {
+        let _ = match action {
+            "back" => core.GoBack(),
+            "forward" => core.GoForward(),
+            "reload" => core.Reload(),
+            "stop" => core.Stop(),
+            _ => Ok(()),
+        };
+    }
+}
+
+/// Asks every live tab whether a video is playing; answers arrive later and update the list.
+pub(super) fn probe_media(app: &AppHandle) {
+    let cores: Vec<_> = engine(|e| e.tabs.iter().map(|(id, t)| (*id, t.core.clone())).collect());
+    for (id, core) in cores {
+        let handle = app.clone();
+        unsafe {
+            let _ = core.ExecuteScript(
+                &HSTRING::from(MEDIA_PROBE),
+                &ExecuteScriptCompletedHandler::create(Box::new(move |err, result| {
+                    let playing = err.is_ok() && result == "true";
+                    handle.state::<Browser>().with_list(|list| list.update(id, |tab| tab.playing = playing));
+                    Ok(())
+                })),
+            );
+        }
+    }
+}
+
+/// Debug only. Evaluates a script in tab `id` and returns its JSON result. Not for the main thread.
+#[cfg(debug_assertions)]
+pub(super) fn eval(app: &AppHandle, id: u32, js: &str) -> String {
+    let (tx, rx) = mpsc::channel();
+    let js = js.to_string();
+    browser::on_main(app, move || {
+        let Some(core) = engine(|e| e.tabs.get(&id).map(|t| t.core.clone())) else {
+            let _ = tx.send("ERR no such tab".to_string());
+            return;
+        };
+        let done = tx.clone();
+        let started = unsafe {
+            core.ExecuteScript(
+                &HSTRING::from(js),
+                &ExecuteScriptCompletedHandler::create(Box::new(move |err, result| {
+                    let _ = done.send(match err {
+                        Ok(()) => result,
+                        Err(e) => format!("ERR {e}"),
+                    });
+                    Ok(())
+                })),
+            )
+        };
+        if let Err(e) = started {
+            let _ = tx.send(format!("ERR {e}"));
+        }
+    });
+    rx.recv_timeout(std::time::Duration::from_secs(15)).unwrap_or_else(|_| "TIMEOUT".into())
+}
+
+/// Debug only. Whether the tab's controller is currently visible.
+#[cfg(debug_assertions)]
+pub(super) fn is_visible(app: &AppHandle, id: u32) -> Option<bool> {
+    browser::on_main(app, move || {
+        let controller = engine(|e| e.tabs.get(&id).map(|t| t.controller.clone()))?;
+        let mut visible = BOOL(0);
+        unsafe { controller.IsVisible(&mut visible).ok()? };
+        Some(visible.as_bool())
+    })
+    .flatten()
+}
+
+/// Debug only. How many tabs have a live page. Safe from any thread: it touches no COM object.
+#[cfg(debug_assertions)]
+pub(super) fn live_count() -> usize {
+    engine(|e| e.tabs.len())
+}

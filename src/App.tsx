@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { api, type ProfileInfo } from "./api";
 import Launch from "./screens/Launch";
-import Home from "./screens/Home";
+import Browser from "./screens/Browser";
 
 export default function App() {
   const [ready, setReady] = useState(false);
@@ -31,7 +31,7 @@ export default function App() {
   if (!ready) return null;
   if (!profile) return <Launch onUnlocked={setProfile} />;
   return (
-    <Home
+    <Browser
       key={profile.id}
       profile={profile}
       onProfileChange={setProfile}

@@ -20,9 +20,10 @@ pub fn session_status(state: State<'_, AppState>) -> CmdResult<Option<ProfileInf
     state.status()
 }
 
-// `async` attribute: key derivation takes ~0.5 s per profile and must not block the UI thread.
+// `async` attribute: key derivation takes ~0.1 s per profile and must not block the UI thread.
 #[tauri::command(async)]
-pub fn unlock(state: State<'_, AppState>, passcode: String) -> CmdResult<ProfileInfo> {
+pub fn unlock(app: AppHandle, state: State<'_, AppState>, passcode: String) -> CmdResult<ProfileInfo> {
+    crate::browser::shutdown(&app);
     let result = state.unlock(&passcode);
     if matches!(result, Err(AppError::WrongPasscode)) {
         let delay = u64::from(state.failed_unlocks()).min(MAX_BACKOFF_SECS);
@@ -32,7 +33,8 @@ pub fn unlock(state: State<'_, AppState>, passcode: String) -> CmdResult<Profile
 }
 
 #[tauri::command(async)]
-pub fn start_ephemeral(state: State<'_, AppState>) -> CmdResult<ProfileInfo> {
+pub fn start_ephemeral(app: AppHandle, state: State<'_, AppState>) -> CmdResult<ProfileInfo> {
+    crate::browser::shutdown(&app);
     state.start_ephemeral()
 }
 
@@ -64,12 +66,19 @@ pub fn change_passcode(
 }
 
 #[tauri::command(async)]
-pub fn delete_current_profile(state: State<'_, AppState>, passcode: String) -> CmdResult<()> {
+pub fn delete_current_profile(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    passcode: String,
+) -> CmdResult<()> {
+    state.with_session(|_| Ok(()))?;
+    crate::browser::shutdown(&app);
     state.delete_current_profile(&passcode)
 }
 
 #[tauri::command(async)]
-pub fn reset_everything(state: State<'_, AppState>) -> CmdResult<()> {
+pub fn reset_everything(app: AppHandle, state: State<'_, AppState>) -> CmdResult<()> {
+    crate::browser::shutdown(&app);
     state.reset_everything()
 }
 
