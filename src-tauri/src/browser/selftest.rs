@@ -5,7 +5,7 @@
 
 use std::fs;
 use std::io::{Read, Write};
-use std::net::TcpListener;
+use std::net::{IpAddr, Ipv4Addr, TcpListener};
 use std::path::Path;
 use std::sync::atomic::Ordering;
 use std::sync::Mutex;
@@ -18,6 +18,8 @@ use crate::browser::cookies;
 use crate::browser::places;
 use crate::browser::{self, engine, Browser};
 use crate::lockwatch;
+use crate::net::gate::Verdict;
+use crate::net::Net;
 use crate::state::AppState;
 
 const PAGE_CANARY: &str = "CANARY-PAGE-BODY-41c7";
@@ -202,6 +204,14 @@ pub fn run(app: AppHandle) {
     let base = format!("http://127.0.0.1:{port}");
     let state = app.state::<AppState>();
     let browser = app.state::<Browser>();
+    let net = app.state::<Net>();
+    // A name no real resolver knows, answered by the self-test's own site.
+    net.resolver().set_test_host("dns.slate-selftest.test", IpAddr::V4(Ipv4Addr::LOCALHOST));
+    // Opens a WebSocket from the page in tab `id`. The site answers 200, not 101, so the
+    // socket never opens; what counts is whether the request arrived.
+    let socket = |id: u32, host: &str| {
+        engine::eval(&app, id, &format!("new WebSocket('ws://{host}:{port}/socket'); 1"));
+    };
     let title_of = |id: u32| browser.snapshot().tabs.iter().find(|t| t.id == id).map(|t| t.title.clone());
     let loaded = |id: u32, title: &str| {
         browser.snapshot().tabs.iter().any(|t| t.id == id && t.title == title && !t.loading)
@@ -221,7 +231,7 @@ pub fn run(app: AppHandle) {
     report.check("bundled lists block a known ad host", real == Some(true), format!("{real:?}"));
     report.check(
         "test rules installed",
-        browser::rebuild_blocker(&app, vec!["||ads.localhost^".to_string()]),
+        browser::rebuild_blocker(&app, vec!["||ads.localhost^".to_string(), "||ws-ads.localhost^".to_string()]),
         "",
     );
     let site_a = format!("http://site-a.localhost:{port}");
@@ -237,6 +247,7 @@ pub fn run(app: AppHandle) {
     report.check("page loads and reports its title", wait_for(30, || loaded(a, "Selftest One")), format!("{:?}", title_of(a)));
     let url = browser.snapshot().tabs.iter().find(|t| t.id == a).map(|t| t.url.clone()).unwrap_or_default();
     report.check("tab reports its url", url == format!("{base}/"), &url);
+    report.check("the first page came through the proxy", net.connections() > 0, net.connections());
 
     // Nothing of the app's is visible to the page.
     let exposed = engine::eval(&app, a, "typeof window.__TAURI_INTERNALS__ + ',' + typeof window.__TAURI__ + ',' + typeof window.ipc");
@@ -356,6 +367,38 @@ pub fn run(app: AppHandle) {
     let blocked = || browser.snapshot().tabs.iter().find(|t| t.id == a).map(|t| t.blocked).unwrap_or(0);
     report.check("blocked requests are counted", wait_for(5, || blocked() == 1), blocked());
 
+    // WebSockets never pass the request hook. The proxy refuses the connection of a listed host.
+    socket(a, "ws-ok.localhost");
+    report.check(
+        "a WebSocket to an unlisted host is connected",
+        wait_for(10, || !seen("ws-ok.localhost", "/socket").is_empty()),
+        "",
+    );
+    let refused_before = net.gate().counts().1;
+    socket(a, "ws-ads.localhost");
+    socket(a, "slate-selftest.smartscreen.microsoft.com");
+    thread::sleep(Duration::from_millis(1500));
+    report.check("a WebSocket to a listed host is refused", seen("ws-ads.localhost", "/socket").is_empty(), "");
+    report.check("the refusal is counted", net.gate().counts().1 > refused_before, format!("{:?}", net.gate().counts()));
+    let service = net.gate().unvouched().contains(&("slate-selftest.smartscreen.microsoft.com".to_string(), Verdict::RefuseService));
+    report.check("a WebSocket to a browser-engine service host is refused", service, "");
+
+    // Names are looked up by the proxy. Windows could not have answered this one, and must not
+    // have been asked.
+    engine::eval(&app, a, &format!("fetch('http://dns.slate-selftest.test:{port}/ok.png', {{mode: 'no-cors'}}); 1"));
+    report.check(
+        "site names are looked up by the proxy, not by Windows",
+        wait_for(10, || !seen("dns.slate-selftest.test", "/ok.png").is_empty()),
+        "",
+    );
+    match std::process::Command::new("ipconfig").arg("/displaydns").output() {
+        Ok(output) if output.status.success() => {
+            let listed = String::from_utf8_lossy(&output.stdout).contains("slate-selftest.test");
+            report.check("the name is not in Windows' list of recent lookups", !listed, "");
+        }
+        other => report.info("Windows' list of recent lookups could not be read", format!("{:?}", other.map(|o| o.status))),
+    }
+
     // Another site sees only the origin of the page a request came from (Chromium's default);
     // the request hook cannot remove the header. The site itself still gets the full address.
     let cross = seen("site-b.localhost", "/ok.png");
@@ -380,6 +423,13 @@ pub fn run(app: AppHandle) {
     report.check(
         "with blocking off the listed host is requested",
         wait_for(15, || !seen("ads.localhost", "/ad.js").is_empty()),
+        "",
+    );
+    wait_for(30, || loaded(a, "Selftest Block"));
+    socket(a, "ws-ads.localhost");
+    report.check(
+        "with blocking off a WebSocket to a listed host is connected",
+        wait_for(10, || !seen("ws-ads.localhost", "/socket").is_empty()),
         "",
     );
     report.check("blocking switched back on", browser::set_site_blocking(&app, a, true).is_ok(), "");
@@ -618,7 +668,28 @@ pub fn run(app: AppHandle) {
     wait_for(30, || loaded(e, "Selftest Whoami"));
     let sent = cookies_seen("127.0.0.1", "/whoami").last().cloned().unwrap_or_default();
     report.check("an ephemeral session receives no saved login", !sent.contains("sid="), &sent);
+    // Opt-in checks that need the internet. Last, because they replace the test rules.
+    if std::env::var_os("SLATE_SELFTEST_ONLINE").is_some() {
+        let real = net.resolver().resolve("example.com");
+        report.check("a real lookup over HTTPS answers", real.is_ok(), format!("{real:?}"));
+        let site = browser::open_tab(&app, Some("https://example.com/"), true).unwrap_or(0);
+        report.check("a real site loads through the proxy", wait_for(30, || loaded(site, "Example Domain")), format!("{:?}", title_of(site)));
+        let updated = browser::update_lists(&app);
+        report.check("the filter lists update through the proxy", updated.is_ok(), format!("{updated:?}"));
+    }
+    let mut unvouched: Vec<String> = net.gate().unvouched().into_iter().map(|(host, verdict)| format!("{host} {verdict:?}")).collect();
+    unvouched.sort();
+    unvouched.dedup();
+    report.info("connections no page request asked for", format!("{unvouched:?}"));
+    report.info("refused (engine services, listed hosts)", format!("{:?}", net.gate().counts()));
+    report.info("lookups that could not reach the provider", net.resolver().failures());
+    let vouched = net.gate().vouched();
     lockwatch::lock_app(&app, false);
+    report.check(
+        "locking forgets which hosts pages asked for",
+        vouched > 0 && net.gate().vouched() == 0,
+        format!("{vouched} -> {}", net.gate().vouched()),
+    );
 
     report.lines.push(if report.failed { "RESULT FAIL".into() } else { "RESULT PASS".into() });
     let _ = fs::write(std::env::temp_dir().join("slate-selftest.log"), report.lines.join("\r\n"));
