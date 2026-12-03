@@ -1059,6 +1059,20 @@ pub fn run(app: AppHandle) {
         report.check("a real lookup over HTTPS answers", real.is_ok(), format!("{real:?}"));
         let site = browser::open_tab(&app, Some("https://example.com/"), true).unwrap_or(0);
         report.check("a real site loads through the proxy", wait_for(30, || loaded(site, "Example Domain")), format!("{:?}", title_of(site)));
+        // Every search engine on offer answers a search typed into the address bar.
+        let before = state.settings();
+        for (engine, prefix) in crate::browser::policy::SEARCH_ENGINES {
+            let _ = state.update_settings(crate::settings::Settings { search: engine.to_string(), ..state.settings() });
+            let tab = browser::open_tab(&app, None, true).unwrap_or(0);
+            let went = browser::navigate(&app, tab, "slate selftest").is_ok();
+            let done = wait_for(30, || {
+                browser.snapshot().tabs.iter().any(|t| t.id == tab && !t.loading && !t.title.is_empty() && !t.title.to_lowercase().contains("captcha") && t.url.starts_with(prefix.split("?").next().unwrap_or(prefix)))
+            });
+            let shown = browser.snapshot().tabs.iter().find(|t| t.id == tab).map(|t| (t.url.clone(), t.title.clone()));
+            report.check(&format!("a search with {engine} loads through the proxy"), went && done, format!("{shown:?}"));
+            let _ = browser::close_tab(&app, tab);
+        }
+        let _ = state.update_settings(before);
         let updated = browser::update_lists(&app);
         report.check("the filter lists update through the proxy", updated.is_ok(), format!("{updated:?}"));
     }

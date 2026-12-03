@@ -8,7 +8,7 @@ export type Settings = {
   lock_on_minimize: boolean;
   lock_on_os_lock: boolean;
   dns: string;
-  /** Where address-bar searches go: duckduckgo, startpage, brave or mojeek. */
+  /** Where address-bar searches go: duckduckgo, startpage or brave. */
   search: string;
 };
 

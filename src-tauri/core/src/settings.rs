@@ -84,7 +84,7 @@ mod tests {
             lock_on_minimize: false,
             lock_on_os_lock: true,
             dns: "system".into(),
-            search: "mojeek".into(),
+            search: "brave".into(),
         };
         save(&path, &s).unwrap();
         assert_eq!(load(&path), s);

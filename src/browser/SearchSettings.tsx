@@ -5,7 +5,6 @@ export const ENGINES = [
   { value: "duckduckgo", label: "DuckDuckGo" },
   { value: "startpage", label: "Startpage" },
   { value: "brave", label: "Brave Search" },
-  { value: "mojeek", label: "Mojeek" },
 ];
 
 export default function SearchSettings() {

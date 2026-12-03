@@ -5,11 +5,10 @@ use url::{Host, Url};
 pub const SEARCH_URL: &str = "https://duckduckgo.com/?q=";
 
 /// The search engines on offer: none of them profiles the person searching.
-pub const SEARCH_ENGINES: [(&str, &str); 4] = [
+pub const SEARCH_ENGINES: [(&str, &str); 3] = [
     ("duckduckgo", SEARCH_URL),
     ("startpage", "https://www.startpage.com/do/search?q="),
     ("brave", "https://search.brave.com/search?q="),
-    ("mojeek", "https://www.mojeek.com/search?q="),
 ];
 
 /// The address a search on `engine` starts with; DuckDuckGo for an unknown name.
