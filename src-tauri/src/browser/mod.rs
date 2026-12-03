@@ -6,6 +6,7 @@ pub mod commands;
 mod engine;
 pub mod filters;
 pub mod model;
+pub mod places;
 pub mod policy;
 #[cfg(debug_assertions)]
 pub mod selftest;

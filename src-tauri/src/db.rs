@@ -5,6 +5,37 @@ use zeroize::Zeroizing;
 
 use crate::crypto::Key;
 
+/// Every table of a profile database. Safe to run on a database that already has them, which
+/// is how a profile made by an earlier version gains the newer tables.
+const SCHEMA: &str = "
+    CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL) STRICT;
+    CREATE TABLE IF NOT EXISTS cookies (
+        name TEXT NOT NULL,
+        value TEXT NOT NULL,
+        domain TEXT NOT NULL,
+        path TEXT NOT NULL,
+        expires INTEGER,
+        http_only INTEGER NOT NULL,
+        secure INTEGER NOT NULL,
+        same_site INTEGER NOT NULL
+    ) STRICT;
+    CREATE TABLE IF NOT EXISTS bookmarks (
+        url TEXT PRIMARY KEY,
+        title TEXT NOT NULL,
+        added_at INTEGER NOT NULL
+    ) STRICT;
+    CREATE TABLE IF NOT EXISTS visits (
+        url TEXT PRIMARY KEY,
+        title TEXT NOT NULL,
+        last_visit INTEGER NOT NULL,
+        count INTEGER NOT NULL
+    ) STRICT;
+";
+
+pub fn init(conn: &Connection) -> rusqlite::Result<()> {
+    conn.execute_batch(SCHEMA)
+}
+
 pub fn open(path: &Path, key: &Key) -> rusqlite::Result<Connection> {
     let conn = Connection::open(path)?;
     let hex_key = Zeroizing::new(hex::encode(&key[..]));
@@ -13,9 +44,7 @@ pub fn open(path: &Path, key: &Key) -> rusqlite::Result<Connection> {
     // Keep SQLite's temporary tables and indices out of plaintext temp files.
     conn.execute_batch("PRAGMA temp_store = MEMORY;")?;
     // Fails with NotADatabase here if the key is wrong.
-    conn.execute_batch(
-        "CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL) STRICT;",
-    )?;
+    init(&conn)?;
     Ok(conn)
 }
 
@@ -76,5 +105,21 @@ mod tests {
         let raw = std::fs::read(&path).unwrap();
         assert!(!raw.windows(canary.len()).any(|w| w == canary.as_bytes()));
         assert!(!raw.starts_with(b"SQLite format 3"));
+    }
+
+    #[test]
+    fn a_new_database_has_every_table() {
+        let dir = tempfile::tempdir().unwrap();
+        let conn = open(&dir.path().join("t.db"), &random_key()).unwrap();
+        for table in ["meta", "cookies", "bookmarks", "visits"] {
+            let found: i64 = conn
+                .query_row("SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = ?1", [table], |row| row.get(0))
+                .unwrap();
+            assert_eq!(found, 1, "{table}");
+        }
+        // Opening again changes nothing and loses nothing.
+        set_meta(&conn, "k", "v").unwrap();
+        init(&conn).unwrap();
+        assert_eq!(get_meta(&conn, "k").unwrap().as_deref(), Some("v"));
     }
 }
