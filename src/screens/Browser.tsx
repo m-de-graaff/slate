@@ -10,6 +10,7 @@ import Toolbar from "../browser/Toolbar";
 import { captureApi, type JobInfo, type ToolsStatus } from "../capture/api";
 import Downloads from "../capture/Downloads";
 import ToolsSettings from "../capture/ToolsSettings";
+import PhoneSettings from "../sync/PhoneSettings";
 import Library from "../library/Library";
 import Player from "../library/Player";
 import Home from "./Home";
@@ -227,6 +228,7 @@ export default function Browser({ profile, onProfileChange, onLocked }: Props) {
               <BlockingSettings />
               <NetworkSettings />
               <ToolsSettings tools={tools} />
+              <PhoneSettings ephemeral={profile.ephemeral} />
             </div>
           )}
           {view === "library" && (

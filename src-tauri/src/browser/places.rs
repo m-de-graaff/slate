@@ -7,7 +7,7 @@ use serde::Serialize;
 /// The most visited addresses a profile remembers. The least recently visited fall off.
 pub const MAX_VISITS: usize = 5000;
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, serde::Deserialize)]
 pub struct Bookmark {
     pub url: String,
     pub title: String,

@@ -56,6 +56,13 @@ const SCHEMA: &str = "
         position INTEGER NOT NULL,
         PRIMARY KEY (playlist_id, video_id)
     ) STRICT;
+    CREATE TABLE IF NOT EXISTS devices (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        key BLOB NOT NULL,
+        added_at INTEGER NOT NULL,
+        last_seen INTEGER
+    ) STRICT;
 ";
 
 pub fn init(conn: &Connection) -> rusqlite::Result<()> {
@@ -137,7 +144,7 @@ mod tests {
     fn a_new_database_has_every_table() {
         let dir = tempfile::tempdir().unwrap();
         let conn = open(&dir.path().join("t.db"), &random_key()).unwrap();
-        for table in ["meta", "cookies", "bookmarks", "visits", "videos", "playlists", "playlist_items"] {
+        for table in ["meta", "cookies", "bookmarks", "visits", "videos", "playlists", "playlist_items", "devices"] {
             let found: i64 = conn
                 .query_row("SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = ?1", [table], |row| row.get(0))
                 .unwrap();

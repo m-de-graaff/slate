@@ -61,7 +61,26 @@ const answers: Record<string, unknown> = {
     { id: 2, name: "Long ones", videos: [3] },
   ],
   network_status: { dns: "cloudflare", refused_service: 3, refused_filter: 12 },
+  sharing_status: {
+    on: true,
+    address: "192.168.1.20:51234",
+    qr: fakeQr(),
+    pairing_left: 97,
+    devices: [
+      { id: "ab".repeat(16), name: "Pixel 8", added_at: 1, last_seen: Math.floor(Date.now() / 1000) - 3 * 3600 },
+      { id: "cd".repeat(16), name: "Tablet", added_at: 2, last_seen: null },
+    ],
+  },
 };
+
+/** A stand-in for the app's QR code: a fixed pattern of squares. */
+function fakeQr(): string {
+  const n = 25;
+  let cells = "";
+  for (let y = 0; y < n; y++)
+    for (let x = 0; x < n; x++) if ((x * 7 + y * 13 + x * y) % 5 < 2) cells += `M${x} ${y}h1v1h-1z`;
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${n} ${n}"><path d="${cells}" fill="#000"/></svg>`;
+}
 (window as unknown as { __TAURI_INTERNALS__: object }).__TAURI_INTERNALS__ = {
   transformCallback: () => 0,
   invoke: async (command: string) => (command in answers ? answers[command] : null),

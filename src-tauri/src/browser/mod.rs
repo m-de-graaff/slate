@@ -741,6 +741,10 @@ pub fn finish_removals() {
 pub fn shutdown(app: &AppHandle) {
     app.state::<Browser>().generation.fetch_add(1, Ordering::SeqCst);
     crate::library::stop_playing();
+    // A phone must not reach the next session's data.
+    if let Some(sharing) = app.try_state::<crate::sync::Sharing>() {
+        sharing.stop();
+    }
     // Downloads write to the profile: they stop before anything else closes.
     if let Some(jobs) = app.try_state::<crate::capture::Jobs>() {
         jobs.cancel_all(app);

@@ -21,7 +21,7 @@ pub struct NewVideo {
 }
 
 /// A saved video as the interface sees it.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, serde::Deserialize)]
 pub struct Video {
     pub id: i64,
     pub title: String,

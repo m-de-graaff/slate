@@ -63,6 +63,22 @@ vi.mock("../capture/api", async () => {
   };
 });
 
+vi.mock("../sync/api", async () => {
+  const actual = await vi.importActual<typeof import("../sync/api")>("../sync/api");
+  const off = { on: false, address: null, qr: null, pairing_left: null, devices: [] };
+  return {
+    ...actual,
+    syncApi: {
+      status: vi.fn().mockResolvedValue(off),
+      start: vi.fn(),
+      stop: vi.fn(),
+      pair: vi.fn(),
+      removeDevice: vi.fn(),
+      onDevicesChanged: vi.fn().mockResolvedValue(() => {}),
+    },
+  };
+});
+
 vi.mock("../api", async () => {
   const actual = await vi.importActual<typeof import("../api")>("../api");
   return { ...actual, api: { lock: vi.fn(), getSettings: vi.fn() } };

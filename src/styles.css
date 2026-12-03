@@ -372,3 +372,19 @@ button.small.danger { color: var(--danger); }
 .queue-number { width: 18px; font-size: 11px; color: var(--text-3); font-variant-numeric: tabular-nums; }
 .queue-title { flex: 1; min-width: 0; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .queue-duration { font-size: 12px; color: var(--text-3); font-variant-numeric: tabular-nums; }
+
+/* Phone access */
+.phone-settings h3 { margin: 22px 0 6px; font-size: 13px; font-weight: 500; color: var(--text-2); }
+.phone-settings code { font-family: ui-monospace, "Cascadia Code", Consolas, monospace; font-size: 12px; color: var(--text); }
+.phone-panel { margin-top: 14px; padding: 14px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--raised); }
+.phone-address { align-items: center; justify-content: space-between; margin: 0; }
+.pairing { display: flex; align-items: center; gap: 18px; margin-top: 14px; }
+.pairing p { margin: 0; }
+.qr { width: 168px; height: 168px; flex: none; padding: 8px; border-radius: 8px; background: #fff; }
+.qr svg { display: block; width: 100%; height: 100%; }
+.device-list { list-style: none; margin: 0; padding: 0; border: 1px solid var(--border); border-radius: var(--radius); }
+.device-list li { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 12px; }
+.device-list li + li { border-top: 1px solid var(--border); }
+.device-list li > div { display: flex; flex-direction: column; gap: 2px; }
+.device-list .note { margin: 0; }
+.device-name { color: var(--text); }

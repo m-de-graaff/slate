@@ -12,6 +12,7 @@ pub mod net;
 pub mod session;
 pub mod settings;
 pub mod state;
+pub mod sync;
 pub mod vault;
 
 use tauri::{Manager, RunEvent, WindowEvent};
@@ -64,6 +65,7 @@ pub fn run() {
             app.manage(state);
             app.manage(Browser::new(&data_root));
             app.manage(capture::Jobs::new(&data_root));
+            app.manage(sync::Sharing::default());
             // Every tab is pointed at this proxy. Without it nothing may load, so a proxy that
             // cannot start stops the app.
             app.manage(net::Net::start(dns)?);
@@ -165,6 +167,11 @@ pub fn run() {
             library::playlist_move,
             library::library_set_playing,
             library::selftest_note,
+            sync::sharing_status,
+            sync::sharing_start,
+            sync::sharing_stop,
+            sync::sharing_pair,
+            sync::devices_remove,
         ])
         .build(tauri::generate_context!())
         .expect("error while building Slate");

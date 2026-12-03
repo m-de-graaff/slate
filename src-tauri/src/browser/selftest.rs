@@ -417,6 +417,8 @@ fn capture_checks(app: &AppHandle, report: &mut Report, port: u16) {
         format!("{said:?}"),
     );
 
+    phone_checks(app, report, clip);
+
     // Locking in the middle of a download.
     let job = capture::save_from_tab(app, tab, Some(&slow_url)).unwrap_or(0);
     wait_for(20, || state_of(job).is_some_and(|j| j.state == "running"));
@@ -430,7 +432,61 @@ fn capture_checks(app: &AppHandle, report: &mut Report, port: u16) {
     );
     let after = crate::library::serve::respond(app, &format!("/video/{clip}"), Some("bytes=0-99"));
     report.check("a locked app serves no video", after.status() == 404, after.status());
+    if let Some((addr, credentials)) = PHONE_ADDR.lock().unwrap_or_else(|p| p.into_inner()).take() {
+        let refused = crate::sync::client::Client::connect(addr, &credentials, "Selftest phone").is_err();
+        let off = app.state::<crate::sync::Sharing>().port().is_none();
+        report.check("locking switches phone access off", refused && off, format!("refused {refused}, off {off}"));
+    }
 }
+
+/// A phone pairs with the open profile over the network and streams a saved video.
+fn phone_checks(app: &AppHandle, report: &mut Report, clip: i64) {
+    use crate::sync::{self, client::{self, Client}, protocol::{Answer, Reply, Request}};
+    let started = sync::sharing_start(app.clone(), app.state(), app.state());
+    report.check("phone access switches on", started.as_ref().is_ok_and(|s| s.on && s.address.is_some()), format!("{:?}", started.as_ref().map(|s| &s.address)));
+    let paired = sync::sharing_pair(app.state(), app.state());
+    report.check("pairing shows a QR code", paired.as_ref().is_ok_and(|s| s.qr.as_deref().is_some_and(|q| q.contains("<svg")) && s.pairing_left.is_some()), "");
+    let text = app.state::<sync::Sharing>().pairing_text().unwrap_or_default();
+    let Some((addr, key)) = client::parse_pairing(&text) else {
+        report.check("the QR code says where and how to pair", false, &text);
+        return;
+    };
+    let first = Client::pair(addr, &key, "Selftest phone");
+    let profile_ok = first.as_ref().is_ok_and(|(c, _)| !c.profile.is_empty());
+    report.check("a phone pairs with the QR code", profile_ok, format!("{:?}", first.as_ref().err()));
+    report.check("the same QR code works only once", Client::pair(addr, &key, "Second").is_err(), "");
+    let Ok((mut phone, credentials)) = first else { return };
+    let listed = phone.request(&Request::Videos);
+    report.check(
+        "the phone lists the saved videos",
+        matches!(&listed, Ok(Answer::Reply(Reply::Videos { videos })) if videos.iter().any(|v| v.id == clip)),
+        "",
+    );
+    let info = phone.info(clip);
+    let streamed = phone.read(clip, 0, 65_536).unwrap_or_default();
+    let served = crate::library::serve::respond(app, &format!("/video/{clip}"), Some("bytes=0-65535")).into_body();
+    report.check(
+        "the phone streams the same bytes the app plays",
+        info.as_ref().is_ok_and(|i| i.mime.starts_with("video/mp4")) && !streamed.is_empty() && streamed == served,
+        format!("{} vs {} bytes", streamed.len(), served.len()),
+    );
+    drop(phone);
+    let back = Client::connect(addr, &credentials, "Selftest phone");
+    report.check("a paired phone comes back without a QR code", back.is_ok(), format!("{:?}", back.as_ref().err()));
+    let wrong = client::Credentials { device_id: credentials.device_id, device_key: crate::crypto::random_key() };
+    report.check("a phone with the wrong key is refused", Client::connect(addr, &wrong, "x").is_err(), "");
+    drop(back);
+    let status = sync::sharing_status(app.state(), app.state());
+    report.check(
+        "the paired phone is listed with when it was last seen",
+        status.devices.iter().any(|d| d.name == "Selftest phone" && d.last_seen.is_some()),
+        format!("{:?}", status.devices),
+    );
+    // Locking (below) must switch it off; checked here by the address it leaves behind.
+    PHONE_ADDR.lock().unwrap_or_else(|p| p.into_inner()).replace((addr, credentials));
+}
+
+static PHONE_ADDR: std::sync::Mutex<Option<(std::net::SocketAddr, crate::sync::client::Credentials)>> = std::sync::Mutex::new(None);
 
 fn wait_for(seconds: u64, mut condition: impl FnMut() -> bool) -> bool {
     let deadline = Instant::now() + Duration::from_secs(seconds);
@@ -986,8 +1042,14 @@ pub fn run(app: AppHandle) {
     wait_for(30, || loaded(e, "Selftest Whoami"));
     let sent = cookies_seen("127.0.0.1", "/whoami").last().cloned().unwrap_or_default();
     report.check("an ephemeral session receives no saved login", !sent.contains("sid="), &sent);
+    // Downloads, the library and phone access run in the profile: phones pair only with one.
+    lockwatch::lock_app(&app, false);
+    report.check("profile unlocks for the downloads", state.unlock(passcode).is_ok(), "");
+    let _ = browser::restore_session(&app);
     capture_checks(&app, &mut report, port);
     report.check("ephemeral session after the downloads", state.start_ephemeral().is_ok(), "");
+    let refused = crate::sync::sharing_start(app.clone(), app.state(), app.state());
+    report.check("an ephemeral session cannot switch phone access on", matches!(refused, Err(crate::error::AppError::Ephemeral)), format!("{:?}", refused.map(|s| s.on)));
     let _ = browser::restore_session(&app);
     let again = browser::open_tab(&app, Some(&format!("{base}/whoami")), true).unwrap_or(0);
     wait_for(30, || loaded(again, "Selftest Whoami"));
