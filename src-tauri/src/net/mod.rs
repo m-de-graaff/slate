@@ -2,3 +2,4 @@
 //! Independent of Tauri and WebView2.
 
 pub mod dnsmsg;
+pub mod resolver;
