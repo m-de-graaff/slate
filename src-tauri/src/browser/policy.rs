@@ -4,6 +4,19 @@ use url::{Host, Url};
 
 pub const SEARCH_URL: &str = "https://duckduckgo.com/?q=";
 
+/// The search engines on offer: none of them profiles the person searching.
+pub const SEARCH_ENGINES: [(&str, &str); 4] = [
+    ("duckduckgo", SEARCH_URL),
+    ("startpage", "https://www.startpage.com/do/search?q="),
+    ("brave", "https://search.brave.com/search?q="),
+    ("mojeek", "https://www.mojeek.com/search?q="),
+];
+
+/// The address a search on `engine` starts with; DuckDuckGo for an unknown name.
+pub fn search_url(engine: &str) -> &'static str {
+    SEARCH_ENGINES.iter().find(|(name, _)| *name == engine).map_or(SEARCH_URL, |(_, url)| url)
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Shortcut {
     NewTab,
@@ -89,6 +102,11 @@ fn percent_encode(text: &str) -> String {
 
 /// What to load for text typed into the address bar. `None` for blank input.
 pub fn resolve_input(input: &str) -> Option<String> {
+    resolve_input_with(input, "duckduckgo")
+}
+
+/// `resolve_input`, searching with `engine`.
+pub fn resolve_input_with(input: &str, engine: &str) -> Option<String> {
     let text = input.trim();
     if text.is_empty() {
         return None;
@@ -100,7 +118,7 @@ pub fn resolve_input(input: &str) -> Option<String> {
         let scheme = if is_local_host(text) { "http" } else { "https" };
         return Some(format!("{scheme}://{text}"));
     }
-    Some(format!("{SEARCH_URL}{}", percent_encode(text)))
+    Some(format!("{}{}", search_url(engine), percent_encode(text)))
 }
 
 /// The only URLs a tab may load. Checked again on every navigation the page itself starts.
@@ -167,6 +185,10 @@ mod tests {
 
     #[test]
     fn blank_input_resolves_to_nothing() {
+        assert_eq!(resolve_input_with("two words", "brave").unwrap(), "https://search.brave.com/search?q=two%20words");
+        assert_eq!(resolve_input_with("x", "startpage").unwrap(), "https://www.startpage.com/do/search?q=x");
+        assert_eq!(resolve_input_with("x", "nope").unwrap(), "https://duckduckgo.com/?q=x");
+        assert_eq!(resolve_input_with("example.com", "brave").unwrap(), "https://example.com");
         assert_eq!(resolve_input(""), None);
         assert_eq!(resolve_input("   "), None);
     }

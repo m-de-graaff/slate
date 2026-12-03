@@ -11,7 +11,9 @@ import { captureApi, type JobInfo, type ToolsStatus } from "../capture/api";
 import Downloads from "../capture/Downloads";
 import ToolsSettings from "../capture/ToolsSettings";
 import PhoneSettings from "../sync/PhoneSettings";
+import SearchSettings from "../browser/SearchSettings";
 import Library from "../library/Library";
+import History from "../browser/History";
 import Player from "../library/Player";
 import Home from "./Home";
 import Icon from "../Icon";
@@ -22,7 +24,7 @@ type Props = {
   onLocked: () => void;
 };
 
-type View = "page" | "settings" | "downloads" | "library" | "player";
+type View = "page" | "settings" | "downloads" | "library" | "player" | "history";
 
 export default function Browser({ profile, onProfileChange, onLocked }: Props) {
   const [snapshot, setSnapshot] = useState<TabsSnapshot>({ tabs: [], active: null, sites_off: [], held: [] });
@@ -205,6 +207,7 @@ export default function Browser({ profile, onProfileChange, onLocked }: Props) {
         downloading={downloading}
         onDownloads={() => setView("downloads")}
         onLibrary={() => setView("library")}
+        onHistory={() => setView("history")}
       />
       <div className="browser-main">
         <Toolbar
@@ -224,12 +227,21 @@ export default function Browser({ profile, onProfileChange, onLocked }: Props) {
                 Back to browsing
               </button>
               <Home profile={profile} onProfileChange={onProfileChange} onLocked={onLocked} />
+              <SearchSettings />
               <PrivacySettings ephemeral={profile.ephemeral} />
               <BlockingSettings />
               <NetworkSettings />
               <ToolsSettings tools={tools} />
               <PhoneSettings ephemeral={profile.ephemeral} />
             </div>
+          )}
+          {view === "history" && (
+            <History
+              onOpen={(url) => {
+                setView("page");
+                void browserApi.open(url);
+              }}
+            />
           )}
           {view === "library" && (
             <Library

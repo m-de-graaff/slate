@@ -388,3 +388,21 @@ button.small.danger { color: var(--danger); }
 .device-list li > div { display: flex; flex-direction: column; gap: 2px; }
 .device-list .note { margin: 0; }
 .device-name { color: var(--text); }
+
+/* History */
+.history-view { max-width: 760px; margin: 0 auto; padding: 20px 24px 60px; }
+.history-day { margin-top: 22px; }
+.history-day h2 { margin: 0 0 6px; font-size: 12px; font-weight: 500; color: var(--text-3); text-transform: none; }
+.history-day ul { list-style: none; margin: 0; padding: 0; }
+.history-day li { display: flex; align-items: center; gap: 4px; border-radius: var(--radius); }
+.history-day li:hover { background: var(--hover); }
+.history-open {
+  flex: 1; min-width: 0; height: 32px; margin: 0; padding: 0 8px; gap: 12px; justify-content: flex-start;
+  border: none; background: transparent; font-weight: 400; text-align: left;
+}
+.history-open:hover:not(:disabled) { background: transparent; }
+.history-time { flex: none; width: 60px; color: var(--text-3); font-size: 12px; font-variant-numeric: tabular-nums; }
+.history-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); }
+.history-host { flex: none; color: var(--text-3); font-size: 12px; }
+.history-remove { opacity: 0; margin: 0 4px 0 0; }
+.history-day li:hover .history-remove, .history-remove:focus-visible { opacity: 1; }

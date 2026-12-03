@@ -16,6 +16,8 @@ pub struct Settings {
     pub lock_on_os_lock: bool,
     /// Who looks site names up: "cloudflare", "adguard", "dnssb" or "system". See `net::resolver::Dns`.
     pub dns: String,
+    /// Where address-bar searches go. See `browser::policy::SEARCH_ENGINES`.
+    pub search: String,
 }
 
 impl Default for Settings {
@@ -26,6 +28,7 @@ impl Default for Settings {
             lock_on_minimize: true,
             lock_on_os_lock: true,
             dns: "cloudflare".to_string(),
+            search: "duckduckgo".to_string(),
         }
     }
 }
@@ -68,6 +71,7 @@ mod tests {
         assert!(s.lock_on_minimize);
         assert!(s.lock_on_os_lock);
         assert_eq!(s.dns, "cloudflare");
+        assert_eq!(s.search, "duckduckgo");
     }
 
     #[test]
@@ -80,6 +84,7 @@ mod tests {
             lock_on_minimize: false,
             lock_on_os_lock: true,
             dns: "system".into(),
+            search: "mojeek".into(),
         };
         save(&path, &s).unwrap();
         assert_eq!(load(&path), s);
@@ -93,5 +98,6 @@ mod tests {
         let loaded = load(&path);
         assert_eq!(loaded.panic_hotkey, "Ctrl+Alt+K");
         assert_eq!(loaded.dns, "cloudflare");
+        assert_eq!(loaded.search, "duckduckgo");
     }
 }

@@ -8,6 +8,8 @@ export type Settings = {
   lock_on_minimize: boolean;
   lock_on_os_lock: boolean;
   dns: string;
+  /** Where address-bar searches go: duckduckgo, startpage, brave or mojeek. */
+  search: string;
 };
 
 export const api = {
@@ -24,6 +26,7 @@ export const api = {
   resetEverything: () => invoke<void>("reset_everything"),
   getSettings: () => invoke<Settings>("get_settings"),
   setSettings: (settings: Settings) => invoke<void>("set_settings", { settings }),
+  setSearchEngine: (engine: string) => invoke<Settings>("set_search_engine", { engine }),
 };
 
 const MESSAGES: Record<string, string> = {

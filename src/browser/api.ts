@@ -38,6 +38,8 @@ export type HistoryStatus = { enabled: boolean; count: number };
 
 export type Bookmark = { url: string; title: string };
 
+export type Visit = { url: string; title: string; last_visit: number; count: number };
+
 export type Suggestion = { url: string; title: string; bookmark: boolean };
 
 export type Bounds ={ x: number; y: number; width: number; height: number };
@@ -70,6 +72,8 @@ export const browserApi = {
   historyStatus: () => invoke<HistoryStatus>("history_status"),
   setHistoryEnabled: (enabled: boolean) => invoke<HistoryStatus>("history_set_enabled", { enabled }),
   clearHistory: () => invoke<HistoryStatus>("history_clear"),
+  history: (text: string) => invoke<Visit[]>("history_list", { text }),
+  removeVisit: (url: string) => invoke<void>("history_remove", { url }),
   clearCookies: () => invoke<void>("cookies_clear"),
   bookmarks: () => invoke<Bookmark[]>("bookmarks_list"),
   addBookmark: (url: string, title: string) => invoke<Bookmark[]>("bookmark_add", { url, title }),

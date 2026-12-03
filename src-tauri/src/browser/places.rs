@@ -76,6 +76,32 @@ pub fn visit_count(conn: &Connection) -> rusqlite::Result<u64> {
     conn.query_row("SELECT count(*) FROM visits", [], |row| row.get(0))
 }
 
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Visit {
+    pub url: String,
+    pub title: String,
+    pub last_visit: i64,
+    pub count: i64,
+}
+
+/// Visited pages, most recent first, whose address or title contains `text` (all if empty).
+pub fn visits(conn: &Connection, text: &str, limit: usize) -> rusqlite::Result<Vec<Visit>> {
+    let mut statement = conn.prepare(
+        "SELECT url, title, last_visit, count FROM visits
+             WHERE ?1 = '%%' OR url LIKE ?1 ESCAPE '\\' OR title LIKE ?1 ESCAPE '\\'
+         ORDER BY last_visit DESC, rowid DESC LIMIT ?2",
+    )?;
+    let rows = statement.query_map(params![like_pattern(text.trim()), limit as i64], |row| {
+        Ok(Visit { url: row.get(0)?, title: row.get(1)?, last_visit: row.get(2)?, count: row.get(3)? })
+    })?;
+    rows.collect()
+}
+
+pub fn remove_visit(conn: &Connection, url: &str) -> rusqlite::Result<()> {
+    conn.execute("DELETE FROM visits WHERE url = ?1", [url])?;
+    Ok(())
+}
+
 pub fn clear_visits(conn: &Connection) -> rusqlite::Result<()> {
     conn.execute("DELETE FROM visits", [])?;
     Ok(())
@@ -130,6 +156,22 @@ mod tests {
 
     fn urls(found: &[Suggestion]) -> Vec<&str> {
         found.iter().map(|s| s.url.as_str()).collect()
+    }
+
+    #[test]
+    fn history_lists_newest_first_filters_and_forgets_one_page() {
+        let conn = conn();
+        record_visit(&conn, "https://a.example/", "Alpha", 10).unwrap();
+        record_visit(&conn, "https://b.example/100%", "Beta", 20).unwrap();
+        record_visit(&conn, "https://a.example/", "", 30).unwrap();
+        let all = visits(&conn, "", 50).unwrap();
+        assert_eq!(all.iter().map(|v| v.url.as_str()).collect::<Vec<_>>(), ["https://a.example/", "https://b.example/100%"]);
+        assert_eq!((all[0].title.as_str(), all[0].count, all[0].last_visit), ("Alpha", 2, 30));
+        assert_eq!(visits(&conn, "beta", 50).unwrap().len(), 1);
+        assert_eq!(visits(&conn, "0%", 50).unwrap().len(), 1, "a % is matched literally");
+        assert_eq!(visits(&conn, "", 1).unwrap().len(), 1);
+        remove_visit(&conn, "https://a.example/").unwrap();
+        assert_eq!(visits(&conn, "", 50).unwrap().len(), 1);
     }
 
     #[test]

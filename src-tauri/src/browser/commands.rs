@@ -1,6 +1,6 @@
 use tauri::{AppHandle, State};
 
-use crate::browser::places::{Bookmark, Suggestion};
+use crate::browser::places::{self, Bookmark, Suggestion, Visit};
 use crate::browser::{self, BlockingStatus, Browser, BrowserSnapshot, HistoryStatus};
 use crate::error::AppError;
 use crate::state::AppState;
@@ -153,6 +153,17 @@ pub fn history_set_enabled(app: AppHandle, enabled: bool) -> CmdResult<HistorySt
 #[tauri::command]
 pub fn history_clear(app: AppHandle) -> CmdResult<HistoryStatus> {
     browser::clear_history(&app)
+}
+
+/// Visited pages for the history page: newest first, at most 500.
+#[tauri::command]
+pub fn history_list(state: State<'_, AppState>, text: String) -> CmdResult<Vec<Visit>> {
+    state.with_session(|session| Ok(places::visits(session.db(), &text, 500)?))
+}
+
+#[tauri::command]
+pub fn history_remove(state: State<'_, AppState>, url: String) -> CmdResult<()> {
+    state.with_session(|session| Ok(places::remove_visit(session.db(), &url)?))
 }
 
 #[tauri::command]

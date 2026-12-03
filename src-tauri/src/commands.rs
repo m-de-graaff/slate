@@ -111,6 +111,16 @@ pub fn get_settings(state: State<'_, AppState>) -> Settings {
     state.settings()
 }
 
+/// Chooses where address-bar searches go.
+#[tauri::command]
+pub fn set_search_engine(state: State<'_, AppState>, engine: String) -> CmdResult<Settings> {
+    if !crate::browser::policy::SEARCH_ENGINES.iter().any(|(name, _)| *name == engine) {
+        return Err(AppError::InvalidName);
+    }
+    state.update_settings(Settings { search: engine, ..state.settings() })?;
+    Ok(state.settings())
+}
+
 #[tauri::command]
 pub fn set_settings(
     app: AppHandle,
@@ -118,7 +128,8 @@ pub fn set_settings(
     settings: Settings,
 ) -> CmdResult<()> {
     // The general settings form does not own the DNS choice and may hold a stale copy of it.
-    let settings = Settings { dns: state.settings().dns, ..settings };
+    let current = state.settings();
+    let settings = Settings { dns: current.dns, search: current.search, ..settings };
     let old_hotkey = state.settings().panic_hotkey;
     if settings.panic_hotkey != old_hotkey {
         let shortcuts = app.global_shortcut();

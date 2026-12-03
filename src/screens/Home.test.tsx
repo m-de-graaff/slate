@@ -29,6 +29,7 @@ const settings: Settings = {
   lock_on_minimize: true,
   lock_on_os_lock: true,
   dns: "cloudflare",
+  search: "duckduckgo",
 };
 
 function renderHome(current = profile) {

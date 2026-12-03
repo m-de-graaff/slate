@@ -40,7 +40,7 @@ const answers: Record<string, unknown> = {
     { url: "https://example.com/", title: "Example Domain", bookmark: true },
     { url: "https://example.org/docs/getting-started", title: "Getting started", bookmark: false },
   ],
-  get_settings: { panic_hotkey: "Ctrl+Shift+F12", idle_lock_secs: 300, lock_on_minimize: true, lock_on_os_lock: true, dns: "cloudflare" },
+  get_settings: { panic_hotkey: "Ctrl+Shift+F12", idle_lock_secs: 300, lock_on_minimize: true, lock_on_os_lock: true, dns: "cloudflare", search: "duckduckgo" },
   blocking_status: { ready: true, fetched_at: null },
   history_status: { enabled: true, count: 128 },
   capture_jobs: [
@@ -61,6 +61,12 @@ const answers: Record<string, unknown> = {
     { id: 2, name: "Long ones", videos: [3] },
   ],
   network_status: { dns: "cloudflare", refused_service: 3, refused_filter: 12 },
+  history_list: [
+    { url: "https://videos.example.org/watch/1", title: "Evening walk by the river", last_visit: Math.floor(Date.now() / 1000) - 600, count: 4 },
+    { url: "https://example.com/", title: "Example Domain", last_visit: Math.floor(Date.now() / 1000) - 3600, count: 12 },
+    { url: "https://www.wikipedia.org/", title: "Wikipedia", last_visit: Math.floor(Date.now() / 1000) - 26 * 3600, count: 2 },
+    { url: "https://example.net/v/2", title: "", last_visit: Math.floor(Date.now() / 1000) - 4 * 86400, count: 1 },
+  ],
   sharing_status: {
     on: true,
     address: "192.168.1.20:51234",

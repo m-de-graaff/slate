@@ -612,7 +612,8 @@ pub fn open_tab(app: &AppHandle, input: Option<&str>, activate: bool) -> Result<
 
 pub fn navigate(app: &AppHandle, id: u32, input: &str) -> Result<(), AppError> {
     load_session_data(app);
-    let url = policy::resolve_input(input).ok_or(AppError::InvalidAddress)?;
+    let engine = app.state::<AppState>().settings().search;
+    let url = policy::resolve_input_with(input, &engine).ok_or(AppError::InvalidAddress)?;
     let known = app.state::<Browser>().with_list(|list| {
         list.update(id, |tab| {
             tab.url = url.clone();

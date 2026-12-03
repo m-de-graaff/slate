@@ -81,7 +81,7 @@ vi.mock("../sync/api", async () => {
 
 vi.mock("../api", async () => {
   const actual = await vi.importActual<typeof import("../api")>("../api");
-  return { ...actual, api: { lock: vi.fn(), getSettings: vi.fn() } };
+  return { ...actual, api: { lock: vi.fn(), getSettings: vi.fn(), setSearchEngine: vi.fn() } };
 });
 
 const mockedBrowser = vi.mocked(browserApi);
@@ -138,6 +138,7 @@ beforeEach(() => {
     lock_on_minimize: true,
     lock_on_os_lock: true,
     dns: "cloudflare",
+    search: "duckduckgo",
   });
 });
 
