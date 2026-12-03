@@ -32,7 +32,18 @@ pub fn run() {
         .setup(|app| {
             browser::init_main_thread();
             let data_root = app.path().app_local_data_dir()?;
-            let state = AppState::new(data_root.clone(), KdfParams::PRODUCTION)?;
+            let kdf = KdfParams::PRODUCTION;
+            // The self-test creates profiles. It gets a vault of its own, emptied on every
+            // run, and fast key derivation. Never the real vault.
+            #[cfg(debug_assertions)]
+            let (data_root, kdf) = if std::env::var_os("SLATE_SELFTEST").is_some() {
+                let root = std::env::temp_dir().join("slate-selftest-data");
+                let _ = std::fs::remove_dir_all(&root);
+                (root, KdfParams::TEST)
+            } else {
+                (data_root, kdf)
+            };
+            let state = AppState::new(data_root.clone(), kdf)?;
             let hotkey = state.settings().panic_hotkey;
             app.manage(state);
             app.manage(Browser::new(&data_root));

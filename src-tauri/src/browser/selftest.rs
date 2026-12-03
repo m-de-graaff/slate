@@ -192,6 +192,9 @@ pub fn run(app: AppHandle) {
     };
 
     report.check("ephemeral session starts", state.start_ephemeral().is_ok(), "");
+    let own_vault = browser.data_root().starts_with(std::env::temp_dir())
+        && browser.data_root().ends_with("slate-selftest-data");
+    report.check("self-test uses its own data folder", own_vault, browser.data_root().display());
     browser::set_bounds(&app, 0.0, 0.0, 800.0, 600.0);
     // The real lists load in the background; then test rules replace them for this run.
     report.check("filter engine is ready", wait_for(120, || browser.blocker_ready()), "");
