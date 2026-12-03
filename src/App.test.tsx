@@ -21,6 +21,8 @@ vi.mock("./api", async () => {
 vi.mock("./browser/api", () => ({
   browserApi: {
     tabs: vi.fn(),
+    restore: vi.fn(),
+    bookmarks: vi.fn(),
     open: vi.fn(),
     setBounds: vi.fn(),
     setPageVisible: vi.fn(),
@@ -37,6 +39,8 @@ beforeEach(() => {
   vi.clearAllMocks();
   lockedHandler = undefined;
   mockedBrowser.tabs.mockResolvedValue({ tabs: [], active: null, sites_off: [], held: [] });
+  mockedBrowser.restore.mockResolvedValue({ tabs: [], active: null, sites_off: [], held: [] });
+  mockedBrowser.bookmarks.mockResolvedValue([]);
   mockedBrowser.open.mockResolvedValue(1);
   mockedBrowser.setBounds.mockResolvedValue();
   mockedBrowser.setPageVisible.mockResolvedValue();

@@ -11,6 +11,7 @@ let focusHandler: (() => void) | undefined;
 vi.mock("../browser/api", () => ({
   browserApi: {
     tabs: vi.fn(),
+    restore: vi.fn(),
     open: vi.fn(),
     navigate: vi.fn(),
     close: vi.fn(),
@@ -26,6 +27,14 @@ vi.mock("../browser/api", () => ({
     dismissHttpWarning: vi.fn(),
     blockingStatus: vi.fn().mockResolvedValue({ ready: true, fetched_at: null }),
     updateLists: vi.fn(),
+    historyStatus: vi.fn().mockResolvedValue({ enabled: true, count: 0 }),
+    setHistoryEnabled: vi.fn(),
+    clearHistory: vi.fn(),
+    clearCookies: vi.fn(),
+    bookmarks: vi.fn().mockResolvedValue([]),
+    addBookmark: vi.fn(),
+    removeBookmark: vi.fn(),
+    suggest: vi.fn().mockResolvedValue([]),
     onTabsChanged: vi.fn(async (handler: (snapshot: TabsSnapshot) => void) => {
       tabsHandler = handler;
       return () => {};
@@ -96,22 +105,16 @@ beforeEach(() => {
   });
 });
 
-test("opens a first tab when there are none", async () => {
-  mockedBrowser.tabs.mockResolvedValue({ tabs: [], active: null, sites_off: [], held: [] });
-  renderBrowser();
-  await vi.waitFor(() => expect(mockedBrowser.open).toHaveBeenCalledTimes(1));
-});
-
-test("shows existing tabs without opening another", async () => {
-  mockedBrowser.tabs.mockResolvedValue(oneTab);
-  renderBrowser();
+test("asks the backend to restore the session and shows what comes back", async () => {
+  mockedBrowser.restore.mockResolvedValue(oneTab);
+  render(<Browser profile={profile} onProfileChange={() => {}} onLocked={() => {}} />);
   expect(await screen.findByRole("button", { name: "Example" })).toBeInTheDocument();
-  expect(screen.getByLabelText("Address or search")).toHaveValue("https://example.com/");
+  expect(mockedBrowser.restore).toHaveBeenCalledTimes(1);
   expect(mockedBrowser.open).not.toHaveBeenCalled();
 });
 
 test("reports the page area and shows it", async () => {
-  mockedBrowser.tabs.mockResolvedValue(oneTab);
+  mockedBrowser.restore.mockResolvedValue(oneTab);
   renderBrowser();
   await screen.findByRole("button", { name: "Example" });
   expect(mockedBrowser.setBounds).toHaveBeenCalledWith(
@@ -121,7 +124,7 @@ test("reports the page area and shows it", async () => {
 });
 
 test("follows tab changes from the backend", async () => {
-  mockedBrowser.tabs.mockResolvedValue(oneTab);
+  mockedBrowser.restore.mockResolvedValue(oneTab);
   renderBrowser();
   await screen.findByRole("button", { name: "Example" });
   act(() => tabsHandler?.({ tabs: [{ ...oneTab.tabs[0], title: "Renamed" }], active: 1, sites_off: [], held: [] }));
@@ -129,13 +132,13 @@ test("follows tab changes from the backend", async () => {
 });
 
 test("a blank tab shows the start page hint", async () => {
-  mockedBrowser.tabs.mockResolvedValue(blankTab);
+  mockedBrowser.restore.mockResolvedValue(blankTab);
   renderBrowser();
   expect(await screen.findByText("Type an address or a search above.")).toBeInTheDocument();
 });
 
 test("settings hides the page and shows profile management; back restores it", async () => {
-  mockedBrowser.tabs.mockResolvedValue(oneTab);
+  mockedBrowser.restore.mockResolvedValue(oneTab);
   renderBrowser();
   await screen.findByRole("button", { name: "Example" });
   await userEvent.click(screen.getByRole("button", { name: "Settings" }));
@@ -147,7 +150,7 @@ test("settings hides the page and shows profile management; back restores it", a
 });
 
 test("lock asks the backend, then reports locked", async () => {
-  mockedBrowser.tabs.mockResolvedValue(oneTab);
+  mockedBrowser.restore.mockResolvedValue(oneTab);
   const { onLocked } = renderBrowser();
   await screen.findByRole("button", { name: "Example" });
   await userEvent.click(screen.getByRole("button", { name: "Lock" }));
@@ -156,7 +159,7 @@ test("lock asks the backend, then reports locked", async () => {
 });
 
 test("keyboard shortcuts in the app's own UI", async () => {
-  mockedBrowser.tabs.mockResolvedValue(oneTab);
+  mockedBrowser.restore.mockResolvedValue(oneTab);
   renderBrowser();
   await screen.findByRole("button", { name: "Example" });
   await userEvent.keyboard("{Control>}t{/Control}");
@@ -170,7 +173,7 @@ test("keyboard shortcuts in the app's own UI", async () => {
 });
 
 test("a focus-address event from a page focuses the address bar", async () => {
-  mockedBrowser.tabs.mockResolvedValue(oneTab);
+  mockedBrowser.restore.mockResolvedValue(oneTab);
   renderBrowser();
   await screen.findByRole("button", { name: "Example" });
   act(() => focusHandler?.());
@@ -178,7 +181,7 @@ test("a focus-address event from a page focuses the address bar", async () => {
 });
 
 test("the sidebar collapses and expands", async () => {
-  mockedBrowser.tabs.mockResolvedValue(oneTab);
+  mockedBrowser.restore.mockResolvedValue(oneTab);
   renderBrowser();
   await screen.findByRole("button", { name: "Example" });
   await userEvent.click(screen.getByRole("button", { name: "Collapse sidebar" }));
@@ -193,7 +196,7 @@ const twoTabs: TabsSnapshot = {
 };
 
 test("Ctrl+T focuses the new tab's address bar even when the tab list arrives later", async () => {
-  mockedBrowser.tabs.mockResolvedValue(oneTab);
+  mockedBrowser.restore.mockResolvedValue(oneTab);
   mockedBrowser.open.mockResolvedValue(2);
   renderBrowser();
   await screen.findByRole("button", { name: "Example" });
@@ -205,7 +208,7 @@ test("Ctrl+T focuses the new tab's address bar even when the tab list arrives la
 });
 
 test("a new tab opened from a page gets the address bar focus", async () => {
-  mockedBrowser.tabs.mockResolvedValue(oneTab);
+  mockedBrowser.restore.mockResolvedValue(oneTab);
   renderBrowser();
   await screen.findByRole("button", { name: "Example" });
   // The backend emits the new tab list and then the focus request, back to back.
@@ -219,7 +222,7 @@ test("a new tab opened from a page gets the address bar focus", async () => {
 });
 
 test("a focus request for a tab that is no longer active is dropped", async () => {
-  mockedBrowser.tabs.mockResolvedValue(oneTab);
+  mockedBrowser.restore.mockResolvedValue(oneTab);
   mockedBrowser.open.mockResolvedValue(2);
   renderBrowser();
   await screen.findByRole("button", { name: "Example" });
@@ -235,7 +238,7 @@ test("an HTTP warning covers the page and offers to continue or cancel", async (
     ...oneTab,
     tabs: [{ ...oneTab.tabs[0], http_warning: "http://old.example/page" }],
   };
-  mockedBrowser.tabs.mockResolvedValue(warned);
+  mockedBrowser.restore.mockResolvedValue(warned);
   render(<Browser profile={profile} onProfileChange={() => {}} onLocked={() => {}} />);
   const warning = await screen.findByRole("alert");
   expect(warning).toHaveTextContent("old.example");
@@ -251,10 +254,27 @@ test("the page comes back when the warning is gone", async () => {
     ...oneTab,
     tabs: [{ ...oneTab.tabs[0], http_warning: "http://old.example/page" }],
   };
-  mockedBrowser.tabs.mockResolvedValue(warned);
+  mockedBrowser.restore.mockResolvedValue(warned);
   render(<Browser profile={profile} onProfileChange={() => {}} onLocked={() => {}} />);
   await screen.findByRole("alert");
   act(() => tabsHandler?.(oneTab));
   expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   expect(mockedBrowser.setPageVisible).toHaveBeenLastCalledWith(true);
+});
+
+test("the bookmark button adds the page, and the start page lists and opens bookmarks", async () => {
+  const saved = [{ url: "https://example.com/", title: "Example" }];
+  mockedBrowser.restore.mockResolvedValue(oneTab);
+  mockedBrowser.bookmarks.mockResolvedValue([]);
+  mockedBrowser.addBookmark.mockResolvedValue(saved);
+  render(<Browser profile={profile} onProfileChange={() => {}} onLocked={() => {}} />);
+  // Until the tab list arrives there is no tab, and the button is disabled.
+  await screen.findByRole("button", { name: "Example" });
+  await userEvent.click(await screen.findByRole("button", { name: "Bookmark this page" }));
+  expect(mockedBrowser.addBookmark).toHaveBeenCalledWith("https://example.com/", "Example");
+  expect(await screen.findByRole("button", { name: "Remove bookmark" })).toBeInTheDocument();
+  // A blank tab shows the bookmark on the start page.
+  act(() => tabsHandler?.(blankTab));
+  await userEvent.click(await screen.findByRole("button", { name: "Example, example.com" }));
+  expect(mockedBrowser.navigate).toHaveBeenCalledWith(blankTab.active, "https://example.com/");
 });

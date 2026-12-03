@@ -1,4 +1,6 @@
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
+
+use crate::browser::blocker;
 
 pub const MAX_TABS: usize = 50;
 pub const NEW_TAB_TITLE: &str = "New tab";
@@ -10,6 +12,14 @@ pub struct Upgrade {
     pub http_url: String,
     /// The engine's id of the HTTPS load, once it has started.
     pub nav_id: Option<u64>,
+}
+
+/// One tab as a profile remembers it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SavedTab {
+    pub url: String,
+    pub title: String,
+    pub active: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -35,6 +45,9 @@ pub struct TabInfo {
     pub main_nav: String,
     #[serde(skip)]
     pub upgrade: Option<Upgrade>,
+    /// Restored from the profile and not loaded yet. It gets a page when it is first shown.
+    #[serde(skip)]
+    pub suspended: bool,
     /// A video is playing, possibly muted. Only used to pause the idle lock.
     #[serde(skip)]
     pub playing: bool,
@@ -144,6 +157,7 @@ impl TabList {
             http_warning: None,
             main_nav: String::new(),
             upgrade: None,
+            suspended: false,
             playing: false,
         });
         if activate || self.active.is_none() {
@@ -211,6 +225,45 @@ impl TabList {
 
     pub fn snapshot(&self) -> TabsSnapshot {
         TabsSnapshot { tabs: self.tabs.clone(), active: self.active }
+    }
+
+    /// The tabs worth remembering: those that have an address.
+    pub fn to_saved(&self) -> Vec<SavedTab> {
+        self.tabs
+            .iter()
+            .filter(|tab| !tab.url.is_empty())
+            .map(|tab| SavedTab { url: tab.url.clone(), title: tab.title.clone(), active: self.active == Some(tab.id) })
+            .collect()
+    }
+
+    /// Fills an empty list with remembered tabs, none of them loaded. Returns the active tab.
+    pub fn restore(&mut self, saved: &[SavedTab]) -> Option<u32> {
+        if !self.tabs.is_empty() {
+            return None;
+        }
+        let mut active = None;
+        for tab in saved.iter().take(MAX_TABS) {
+            let Some(id) = self.open(false) else { break };
+            self.update(id, |info| {
+                info.url = tab.url.clone();
+                info.title = if tab.title.is_empty() { tab.url.clone() } else { tab.title.clone() };
+                info.site = blocker::site_of(&tab.url).unwrap_or_default();
+                info.suspended = true;
+            });
+            if tab.active {
+                active = Some(id);
+            }
+        }
+        let active = active.or(self.tabs.first().map(|tab| tab.id))?;
+        self.active = Some(active);
+        Some(active)
+    }
+
+    /// If tab `id` is suspended, marks it as no longer so and returns the address to load.
+    pub fn wake(&mut self, id: u32) -> Option<String> {
+        let tab = self.tabs.iter_mut().find(|tab| tab.id == id && tab.suspended)?;
+        tab.suspended = false;
+        Some(tab.url.clone())
     }
 
     pub fn clear(&mut self) {
@@ -412,6 +465,63 @@ mod tests {
         assert!(tab.awaiting_upgrade());
         tab.navigation_started(2);
         assert!(!tab.awaiting_upgrade());
+    }
+
+    #[test]
+    fn the_list_is_saved_without_blank_tabs() {
+        let mut list = TabList::default();
+        let a = list.open(true).unwrap();
+        let _blank = list.open(false).unwrap();
+        let c = list.open(true).unwrap();
+        list.update(a, |t| { t.url = "https://a.example/".into(); t.title = "A".into(); });
+        list.update(c, |t| { t.url = "https://c.example/".into(); t.title = "C".into(); });
+        assert_eq!(
+            list.to_saved(),
+            vec![
+                SavedTab { url: "https://a.example/".into(), title: "A".into(), active: false },
+                SavedTab { url: "https://c.example/".into(), title: "C".into(), active: true },
+            ]
+        );
+    }
+
+    #[test]
+    fn restored_tabs_are_suspended_until_woken() {
+        let saved = vec![
+            SavedTab { url: "https://www.a.example/x".into(), title: "A".into(), active: false },
+            SavedTab { url: "https://b.example/".into(), title: "B".into(), active: true },
+        ];
+        let mut list = TabList::default();
+        let active = list.restore(&saved).unwrap();
+        let snapshot = list.snapshot();
+        assert_eq!(snapshot.tabs.len(), 2);
+        assert_eq!(snapshot.active, Some(active));
+        assert_eq!(list.get(active).unwrap().url, "https://b.example/");
+        let first = &snapshot.tabs[0];
+        assert_eq!((first.title.as_str(), first.site.as_str(), first.loading, first.suspended), ("A", "a.example", false, true));
+        // Waking hands out the address once.
+        assert_eq!(list.wake(active).as_deref(), Some("https://b.example/"));
+        assert_eq!(list.wake(active), None);
+        assert_eq!(list.wake(9999), None);
+        // What is saved again is the same list.
+        assert_eq!(list.to_saved(), saved);
+    }
+
+    #[test]
+    fn restoring_needs_an_empty_list_and_something_to_restore() {
+        let saved = vec![SavedTab { url: "https://a.example/".into(), title: "A".into(), active: false }];
+        let mut list = TabList::default();
+        assert_eq!(list.restore(&[]), None);
+        // No tab was marked active: the first one is.
+        let active = list.restore(&saved).unwrap();
+        assert_eq!(list.active(), Some(active));
+        assert_eq!(list.restore(&saved), None, "restored on top of existing tabs");
+        assert_eq!(list.snapshot().tabs.len(), 1);
+        let many: Vec<SavedTab> = (0..MAX_TABS + 5)
+            .map(|n| SavedTab { url: format!("https://n{n}.example/"), title: String::new(), active: false })
+            .collect();
+        let mut list = TabList::default();
+        list.restore(&many);
+        assert_eq!(list.snapshot().tabs.len(), MAX_TABS);
     }
 
     #[test]

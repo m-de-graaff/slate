@@ -32,7 +32,18 @@ pub fn run() {
         .setup(|app| {
             browser::init_main_thread();
             let data_root = app.path().app_local_data_dir()?;
-            let state = AppState::new(data_root.clone(), KdfParams::PRODUCTION)?;
+            let kdf = KdfParams::PRODUCTION;
+            // The self-test creates profiles. It gets a vault of its own, emptied on every
+            // run, and fast key derivation. Never the real vault.
+            #[cfg(debug_assertions)]
+            let (data_root, kdf) = if std::env::var_os("SLATE_SELFTEST").is_some() {
+                let root = std::env::temp_dir().join("slate-selftest-data");
+                let _ = std::fs::remove_dir_all(&root);
+                (root, KdfParams::TEST)
+            } else {
+                (data_root, kdf)
+            };
+            let state = AppState::new(data_root.clone(), kdf)?;
             let hotkey = state.settings().panic_hotkey;
             app.manage(state);
             app.manage(Browser::new(&data_root));
@@ -47,15 +58,27 @@ pub fn run() {
             }
             Ok(())
         })
-        .on_window_event(|window, event| {
-            if let WindowEvent::Resized(_) = event {
+        .on_window_event(|window, event| match event {
+            WindowEvent::Resized(_) => {
                 if window.is_minimized().unwrap_or(false) {
-                    let app = window.app_handle();
+                    let app = window.app_handle().clone();
                     if app.state::<AppState>().settings().lock_on_minimize {
-                        lockwatch::lock_app(app, false);
+                        // On a worker thread: locking saves cookies, which waits for WebView2.
+                        std::thread::spawn(move || lockwatch::lock_app(&app, false));
                     }
                 }
             }
+            // Closing the window locks first, so that logins and tabs are saved, then exits.
+            WindowEvent::CloseRequested { api, .. } => {
+                api.prevent_close();
+                let _ = window.hide();
+                let app = window.app_handle().clone();
+                std::thread::spawn(move || {
+                    lockwatch::lock_app(&app, false);
+                    app.exit(0);
+                });
+            }
+            _ => {}
         })
         .invoke_handler(tauri::generate_handler![
             commands::session_status,
@@ -75,6 +98,7 @@ pub fn run() {
             browser::commands::browser_close,
             browser::commands::browser_activate,
             browser::commands::browser_cycle,
+            browser::commands::browser_restore,
             browser::commands::browser_back,
             browser::commands::browser_forward,
             browser::commands::browser_reload,
@@ -88,6 +112,14 @@ pub fn run() {
             browser::commands::browser_dismiss_http_warning,
             browser::commands::blocking_status,
             browser::commands::blocking_update,
+            browser::commands::history_status,
+            browser::commands::history_set_enabled,
+            browser::commands::history_clear,
+            browser::commands::cookies_clear,
+            browser::commands::bookmarks_list,
+            browser::commands::bookmark_add,
+            browser::commands::bookmark_remove,
+            browser::commands::browser_suggest,
         ])
         .build(tauri::generate_context!())
         .expect("error while building Slate");

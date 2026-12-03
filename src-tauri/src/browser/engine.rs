@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{mpsc, Mutex, MutexGuard};
 use std::thread;
+use std::time::Duration;
 
 use tauri::{AppHandle, Emitter, Manager};
 use webview2_com::Microsoft::Web::WebView2::Win32::*;
@@ -20,7 +21,8 @@ use webview2_com::{
     take_pwstr, AcceleratorKeyPressedEventHandler, ContainsFullScreenElementChangedEventHandler,
     CoreWebView2EnvironmentOptions, CreateCoreWebView2ControllerCompletedHandler,
     CreateCoreWebView2EnvironmentCompletedHandler, DocumentTitleChangedEventHandler,
-    DownloadStartingEventHandler, ExecuteScriptCompletedHandler, HistoryChangedEventHandler,
+    DownloadStartingEventHandler, ExecuteScriptCompletedHandler, GetCookiesCompletedHandler,
+    HistoryChangedEventHandler,
     IsDocumentPlayingAudioChangedEventHandler, NavigationCompletedEventHandler,
     NavigationStartingEventHandler, NewWindowRequestedEventHandler,
     PermissionRequestedEventHandler, SourceChangedEventHandler, WebResourceRequestedEventHandler,
@@ -35,6 +37,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 use crate::browser::blocker::{self, Blocker, Kind};
+use crate::browser::cookies::Cookie;
 use crate::browser::model::Rect;
 use crate::browser::policy::{self, PopupAction, Shortcut};
 use crate::browser::{self, Browser};
@@ -70,6 +73,7 @@ struct Engine {
     work_dir: Option<PathBuf>,
     tabs: HashMap<u32, LiveTab>,
     fullscreen: Option<u32>,
+    cookies_restored: bool,
 }
 
 /// COM pointers are only touched on the main thread; the wrapper lets them sit in a static.
@@ -245,7 +249,8 @@ fn run_shortcut(app: &AppHandle, shortcut: Shortcut) {
         }
         Shortcut::CloseTab => {
             if let Some(id) = active {
-                browser::close_tab(app, id);
+                let app = app.clone();
+                thread::spawn(move || browser::close_tab(&app, id));
             }
         }
         Shortcut::NextTab => browser::cycle(app, true),
@@ -388,6 +393,9 @@ unsafe fn wire(
             if let Some(core) = sender {
                 sync(&handle, id, &core);
             }
+            if success.as_bool() {
+                browser::record_visit(&handle, id);
+            }
             Ok(())
         })),
         &mut token,
@@ -409,6 +417,7 @@ unsafe fn wire(
         &DocumentTitleChangedEventHandler::create(Box::new(move |sender, _args| {
             if let Some(core) = sender {
                 sync(&handle, id, &core);
+                browser::retitle_visit(&handle, id);
             }
             Ok(())
         })),
@@ -570,6 +579,111 @@ unsafe fn wire(
     Ok(())
 }
 
+unsafe fn cookie_manager(core: &ICoreWebView2) -> windows::core::Result<ICoreWebView2CookieManager> {
+    core.cast::<ICoreWebView2_2>()?.CookieManager()
+}
+
+unsafe fn read_cookie(cookie: &ICoreWebView2Cookie) -> windows::core::Result<Cookie> {
+    let (mut expires, mut session, mut http_only, mut secure) = (0f64, BOOL(0), BOOL(0), BOOL(0));
+    let mut same_site = COREWEBVIEW2_COOKIE_SAME_SITE_KIND(0);
+    cookie.Expires(&mut expires)?;
+    cookie.IsSession(&mut session)?;
+    cookie.IsHttpOnly(&mut http_only)?;
+    cookie.IsSecure(&mut secure)?;
+    cookie.SameSite(&mut same_site)?;
+    Ok(Cookie {
+        name: read_text(|p| cookie.Name(p)),
+        value: read_text(|p| cookie.Value(p)),
+        domain: read_text(|p| cookie.Domain(p)),
+        path: read_text(|p| cookie.Path(p)),
+        expires: (!session.as_bool()).then_some(expires as i64),
+        http_only: http_only.as_bool(),
+        secure: secure.as_bool(),
+        same_site: same_site.0 as u8,
+    })
+}
+
+/// Every cookie the session's tabs hold, or `None` when no tab has a live page (nothing can
+/// have changed then) or WebView2 does not answer. Waits for WebView2: not for the main thread.
+pub(super) fn read_cookies(app: &AppHandle) -> Option<Vec<Cookie>> {
+    let (tx, rx) = mpsc::channel();
+    let started = browser::on_main(app, move || {
+        let Some(core) = engine(|e| e.tabs.values().next().map(|t| t.core.clone())) else {
+            return false;
+        };
+        unsafe {
+            let Ok(manager) = cookie_manager(&core) else { return false };
+            manager
+                .GetCookies(
+                    // An empty address asks for the cookies of every site.
+                    &HSTRING::new(),
+                    &GetCookiesCompletedHandler::create(Box::new(move |err, list| {
+                        let read = (|| -> windows::core::Result<Vec<Cookie>> {
+                            err?;
+                            let list = list.ok_or_else(|| windows::core::Error::from(E_POINTER))?;
+                            let mut count = 0;
+                            list.Count(&mut count)?;
+                            let mut cookies = Vec::new();
+                            for index in 0..count {
+                                cookies.push(read_cookie(&list.GetValueAtIndex(index)?)?);
+                            }
+                            Ok(cookies)
+                        })();
+                        let _ = tx.send(read.ok());
+                        Ok(())
+                    })),
+                )
+                .is_ok()
+        }
+    })
+    .unwrap_or(false);
+    if !started {
+        return None;
+    }
+    rx.recv_timeout(Duration::from_secs(10)).ok().flatten()
+}
+
+/// Puts stored cookies into the profile `core` belongs to. Returns how many were accepted.
+unsafe fn restore_cookies(core: &ICoreWebView2, cookies: &[Cookie]) -> usize {
+    let Ok(manager) = cookie_manager(core) else { return 0 };
+    let mut restored = 0;
+    for c in cookies {
+        let added = (|| -> windows::core::Result<()> {
+            let cookie = manager.CreateCookie(
+                &HSTRING::from(c.name.as_str()),
+                &HSTRING::from(c.value.as_str()),
+                &HSTRING::from(c.domain.as_str()),
+                &HSTRING::from(c.path.as_str()),
+            )?;
+            if let Some(expires) = c.expires {
+                cookie.SetExpires(expires as f64)?;
+            }
+            cookie.SetIsHttpOnly(c.http_only)?;
+            cookie.SetIsSecure(c.secure)?;
+            cookie.SetSameSite(COREWEBVIEW2_COOKIE_SAME_SITE_KIND(c.same_site as i32))?;
+            manager.AddOrUpdateCookie(&cookie)
+        })();
+        restored += usize::from(added.is_ok());
+    }
+    restored
+}
+
+/// Main thread only. Removes every cookie the session's pages hold.
+pub(super) fn delete_cookies() {
+    if let Some(core) = engine(|e| e.tabs.values().next().map(|t| t.core.clone())) {
+        unsafe {
+            if let Ok(manager) = cookie_manager(&core) {
+                let _ = manager.DeleteAllCookies();
+            }
+        }
+    }
+}
+
+/// True if `id` is the only tab with a live page. Touches no COM object: safe from any thread.
+pub(super) fn is_last_live(id: u32) -> bool {
+    engine(|e| e.tabs.len() == 1 && e.tabs.contains_key(&id))
+}
+
 /// Makes sure tab `id` has a live page, then loads `url` in it.
 pub(super) fn load(app: &AppHandle, id: u32, url: &str) -> Result<(), AppError> {
     let existing = engine(|e| e.tabs.get(&id).map(|t| t.core.clone()));
@@ -634,6 +748,10 @@ unsafe fn create(app: &AppHandle, id: u32) -> Result<ICoreWebView2, AppError> {
     let core = controller.CoreWebView2().map_err(internal)?;
     harden(&core).map_err(internal)?;
     wire(app, id, &env, &controller, &core).map_err(internal)?;
+    // The first page of a session receives the profile's saved cookies before it loads anything.
+    if !engine(|e| std::mem::replace(&mut e.cookies_restored, true)) {
+        restore_cookies(&core, &browser.take_stored_cookies());
+    }
     engine(|e| e.tabs.insert(id, LiveTab { container, controller, core: core.clone() }));
     layout(app);
     Ok(core)

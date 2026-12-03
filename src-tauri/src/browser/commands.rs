@@ -1,6 +1,7 @@
 use tauri::{AppHandle, State};
 
-use crate::browser::{self, BlockingStatus, Browser, BrowserSnapshot};
+use crate::browser::places::{Bookmark, Suggestion};
+use crate::browser::{self, BlockingStatus, Browser, BrowserSnapshot, HistoryStatus};
 use crate::error::AppError;
 use crate::state::AppState;
 
@@ -86,19 +87,27 @@ pub fn blocking_update(app: AppHandle, state: State<'_, AppState>) -> CmdResult<
     browser::update_lists(&app)
 }
 
-#[tauri::command]
+// `async`: closing the last live tab saves cookies first; see `lock`.
+#[tauri::command(async)]
 pub fn browser_close(app: AppHandle, id: u32) {
     browser::close_tab(&app, id);
 }
 
-#[tauri::command]
+// `async`: showing a restored tab creates its page.
+#[tauri::command(async)]
 pub fn browser_activate(app: AppHandle, id: u32) {
     browser::activate_tab(&app, id);
 }
 
-#[tauri::command]
+// `async`: showing a restored tab creates its page.
+#[tauri::command(async)]
 pub fn browser_cycle(app: AppHandle, forward: bool) {
     browser::cycle(&app, forward);
+}
+
+#[tauri::command(async)]
+pub fn browser_restore(app: AppHandle) -> CmdResult<BrowserSnapshot> {
+    browser::restore_session(&app)
 }
 
 #[tauri::command]
@@ -129,4 +138,44 @@ pub fn browser_set_bounds(app: AppHandle, x: f64, y: f64, width: f64, height: f6
 #[tauri::command]
 pub fn browser_set_page_visible(app: AppHandle, visible: bool) {
     browser::set_page_visible(&app, visible);
+}
+
+#[tauri::command]
+pub fn history_status(app: AppHandle) -> CmdResult<HistoryStatus> {
+    browser::history_status(&app)
+}
+
+#[tauri::command]
+pub fn history_set_enabled(app: AppHandle, enabled: bool) -> CmdResult<HistoryStatus> {
+    browser::set_history_enabled(&app, enabled)
+}
+
+#[tauri::command]
+pub fn history_clear(app: AppHandle) -> CmdResult<HistoryStatus> {
+    browser::clear_history(&app)
+}
+
+#[tauri::command]
+pub fn cookies_clear(app: AppHandle) -> CmdResult<()> {
+    browser::clear_cookies(&app)
+}
+
+#[tauri::command]
+pub fn bookmarks_list(app: AppHandle) -> CmdResult<Vec<Bookmark>> {
+    browser::bookmarks(&app)
+}
+
+#[tauri::command]
+pub fn bookmark_add(app: AppHandle, url: String, title: String) -> CmdResult<Vec<Bookmark>> {
+    browser::add_bookmark(&app, &url, &title)
+}
+
+#[tauri::command]
+pub fn bookmark_remove(app: AppHandle, url: String) -> CmdResult<Vec<Bookmark>> {
+    browser::remove_bookmark(&app, &url)
+}
+
+#[tauri::command]
+pub fn browser_suggest(app: AppHandle, text: String) -> CmdResult<Vec<Suggestion>> {
+    browser::suggest(&app, &text)
 }

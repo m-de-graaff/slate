@@ -28,10 +28,18 @@ export type TabsSnapshot = {
 
 export type BlockingStatus = { ready: boolean; fetched_at: number | null };
 
+export type HistoryStatus = { enabled: boolean; count: number };
+
+export type Bookmark = { url: string; title: string };
+
+export type Suggestion = { url: string; title: string; bookmark: boolean };
+
 export type Bounds ={ x: number; y: number; width: number; height: number };
 
 export const browserApi = {
   tabs: () => invoke<TabsSnapshot>("browser_tabs"),
+  /** Puts back the profile's tabs (first call in a session), or opens a first blank tab. */
+  restore: () => invoke<TabsSnapshot>("browser_restore"),
   open: (input?: string) => invoke<number>("browser_open", { input: input ?? null }),
   navigate: (id: number, input: string) => invoke<void>("browser_navigate", { id, input }),
   close: (id: number) => invoke<void>("browser_close", { id }),
@@ -51,6 +59,14 @@ export const browserApi = {
   dismissHttpWarning: (id: number) => invoke<void>("browser_dismiss_http_warning", { id }),
   blockingStatus: () => invoke<BlockingStatus>("blocking_status"),
   updateLists: () => invoke<BlockingStatus>("blocking_update"),
+  historyStatus: () => invoke<HistoryStatus>("history_status"),
+  setHistoryEnabled: (enabled: boolean) => invoke<HistoryStatus>("history_set_enabled", { enabled }),
+  clearHistory: () => invoke<HistoryStatus>("history_clear"),
+  clearCookies: () => invoke<void>("cookies_clear"),
+  bookmarks: () => invoke<Bookmark[]>("bookmarks_list"),
+  addBookmark: (url: string, title: string) => invoke<Bookmark[]>("bookmark_add", { url, title }),
+  removeBookmark: (url: string) => invoke<Bookmark[]>("bookmark_remove", { url }),
+  suggest: (text: string) => invoke<Suggestion[]>("browser_suggest", { text }),
   onTabsChanged: (handler: (snapshot: TabsSnapshot) => void): Promise<UnlistenFn> =>
     listen<TabsSnapshot>("tabs-changed", (event) => handler(event.payload)),
   onFocusAddress: (handler: () => void): Promise<UnlistenFn> =>
