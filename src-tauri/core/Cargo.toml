@@ -1,0 +1,21 @@
+[package]
+name = "slate-core"
+version = "0.1.0"
+edition = "2021"
+description = "What the desktop app and the phone app share: the vault, encrypted storage, the library and the phone channel."
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+argon2 = "0.5"
+chacha20poly1305 = "0.10"
+hkdf = "0.12"
+sha2 = "0.10"
+rand = "0.8"
+zeroize = "1"
+hex = "0.4"
+rusqlite = { version = "0.32", features = ["bundled-sqlcipher-vendored-openssl"] }
+
+[dev-dependencies]
+tempfile = "3"

@@ -8,8 +8,8 @@
 pub mod commands;
 pub mod detect;
 pub mod ffmpeg;
-pub mod fmp4;
-pub mod library;
+pub use slate_core::fmp4;
+pub use slate_core::videos as library;
 pub mod tools;
 pub mod ytdlp;
 

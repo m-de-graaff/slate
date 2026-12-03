@@ -3,10 +3,10 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::browser::places::Bookmark;
-use crate::capture::fmp4::Index;
-use crate::capture::library::Video;
-use crate::library::playlists::Playlist;
+use crate::places::Bookmark;
+use crate::fmp4::Index;
+use crate::videos::Video;
+use crate::playlists::Playlist;
 
 /// The most one `Read` returns.
 pub const MAX_READ: u64 = 4 * 1024 * 1024;

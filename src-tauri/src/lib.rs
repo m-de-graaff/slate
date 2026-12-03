@@ -1,19 +1,13 @@
 pub mod browser;
 pub mod capture;
 pub mod commands;
-pub mod crypto;
-pub mod db;
-pub mod error;
 pub mod library;
 pub mod lockwatch;
-pub mod media;
-pub mod names;
 pub mod net;
-pub mod session;
-pub mod settings;
-pub mod state;
 pub mod sync;
-pub mod vault;
+
+// Shared with the phone app; re-exported so that `crate::crypto` and the like keep working.
+pub use slate_core::{crypto, db, error, media, names, session, settings, state, vault};
 
 use tauri::{Manager, RunEvent, WindowEvent};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};

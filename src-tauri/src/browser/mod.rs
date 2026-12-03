@@ -7,7 +7,7 @@ pub mod cookies;
 mod engine;
 pub mod filters;
 pub mod model;
-pub mod places;
+pub use slate_core::places;
 pub mod policy;
 #[cfg(debug_assertions)]
 pub mod selftest;

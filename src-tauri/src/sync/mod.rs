@@ -2,10 +2,7 @@
 //! profile's videos, playlists and bookmarks. Off unless the user switches it on, and only
 //! while that profile stays open. See `docs/plans/2026-12-03-phone-sync.md`.
 
-pub mod channel;
-pub mod client;
-pub mod devices;
-pub mod protocol;
+pub use slate_core::sync::{channel, client, devices, protocol};
 pub mod server;
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket};

@@ -1,6 +1,6 @@
 //! The profile's saved videos: listing, playing, playlists. Saving them is `capture`.
 
-pub mod playlists;
+pub use slate_core::playlists;
 pub mod serve;
 
 use std::sync::atomic::{AtomicBool, Ordering};

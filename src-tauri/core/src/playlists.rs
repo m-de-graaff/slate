@@ -96,8 +96,8 @@ pub fn forget_video(conn: &Connection, video: i64) -> rusqlite::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::capture::fmp4::Index;
-    use crate::capture::library::{insert, NewVideo};
+    use crate::fmp4::Index;
+    use crate::videos::{insert, NewVideo};
     use crate::crypto::random_key;
 
     fn video(conn: &Connection) -> i64 {

@@ -4,7 +4,7 @@
 use rusqlite::{params, Connection, OptionalExtension, Row};
 use serde::Serialize;
 
-use crate::capture::fmp4::Index;
+use crate::fmp4::Index;
 
 pub struct NewVideo {
     pub blob: String,

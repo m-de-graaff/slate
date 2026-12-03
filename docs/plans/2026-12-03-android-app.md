@@ -49,8 +49,12 @@ Tauri 2 mobile, from the same repository:
 
 ## Tasks
 
-1. Split the crate: `desktop` feature (default) for Windows-only modules; `cargo check
-   --target aarch64-linux-android --no-default-features` builds.
+1. **Done (2026-12-03).** The shared code is its own crate, `src-tauri/core` (`slate-core`):
+   crypto, vault, db, session, state, settings, error, media, names, fmp4, videos, playlists,
+   places and `sync::{channel, protocol, client, devices}`. It depends on no Windows, webview or
+   Tauri crate (`cargo tree -p slate-core`). The desktop app re-exports it. Still to check once
+   the toolchain is here: `cargo check -p slate-core --target aarch64-linux-android`
+   (SQLCipher's vendored OpenSSL needs the NDK's compiler).
 2. `pnpm tauri android init`; manifest: FLAG_SECURE, no backup, network permission.
 3. Mobile vault commands: create, unlock, lock (reusing `vault`).
 4. Pairing screen with the barcode scanner plugin; credentials into the vault.
