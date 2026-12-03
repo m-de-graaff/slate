@@ -10,6 +10,8 @@ import Toolbar from "../browser/Toolbar";
 import { captureApi, type JobInfo, type ToolsStatus } from "../capture/api";
 import Downloads from "../capture/Downloads";
 import ToolsSettings from "../capture/ToolsSettings";
+import Library from "../library/Library";
+import Player from "../library/Player";
 import Home from "./Home";
 import Icon from "../Icon";
 
@@ -19,7 +21,7 @@ type Props = {
   onLocked: () => void;
 };
 
-type View = "page" | "settings" | "downloads";
+type View = "page" | "settings" | "downloads" | "library" | "player";
 
 export default function Browser({ profile, onProfileChange, onLocked }: Props) {
   const [snapshot, setSnapshot] = useState<TabsSnapshot>({ tabs: [], active: null, sites_off: [], held: [] });
@@ -28,6 +30,7 @@ export default function Browser({ profile, onProfileChange, onLocked }: Props) {
   const [bookmarks, setBookmarks] = useState<Bookmark[]>([]);
   const [jobs, setJobs] = useState<JobInfo[]>([]);
   const [tools, setTools] = useState<ToolsStatus | null>(null);
+  const [playing, setPlaying] = useState<{ queue: number[]; index: number }>({ queue: [], index: 0 });
   // A wish to put the cursor in the address bar: of tab `tab`, or of whichever tab is active.
   const [focusRequest, setFocusRequest] = useState<{ tab: number | null } | null>(null);
   const pageRef = useRef<HTMLDivElement>(null);
@@ -200,6 +203,7 @@ export default function Browser({ profile, onProfileChange, onLocked }: Props) {
         onLock={() => void lock()}
         downloading={downloading}
         onDownloads={() => setView("downloads")}
+        onLibrary={() => setView("library")}
       />
       <div className="browser-main">
         <Toolbar
@@ -224,6 +228,26 @@ export default function Browser({ profile, onProfileChange, onLocked }: Props) {
               <NetworkSettings />
               <ToolsSettings tools={tools} />
             </div>
+          )}
+          {view === "library" && (
+            <Library
+              onPlay={(queue, index) => {
+                setPlaying({ queue, index });
+                setView("player");
+              }}
+            />
+          )}
+          {view === "player" && (
+            <Player
+              queue={playing.queue}
+              index={playing.index}
+              onIndex={(index) => setPlaying((current) => ({ ...current, index }))}
+              onClose={() => setView("library")}
+              onOpenPage={(url) => {
+                setView("page");
+                void browserApi.open(url);
+              }}
+            />
           )}
           {view === "downloads" && (
             <div className="settings-view">

@@ -50,6 +50,16 @@ const answers: Record<string, unknown> = {
     { id: 4, title: "Live stream recording", site: "videos.example.org", state: "running", progress: null, bytes: 3_145_728, error: null },
   ],
   capture_tools: { ffmpeg: true, ytdlp: true, folder: String.raw`C:\Users\you\AppData\Local\app.slate.desktop\tools` },
+  library_videos: [
+    { id: 1, title: "Evening walk by the river", page_url: "https://videos.example.org/watch/1", site: "videos.example.org", duration_ms: 754_000, width: 1920, height: 1080, bytes: 248_234_112, added_at: 1, has_thumb: false },
+    { id: 2, title: "Short clip", page_url: "https://example.net/v/2", site: "example.net", duration_ms: 42_000, width: 1280, height: 720, bytes: 12_234_112, added_at: 2, has_thumb: false },
+    { id: 3, title: "A much longer recording with a title that does not fit on one line", page_url: "https://videos.example.org/watch/3", site: "videos.example.org", duration_ms: 3_725_000, width: 854, height: 480, bytes: 734_003_200, added_at: 3, has_thumb: false },
+    { id: 4, title: "Rain on the window", page_url: "", site: "example.com", duration_ms: 185_000, width: 1920, height: 1080, bytes: 98_000_000, added_at: 4, has_thumb: false },
+  ],
+  playlists_list: [
+    { id: 1, name: "Evenings", videos: [1, 4] },
+    { id: 2, name: "Long ones", videos: [3] },
+  ],
   network_status: { dns: "cloudflare", refused_service: 3, refused_filter: 12 },
 };
 (window as unknown as { __TAURI_INTERNALS__: object }).__TAURI_INTERNALS__ = {

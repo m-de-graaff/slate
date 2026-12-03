@@ -39,7 +39,15 @@ const PATHS = {
   ),
   popup: <path d="M14 4h6v6M20 4l-9 9M18 13v6H5V6h6" />,
   download: <path d="M12 4v11M7 10l5 5 5-5M5 20h14" />,
-  ghost: <path d="M5 21V10a7 7 0 0 1 14 0v11l-3-2-2 2-2-2-2 2-2-2zM9.5 10.5h0M14.5 10.5h0" />,
+  film: (
+    <>
+      <rect x="3" y="5" width="18" height="14" rx="2" />
+      <path d="m10 9 5 3-5 3z" />
+    </>
+  ),
+  up: <path d="m6 15 6-6 6 6" />,
+  down: <path d="m6 9 6 6 6-6" />,
+  ghost:<path d="M5 21V10a7 7 0 0 1 14 0v11l-3-2-2 2-2-2-2 2-2-2zM9.5 10.5h0M14.5 10.5h0" />,
 } satisfies Record<string, ReactNode>;
 
 export type IconName = keyof typeof PATHS;
