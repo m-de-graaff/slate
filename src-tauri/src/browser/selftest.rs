@@ -381,6 +381,42 @@ fn capture_checks(app: &AppHandle, report: &mut Report, port: u16) {
         format!("{:?} {left:?}", state_of(job)),
     );
 
+    // The app's own player reads saved videos through the `media` scheme.
+    let clip = videos().into_iter().find(|v| v.title == "Selftest Clip").map(|v| v.id).unwrap_or(0);
+    let answer = crate::library::serve::respond(app, &format!("/video/{clip}"), Some("bytes=0-99"));
+    let content_range = answer.headers().get("content-range").and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
+    report.check(
+        "the player gets the range it asks for",
+        answer.status() == 206 && answer.body().len() == 100 && answer.body().get(4..8) == Some(&b"ftyp"[..]) && content_range.starts_with("bytes 0-99/"),
+        format!("{} {content_range}", answer.status()),
+    );
+    let poster = crate::library::serve::respond(app, &format!("/poster/{clip}"), None);
+    report.check("the player gets the poster", poster.status() == 200 && poster.body().starts_with(&[0xff, 0xd8]), poster.status());
+    let beyond = crate::library::serve::respond(app, &format!("/video/{clip}"), Some("bytes=999999999-"));
+    report.check("a range past the end is refused", beyond.status() == 416, beyond.status());
+    let unknown = crate::library::serve::respond(app, "/video/99999", None);
+    report.check("an unknown video is not found", unknown.status() == 404, unknown.status());
+
+    // Real playback in the app's window: load, seek to 5 s, and have a picture there.
+    crate::library::NOTES.lock().unwrap_or_else(|p| p.into_inner()).clear();
+    let script = format!(
+        "(() => {{ const note = (n) => window.__TAURI_INTERNALS__.invoke('selftest_note', {{ note: n }}); \
+         const v = document.createElement('video'); v.muted = true; v.preload = 'auto'; \
+         v.addEventListener('error', () => note('error ' + (v.error && v.error.code))); \
+         v.addEventListener('loadedmetadata', () => {{ note('duration ' + Math.round(v.duration)); v.currentTime = 5; }}); \
+         v.addEventListener('seeked', () => {{ note('seeked ' + v.currentTime.toFixed(1) + ' ready ' + v.readyState); v.remove(); }}); \
+         v.src = 'http://media.localhost/video/{clip}'; document.body.appendChild(v); }})()"
+    );
+    let ran = app.get_webview_window("main").map(|window| window.eval(&script).is_ok()).unwrap_or(false);
+    let notes = || crate::library::NOTES.lock().unwrap_or_else(|p| p.into_inner()).clone();
+    wait_for(20, || notes().iter().any(|n| n.starts_with("seeked") || n.starts_with("error")));
+    let said = notes();
+    report.check(
+        "the app's window plays a saved video and seeks in it",
+        ran && said.iter().any(|n| n == "duration 8") && said.iter().any(|n| n.starts_with("seeked 5.0 ready ") && !n.ends_with(" 0") && !n.ends_with(" 1")),
+        format!("{said:?}"),
+    );
+
     // Locking in the middle of a download.
     let job = capture::save_from_tab(app, tab, Some(&slow_url)).unwrap_or(0);
     wait_for(20, || state_of(job).is_some_and(|j| j.state == "running"));
@@ -392,6 +428,8 @@ fn capture_checks(app: &AppHandle, report: &mut Report, port: u16) {
         jobs.list().is_empty() && jobs.running() == 0 && started.elapsed() < Duration::from_secs(10),
         format!("{:?}", started.elapsed()),
     );
+    let after = crate::library::serve::respond(app, &format!("/video/{clip}"), Some("bytes=0-99"));
+    report.check("a locked app serves no video", after.status() == 404, after.status());
 }
 
 fn wait_for(seconds: u64, mut condition: impl FnMut() -> bool) -> bool {

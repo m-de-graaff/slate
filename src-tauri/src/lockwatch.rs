@@ -88,7 +88,7 @@ pub fn spawn(app: AppHandle) {
                 idle_secs: os::idle_secs(),
                 tick_gap_secs,
                 os_locked: os::os_locked(),
-                media_active: app.state::<crate::browser::Browser>().media_active(),
+                media_active: app.state::<crate::browser::Browser>().media_active() || crate::library::playing(),
             };
             let settings = app.state::<AppState>().settings();
             if decide(&probe, &settings).is_some() {

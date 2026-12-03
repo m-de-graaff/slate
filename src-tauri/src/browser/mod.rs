@@ -740,6 +740,7 @@ pub fn finish_removals() {
 /// lock, before a different session opens, and at exit.
 pub fn shutdown(app: &AppHandle) {
     app.state::<Browser>().generation.fetch_add(1, Ordering::SeqCst);
+    crate::library::stop_playing();
     // Downloads write to the profile: they stop before anything else closes.
     if let Some(jobs) = app.try_state::<crate::capture::Jobs>() {
         jobs.cancel_all(app);

@@ -4,6 +4,7 @@ pub mod commands;
 pub mod crypto;
 pub mod db;
 pub mod error;
+pub mod library;
 pub mod lockwatch;
 pub mod media;
 pub mod names;
@@ -22,6 +23,18 @@ use crate::state::AppState;
 
 pub fn run() {
     let app = tauri::Builder::default()
+        // Saved videos for the app's own player. Never reachable from a tab: tabs are a
+        // separate engine instance without this scheme, and other windows are refused.
+        .register_asynchronous_uri_scheme_protocol("media", |ctx, request, responder| {
+            if ctx.webview_label() != "main" {
+                responder.respond(tauri::http::Response::builder().status(403).body(Vec::new()).unwrap_or_default());
+                return;
+            }
+            let app = ctx.app_handle().clone();
+            let path = request.uri().path().to_string();
+            let range = request.headers().get("range").and_then(|value| value.to_str().ok()).map(String::from);
+            std::thread::spawn(move || responder.respond(library::serve::respond(&app, &path, range.as_deref())));
+        })
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
                 .with_handler(|app, _shortcut, event| {
@@ -140,6 +153,18 @@ pub fn run() {
             capture::commands::capture_cancel,
             capture::commands::capture_clear,
             capture::commands::capture_tools,
+            library::library_videos,
+            library::library_rename,
+            library::library_delete,
+            library::playlists_list,
+            library::playlist_create,
+            library::playlist_rename,
+            library::playlist_delete,
+            library::playlist_add,
+            library::playlist_remove,
+            library::playlist_move,
+            library::library_set_playing,
+            library::selftest_note,
         ])
         .build(tauri::generate_context!())
         .expect("error while building Slate");
