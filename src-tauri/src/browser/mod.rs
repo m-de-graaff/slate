@@ -26,6 +26,7 @@ use tauri::{AppHandle, Emitter, Manager};
 
 use crate::db;
 use crate::error::AppError;
+use crate::net::Net;
 use crate::session::Session;
 use crate::state::AppState;
 use cookies::Cookie;
@@ -171,6 +172,14 @@ impl Browser {
         locked(&self.sites_off).as_ref().is_some_and(|sites| sites.contains(&site))
     }
 
+    /// True while any open tab shows a site the user switched blocking off for. The proxy,
+    /// which cannot tell tabs apart, then refuses no listed host. The tab list and the set of
+    /// sites are locked one after the other, never together.
+    pub fn blocking_off_in_a_tab(&self) -> bool {
+        let open: Vec<String> = self.snapshot().tabs.into_iter().map(|tab| tab.site).collect();
+        locked(&self.sites_off).as_ref().is_some_and(|off| open.iter().any(|site| off.contains(site)))
+    }
+
     /// Remembers a window a page asked for. Safe from an event handler.
     pub fn hold_popup(&self, url: &str) {
         policy::push_held(&mut locked(&self.held), url);
@@ -238,6 +247,8 @@ pub fn emit_tabs_soon(app: &AppHandle) {
 pub fn rebuild_blocker(app: &AppHandle, lists: Vec<String>) -> bool {
     let texts: Vec<&str> = lists.iter().map(String::as_str).collect();
     let bytes = blocker::Blocker::from_lists(&texts).serialize();
+    // The proxy keeps a filter engine of its own: an engine cannot be shared between threads.
+    app.state::<Net>().gate().install(bytes.clone());
     let installed = on_main(app, move || engine::install_blocker(&bytes)).unwrap_or(false);
     if installed {
         app.state::<Browser>().blocker_ready.store(true, Ordering::Relaxed);
@@ -270,7 +281,15 @@ pub fn blocking_status(app: &AppHandle) -> BlockingStatus {
 /// Downloads fresh lists and rebuilds the filter engine. Slow: never call on the main thread.
 pub fn update_lists(app: &AppHandle) -> Result<BlockingStatus, AppError> {
     let data_root = app.state::<Browser>().data_root().to_path_buf();
-    filters::update(&data_root)?;
+    // The download goes through the proxy like everything else: looked up over HTTPS, and
+    // vouched for, because the app itself is asking.
+    let net = app.state::<Net>();
+    for (_, url) in filters::SOURCES {
+        if let Some(host) = policy::host_of(url) {
+            net.gate().want(&host);
+        }
+    }
+    filters::update(&data_root, &net.proxy_url())?;
     let (lists, _) = filters::load(&data_root);
     if !rebuild_blocker(app, lists) {
         return Err(AppError::UpdateFailed);
@@ -726,6 +745,10 @@ pub fn shutdown(app: &AppHandle) {
     *locked(&app.state::<Browser>().cookie_print) = None;
     app.state::<Browser>().restored.store(false, Ordering::SeqCst);
     app.state::<Browser>().history_on.store(true, Ordering::Relaxed);
+    // What the proxy remembers about sites goes with the session.
+    if let Some(net) = app.try_state::<Net>() {
+        net.forget();
+    }
     emit_tabs(app);
     if was_fullscreen {
         if let Some(window) = app.get_webview_window("main") {
@@ -764,5 +787,18 @@ mod tests {
         assert!(!browser.blocking_off_for("https://example.org/"));
         assert!(!browser.blocking_off_for("about:blank"));
         assert_eq!(browser.full_snapshot().sites_off, vec!["example.com".to_string()]);
+    }
+
+    #[test]
+    fn blocking_counts_as_off_only_while_such_a_site_is_open() {
+        let root = tempfile::tempdir().unwrap();
+        let browser = Browser::new(root.path());
+        *locked(&browser.sites_off) = Some(HashSet::from(["example.com".to_string()]));
+        assert!(!browser.blocking_off_in_a_tab());
+        let id = browser.with_list(|list| list.open(true)).unwrap();
+        browser.with_list(|list| list.update(id, |tab| tab.site = "example.org".into()));
+        assert!(!browser.blocking_off_in_a_tab());
+        browser.with_list(|list| list.update(id, |tab| tab.site = "example.com".into()));
+        assert!(browser.blocking_off_in_a_tab());
     }
 }

@@ -43,15 +43,22 @@ use crate::browser::policy::{self, PopupAction, Shortcut};
 use crate::browser::{self, Browser};
 use crate::crypto;
 use crate::error::AppError;
+use crate::net::Net;
 
 pub(super) static POPUPS_DROPPED: AtomicU32 = AtomicU32::new(0);
 pub(super) static PERMISSIONS_DENIED: AtomicU32 = AtomicU32::new(0);
 pub(super) static DOWNLOADS_CANCELLED: AtomicU32 = AtomicU32::new(0);
 
-/// Edge features that contact Microsoft are switched off, and WebRTC may not reveal local
-/// addresses. Requests are filtered per tab in `wire`.
-const BROWSER_ARGS: &str = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection \
-    --force-webrtc-ip-handling-policy=disable_non_proxied_udp";
+/// Edge features that contact Microsoft are switched off, WebRTC may not reveal local
+/// addresses, and every connection goes to the app's proxy, loopback ones included: the proxy
+/// looks names up and refuses hosts (see `net::gate`). Requests are filtered per tab in `wire`.
+fn browser_args(proxy_port: u16) -> String {
+    format!(
+        "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection \
+         --force-webrtc-ip-handling-policy=disable_non_proxied_udp \
+         --proxy-server=http://127.0.0.1:{proxy_port} --proxy-bypass-list=<-loopback>"
+    )
+}
 
 /// All tabs of one session share one in-memory profile.
 const PROFILE_NAME: &str = "session";
@@ -137,10 +144,10 @@ pub(super) fn work_dir() -> Option<PathBuf> {
     engine(|e| e.work_dir.clone())
 }
 
-unsafe fn make_env(dir: &Path) -> windows::core::Result<ICoreWebView2Environment> {
+unsafe fn make_env(dir: &Path, args: &str) -> windows::core::Result<ICoreWebView2Environment> {
     let (tx, rx) = mpsc::channel();
     let options = CoreWebView2EnvironmentOptions::default();
-    options.set_additional_browser_arguments(BROWSER_ARGS.to_string());
+    options.set_additional_browser_arguments(args.to_string());
     CreateCoreWebView2EnvironmentWithOptions(
         PCWSTR::null(),
         &HSTRING::from(dir.as_os_str()),
@@ -554,23 +561,29 @@ unsafe fn wire(
             else {
                 return Ok(());
             };
-            let Some(kind) = request_kind(context, &url, &main_nav) else {
-                return Ok(());
+            let blocked = match request_kind(context, &url, &main_nav) {
+                Some(kind) if !browser.blocking_off_for(&page) => {
+                    with_blocker(|blocker| blocker.should_block(&url, &page, kind)).unwrap_or(false)
+                }
+                _ => false,
             };
-            if browser.blocking_off_for(&page) {
+            if !blocked {
+                // Vouch for the host: this request was decided here, with its whole address,
+                // so the proxy must not refuse its connection.
+                if let Some(host) = policy::host_of(&url) {
+                    handle.state::<Net>().gate().want(&host);
+                }
                 return Ok(());
             }
-            if with_blocker(|blocker| blocker.should_block(&url, &page, kind)).unwrap_or(false) {
-                let response = env.CreateWebResourceResponse(
-                    None::<&IStream>,
-                    403,
-                    &HSTRING::from("Blocked"),
-                    &HSTRING::from(""),
-                )?;
-                args.SetResponse(&response)?;
-                browser.with_list(|list| list.update(id, |tab| tab.blocked += 1));
-                browser::emit_tabs_soon(&handle);
-            }
+            let response = env.CreateWebResourceResponse(
+                None::<&IStream>,
+                403,
+                &HSTRING::from("Blocked"),
+                &HSTRING::from(""),
+            )?;
+            args.SetResponse(&response)?;
+            browser.with_list(|list| list.update(id, |tab| tab.blocked += 1));
+            browser::emit_tabs_soon(&handle);
             Ok(())
         })),
         &mut token,
@@ -716,7 +729,7 @@ unsafe fn create(app: &AppHandle, id: u32) -> Result<ICoreWebView2, AppError> {
                 .join(hex::encode(crypto::random_bytes::<16>()));
             fs::create_dir_all(&dir)?;
             // Pumps messages: the ENGINE mutex is not held here.
-            let env = make_env(&dir).map_err(internal)?;
+            let env = make_env(&dir, &browser_args(app.state::<Net>().port())).map_err(internal)?;
             if app.state::<Browser>().generation() != generation {
                 drop(env);
                 browser::remove_dir_retrying(dir);

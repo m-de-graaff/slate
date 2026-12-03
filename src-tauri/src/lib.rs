@@ -46,8 +46,14 @@ pub fn run() {
             };
             let state = AppState::new(data_root.clone(), kdf)?;
             let hotkey = state.settings().panic_hotkey;
+            let dns = net::resolver::Dns::parse(&state.settings().dns).unwrap_or(net::resolver::Dns::Cloudflare);
             app.manage(state);
             app.manage(Browser::new(&data_root));
+            // Every tab is pointed at this proxy. Without it nothing may load, so a proxy that
+            // cannot start stops the app.
+            app.manage(net::Net::start(dns)?);
+            let handle = app.handle().clone();
+            app.state::<net::Net>().gate().set_relaxed(move || handle.state::<Browser>().blocking_off_in_a_tab());
             browser::start_blocker(app.handle());
             // A hotkey already taken by another program must not stop the app starting.
             let _ = app.global_shortcut().register(hotkey.as_str());

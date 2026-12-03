@@ -95,6 +95,8 @@ pub fn set_settings(
     state: State<'_, AppState>,
     settings: Settings,
 ) -> CmdResult<()> {
+    // The general settings form does not own the DNS choice and may hold a stale copy of it.
+    let settings = Settings { dns: state.settings().dns, ..settings };
     let old_hotkey = state.settings().panic_hotkey;
     if settings.panic_hotkey != old_hotkey {
         let shortcuts = app.global_shortcut();

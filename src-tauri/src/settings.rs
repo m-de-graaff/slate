@@ -14,6 +14,8 @@ pub struct Settings {
     pub lock_on_minimize: bool,
     /// Lock when Windows locks, and after resume from sleep.
     pub lock_on_os_lock: bool,
+    /// Who looks site names up: "cloudflare", "adguard", "dnssb" or "system". See `net::resolver::Dns`.
+    pub dns: String,
 }
 
 impl Default for Settings {
@@ -23,6 +25,7 @@ impl Default for Settings {
             idle_lock_secs: 300,
             lock_on_minimize: true,
             lock_on_os_lock: true,
+            dns: "cloudflare".to_string(),
         }
     }
 }
@@ -64,6 +67,7 @@ mod tests {
         assert_eq!(s.idle_lock_secs, 300);
         assert!(s.lock_on_minimize);
         assert!(s.lock_on_os_lock);
+        assert_eq!(s.dns, "cloudflare");
     }
 
     #[test]
@@ -75,8 +79,19 @@ mod tests {
             idle_lock_secs: 0,
             lock_on_minimize: false,
             lock_on_os_lock: true,
+            dns: "system".into(),
         };
         save(&path, &s).unwrap();
         assert_eq!(load(&path), s);
+    }
+
+    #[test]
+    fn a_settings_file_from_before_the_dns_choice_gets_the_default() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        std::fs::write(&path, r#"{"panic_hotkey":"Ctrl+Alt+K","idle_lock_secs":60,"lock_on_minimize":false,"lock_on_os_lock":false}"#).unwrap();
+        let loaded = load(&path);
+        assert_eq!(loaded.panic_hotkey, "Ctrl+Alt+K");
+        assert_eq!(loaded.dns, "cloudflare");
     }
 }

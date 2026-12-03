@@ -78,8 +78,12 @@ pub fn update_with(
     store(data_root, &lists).map_err(|_| AppError::UpdateFailed)
 }
 
-fn download(url: &str) -> Result<String, AppError> {
-    let config = ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(60))).build();
+fn download(proxy_url: &str, url: &str) -> Result<String, AppError> {
+    let proxy = ureq::Proxy::new(proxy_url).map_err(|_| AppError::UpdateFailed)?;
+    let config = ureq::Agent::config_builder()
+        .timeout_global(Some(Duration::from_secs(60)))
+        .proxy(Some(proxy))
+        .build();
     let agent: ureq::Agent = config.into();
     agent
         .get(url)
@@ -90,9 +94,10 @@ fn download(url: &str) -> Result<String, AppError> {
         .map_err(|_| AppError::UpdateFailed)
 }
 
-/// Fetches fresh lists from easylist.to. Blocks for as long as the downloads take.
-pub fn update(data_root: &Path) -> Result<(), AppError> {
-    update_with(data_root, download)
+/// Fetches fresh lists from easylist.to through the app's proxy at `proxy_url`. Blocks for as
+/// long as the downloads take.
+pub fn update(data_root: &Path, proxy_url: &str) -> Result<(), AppError> {
+    update_with(data_root, |url| download(proxy_url, url))
 }
 
 #[cfg(test)]
