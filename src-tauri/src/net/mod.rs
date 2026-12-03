@@ -3,3 +3,4 @@
 
 pub mod dnsmsg;
 pub mod resolver;
+pub mod gate;

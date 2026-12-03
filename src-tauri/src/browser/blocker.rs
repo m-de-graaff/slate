@@ -97,6 +97,14 @@ impl Blocker {
             Err(_) => false,
         }
     }
+
+    /// Whether the lists block everything another site could ask `host` for. This is the
+    /// question the proxy asks, which sees a host name and nothing else. Rules for one path or
+    /// one kind of file do not count; rules for the whole host do, also when they are limited
+    /// to other sites or to WebSockets.
+    pub fn blocks_host(&self, host: &str) -> bool {
+        self.should_block(&format!("https://{host}/"), "https://another-site.invalid/", Kind::Websocket)
+    }
 }
 
 #[cfg(test)]
@@ -194,5 +202,19 @@ mod tests {
         let blocker = Blocker::from_lists(&["||ads.example.com^"]);
         assert!(!blocker.should_block("", PAGE, Kind::Script));
         assert!(!blocker.should_block("data:text/plain,x", PAGE, Kind::Script));
+    }
+
+    #[test]
+    fn a_host_is_refused_only_by_rules_for_the_whole_host() {
+        let blocker = Blocker::from_lists(&[
+            "||ads.example.com^\n||other-sites.example^$third-party\n||sockets.example^$websocket\n\
+             ||scripts.example^$script\n||paths.example/banner/\n||excused.example^\n@@||excused.example^",
+        ]);
+        for host in ["ads.example.com", "sub.ads.example.com", "other-sites.example", "sockets.example"] {
+            assert!(blocker.blocks_host(host), "{host}");
+        }
+        for host in ["scripts.example", "paths.example", "excused.example", "example.org", "notads.example.com"] {
+            assert!(!blocker.blocks_host(host), "{host}");
+        }
     }
 }

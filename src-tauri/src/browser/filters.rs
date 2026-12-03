@@ -185,4 +185,14 @@ mod tests {
         assert!(blocker.should_block("https://www.google-analytics.com/analytics.js", page, Kind::Script));
         assert!(!blocker.should_block("https://news.example.org/style.css", page, Kind::Stylesheet));
     }
+
+    #[test]
+    fn the_bundled_lists_refuse_a_known_ad_host_and_no_ordinary_one() {
+        let lists: Vec<&str> = BUNDLED.iter().map(|(_, text)| *text).collect();
+        let blocker = Blocker::from_lists(&lists);
+        assert!(blocker.blocks_host("googleads.g.doubleclick.net"));
+        for host in ["news.example.org", "www.youtube.com", "cdn.jsdelivr.net"] {
+            assert!(!blocker.blocks_host(host), "{host}");
+        }
+    }
 }
