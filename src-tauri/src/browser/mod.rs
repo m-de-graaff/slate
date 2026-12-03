@@ -3,6 +3,7 @@
 
 pub mod blocker;
 pub mod commands;
+pub mod cookies;
 mod engine;
 pub mod filters;
 pub mod model;
