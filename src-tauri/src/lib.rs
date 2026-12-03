@@ -98,6 +98,7 @@ pub fn run() {
             browser::commands::browser_close,
             browser::commands::browser_activate,
             browser::commands::browser_cycle,
+            browser::commands::browser_restore,
             browser::commands::browser_back,
             browser::commands::browser_forward,
             browser::commands::browser_reload,

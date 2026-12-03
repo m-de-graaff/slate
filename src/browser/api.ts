@@ -32,6 +32,8 @@ export type Bounds ={ x: number; y: number; width: number; height: number };
 
 export const browserApi = {
   tabs: () => invoke<TabsSnapshot>("browser_tabs"),
+  /** Puts back the profile's tabs (first call in a session), or opens a first blank tab. */
+  restore: () => invoke<TabsSnapshot>("browser_restore"),
   open: (input?: string) => invoke<number>("browser_open", { input: input ?? null }),
   navigate: (id: number, input: string) => invoke<void>("browser_navigate", { id, input }),
   close: (id: number) => invoke<void>("browser_close", { id }),

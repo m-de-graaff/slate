@@ -112,6 +112,8 @@ pub struct Browser {
     stored_cookies: Mutex<Vec<Cookie>>,
     /// Fingerprint of the cookies last written, to skip writing an unchanged set.
     cookie_print: Mutex<Option<u64>>,
+    /// True once the open session's saved tabs have been put back (or found absent).
+    restored: AtomicBool,
 }
 
 impl Browser {
@@ -133,6 +135,7 @@ impl Browser {
             generation: AtomicU64::new(0),
             stored_cookies: Mutex::new(Vec::new()),
             cookie_print: Mutex::new(None),
+            restored: AtomicBool::new(false),
         }
     }
 
@@ -271,6 +274,9 @@ pub fn update_lists(app: &AppHandle) -> Result<BlockingStatus, AppError> {
 /// Where the profile keeps the sites with blocking switched off: a JSON array of site names.
 const SITES_OFF_KEY: &str = "blocking_off_sites";
 
+/// Where the profile keeps its open tabs: a JSON array of `SavedTab`.
+const TABS_KEY: &str = "open_tabs";
+
 /// Copies what the open session remembers into `Browser`, once per session: the switched-off
 /// sites and the saved cookies. Does nothing while locked. The copying happens inside
 /// `with_session`, so a lock cannot slip in between reading a profile and storing its data here.
@@ -378,6 +384,10 @@ pub fn save_session(app: &AppHandle, with_cookies: bool) {
     if !persistent {
         return;
     }
+    let tabs = browser.with_list(|list| list.to_saved());
+    if let Ok(json) = serde_json::to_string(&tabs) {
+        let _ = with_session_of(app, generation, |session| Ok(db::set_meta(session.db(), TABS_KEY, &json)?));
+    }
     if with_cookies && !is_main_thread() {
         save_cookies(app, generation);
     }
@@ -394,6 +404,38 @@ fn save_cookies(app: &AppHandle, generation: u64) {
     if saved.is_ok() {
         *locked(&browser.cookie_print) = Some(print);
     }
+}
+
+/// Gives a suspended tab its page.
+fn wake(app: &AppHandle, id: u32) {
+    if let Some(url) = app.state::<Browser>().with_list(|list| list.wake(id)) {
+        let _ = navigate(app, id, &url);
+    }
+}
+
+/// Called by the UI when the browser screen appears. The first call in a session puts back the
+/// tabs the profile remembers; a session with no tabs gets one blank tab. Creates a page: not
+/// for a plain (synchronous) command.
+pub fn restore_session(app: &AppHandle) -> Result<BrowserSnapshot, AppError> {
+    let browser = app.state::<Browser>();
+    app.state::<AppState>().with_session(|session| {
+        if browser.restored.swap(true, Ordering::SeqCst) || session.is_ephemeral() {
+            return Ok(());
+        }
+        let saved: Vec<model::SavedTab> = db::get_meta(session.db(), TABS_KEY)?
+            .and_then(|json| serde_json::from_str(&json).ok())
+            .unwrap_or_default();
+        browser.with_list(|list| list.restore(&saved));
+        Ok(())
+    })?;
+    match browser.snapshot().active {
+        Some(active) => wake(app, active),
+        None => {
+            open_tab(app, None, true)?;
+        }
+    }
+    emit_tabs(app);
+    Ok(browser.full_snapshot())
 }
 
 /// Re-applies visibility and position of every tab, then tells the UI.
@@ -428,6 +470,7 @@ pub fn navigate(app: &AppHandle, id: u32, input: &str) -> Result<(), AppError> {
             tab.url = url.clone();
             tab.site = blocker::site_of(&url).unwrap_or_default();
             tab.loading = true;
+            tab.suspended = false;
         })
     });
     if !known {
@@ -462,12 +505,16 @@ pub fn close_tab(app: &AppHandle, id: u32) {
         save_session(app, true);
     }
     app.state::<Browser>().with_list(|list| list.close(id));
+    if let Some(next) = app.state::<Browser>().snapshot().active {
+        wake(app, next);
+    }
     on_main(app, move || engine::close(id));
     refresh(app);
 }
 
 pub fn activate_tab(app: &AppHandle, id: u32) {
     if app.state::<Browser>().with_list(|list| list.activate(id)) {
+        wake(app, id);
         refresh(app);
         on_main(app, move || engine::focus(id));
     }
@@ -475,6 +522,7 @@ pub fn activate_tab(app: &AppHandle, id: u32) {
 
 pub fn cycle(app: &AppHandle, forward: bool) {
     if let Some(id) = app.state::<Browser>().with_list(|list| list.cycle(forward)) {
+        wake(app, id);
         refresh(app);
         on_main(app, move || engine::focus(id));
     }
@@ -552,6 +600,7 @@ pub fn shutdown(app: &AppHandle) {
     locked(&app.state::<Browser>().http_allowed).clear();
     locked(&app.state::<Browser>().stored_cookies).clear();
     *locked(&app.state::<Browser>().cookie_print) = None;
+    app.state::<Browser>().restored.store(false, Ordering::SeqCst);
     emit_tabs(app);
     if was_fullscreen {
         if let Some(window) = app.get_webview_window("main") {

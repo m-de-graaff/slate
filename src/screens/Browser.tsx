@@ -56,13 +56,11 @@ export default function Browser({ profile, onProfileChange, onLocked }: Props) {
     setFocusRequest(null);
   }, [focusRequest, snapshot]);
 
-  // Load the tab list, open a first tab if there is none, and follow backend events.
+  // Put back the profile's tabs (or get a first blank one), and follow backend events.
   useEffect(() => {
     let cancelled = false;
-    void browserApi.tabs().then((current) => {
-      if (cancelled) return;
-      setSnapshot(current);
-      if (current.tabs.length === 0) void browserApi.open();
+    void browserApi.restore().then((current) => {
+      if (!cancelled) setSnapshot(current);
     });
     const stopTabs = browserApi.onTabsChanged((next) => {
       if (!cancelled) setSnapshot(next);

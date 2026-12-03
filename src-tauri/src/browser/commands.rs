@@ -92,14 +92,21 @@ pub fn browser_close(app: AppHandle, id: u32) {
     browser::close_tab(&app, id);
 }
 
-#[tauri::command]
+// `async`: showing a restored tab creates its page.
+#[tauri::command(async)]
 pub fn browser_activate(app: AppHandle, id: u32) {
     browser::activate_tab(&app, id);
 }
 
-#[tauri::command]
+// `async`: showing a restored tab creates its page.
+#[tauri::command(async)]
 pub fn browser_cycle(app: AppHandle, forward: bool) {
     browser::cycle(&app, forward);
+}
+
+#[tauri::command(async)]
+pub fn browser_restore(app: AppHandle) -> CmdResult<BrowserSnapshot> {
+    browser::restore_session(&app)
 }
 
 #[tauri::command]

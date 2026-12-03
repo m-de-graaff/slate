@@ -511,6 +511,8 @@ pub fn run(app: AppHandle) {
     report.check("profile unlocks", state.unlock(passcode).is_ok(), "");
     let login = browser::open_tab(&app, Some(&format!("{base}/login")), true).unwrap_or(0);
     report.check("login page loads", wait_for(30, || loaded(login, "Selftest Login")), format!("{:?}", title_of(login)));
+    let two = browser::open_tab(&app, Some(&format!("{base}/two")), false).unwrap_or(0);
+    report.check("background tab loads", wait_for(30, || loaded(two, "Selftest Two")), format!("{:?}", title_of(two)));
     browser::save_session(&app, true);
     let stored = || state.with_session(|s| Ok(cookies::load(s.db(), 0)?)).unwrap_or_default();
     let names: Vec<String> = stored().into_iter().map(|c| c.name).collect();
@@ -529,6 +531,28 @@ pub fn run(app: AppHandle) {
     });
     report.check("no cookie value readable on disk after lock", hits.is_empty(), format!("{hits:?}"));
     report.check("profile unlocks again", state.unlock(passcode).is_ok(), "");
+    // The tabs come back: the active one loads, the other waits until it is shown.
+    let restored = browser::restore_session(&app);
+    let tabs = browser.snapshot().tabs;
+    let listed: Vec<(String, String)> = tabs.iter().map(|t| (t.url.clone(), t.title.clone())).collect();
+    report.check(
+        "tabs are restored with their addresses and titles",
+        restored.is_ok()
+            && listed == vec![(format!("{base}/login"), "Selftest Login".to_string()), (format!("{base}/two"), "Selftest Two".to_string())],
+        format!("{listed:?}"),
+    );
+    let (first, second) = (tabs.first().map(|t| t.id).unwrap_or(0), tabs.get(1).map(|t| t.id).unwrap_or(0));
+    report.check("the tab that was active is active again", browser.snapshot().active == Some(first), format!("{:?}", browser.snapshot().active));
+    report.check("only the active tab gets a page", wait_for(30, || engine::live_count() == 1), engine::live_count());
+    // The restored tab reloads the login page. Its request was made before that page could set
+    // anything, so a login cookie in it can only have come from the profile.
+    wait_for(30, || loaded(first, "Selftest Login"));
+    let sent = cookies_seen("127.0.0.1", "/login").last().cloned().unwrap_or_default();
+    report.check("a restored tab's first request carries the saved login", sent.contains(&format!("sid={SID_CANARY}")), &sent);
+    browser::activate_tab(&app, second);
+    report.check("a restored tab loads when it is shown", wait_for(30, || engine::live_count() == 2 && loaded(second, "Selftest Two")), engine::live_count());
+    let _ = browser::restore_session(&app);
+    report.check("restoring twice adds nothing", browser.snapshot().tabs.len() == 2, browser.snapshot().tabs.len());
     let who = browser::open_tab(&app, Some(&format!("{base}/whoami")), true).unwrap_or(0);
     report.check("page loads after unlock", wait_for(30, || loaded(who, "Selftest Whoami")), format!("{:?}", title_of(who)));
     let sent = cookies_seen("127.0.0.1", "/whoami").last().cloned().unwrap_or_default();
@@ -543,6 +567,9 @@ pub fn run(app: AppHandle) {
 
     // An ephemeral session gets none of it.
     report.check("ephemeral session after the profile", state.start_ephemeral().is_ok(), "");
+    let _ = browser::restore_session(&app);
+    let fresh = browser.snapshot().tabs;
+    report.check("an ephemeral session starts with one blank tab", fresh.len() == 1 && fresh[0].url.is_empty(), format!("{}", fresh.len()));
     let e = browser::open_tab(&app, Some(&format!("{base}/whoami")), true).unwrap_or(0);
     wait_for(30, || loaded(e, "Selftest Whoami"));
     let sent = cookies_seen("127.0.0.1", "/whoami").last().cloned().unwrap_or_default();
