@@ -84,3 +84,7 @@ button:disabled { opacity: 0.5; cursor: default; }
 .http-warning h2 { margin: 0 0 8px; }
 .blocking-settings { max-width: 520px; margin-top: 24px; }
 .privacy-settings { max-width: 520px; margin-top: 24px; }
+.suggestions { list-style: none; margin: 0; padding: 4px 8px 8px; border-bottom: 1px solid #2a2e37; }
+.suggestion { padding: 6px 10px; border-radius: 6px; cursor: default; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.suggestion:hover { background: #2a2e37; }
+.suggestion.chosen { background: #2f3542; outline: 2px solid #5c7cfa; outline-offset: -2px; }

@@ -34,6 +34,7 @@ vi.mock("../browser/api", () => ({
     bookmarks: vi.fn().mockResolvedValue([]),
     addBookmark: vi.fn(),
     removeBookmark: vi.fn(),
+    suggest: vi.fn().mockResolvedValue([]),
     onTabsChanged: vi.fn(async (handler: (snapshot: TabsSnapshot) => void) => {
       tabsHandler = handler;
       return () => {};

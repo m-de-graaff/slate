@@ -551,6 +551,13 @@ pub fn remove_bookmark(app: &AppHandle, url: &str) -> Result<Vec<places::Bookmar
     })
 }
 
+/// How many suggestions the address bar shows.
+pub const MAX_SUGGESTIONS: usize = 6;
+
+pub fn suggest(app: &AppHandle, text: &str) -> Result<Vec<places::Suggestion>, AppError> {
+    app.state::<AppState>().with_session(|session| Ok(places::suggest(session.db(), text, MAX_SUGGESTIONS)?))
+}
+
 /// Re-applies visibility and position of every tab, then tells the UI.
 fn refresh(app: &AppHandle) {
     let handle = app.clone();

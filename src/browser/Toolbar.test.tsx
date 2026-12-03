@@ -13,6 +13,7 @@ vi.mock("./api", () => ({
     reload: vi.fn(),
     stop: vi.fn(),
     setSiteBlocking: vi.fn(),
+    suggest: vi.fn(),
   },
 }));
 
@@ -49,6 +50,7 @@ function renderToolbar(tab: TabInfo | null = base, sitesOff: string[] = [], book
 beforeEach(() => {
   vi.clearAllMocks();
   mocked.navigate.mockResolvedValue();
+  mocked.suggest.mockResolvedValue([]);
 });
 
 test("shows the tab's address and exposes the input through the ref", () => {
@@ -150,4 +152,71 @@ test("a bookmarked page offers to remove the bookmark; a blank tab cannot be boo
   unmount();
   renderToolbar({ ...base, url: "", site: "" });
   expect(screen.getByRole("button", { name: "Bookmark this page" })).toBeDisabled();
+});
+
+const found = [
+  { url: "https://cats.example/", title: "Cats", bookmark: true },
+  { url: "https://example.org/cats", title: "More cats", bookmark: false },
+];
+
+test("typing lists suggestions under the address bar", async () => {
+  mocked.suggest.mockResolvedValue(found);
+  renderToolbar();
+  const address = screen.getByRole("combobox", { name: "Address or search" });
+  expect(address).toHaveAttribute("aria-expanded", "false");
+  await userEvent.click(address);
+  await userEvent.keyboard("cat");
+  expect(mocked.suggest).toHaveBeenLastCalledWith("cat");
+  const options = await screen.findAllByRole("option");
+  expect(options.map((option) => option.textContent)).toEqual([
+    "Cats — https://cats.example/ (bookmark)",
+    "More cats — https://example.org/cats",
+  ]);
+  expect(address).toHaveAttribute("aria-expanded", "true");
+  expect(address).toHaveAttribute("aria-controls", screen.getByRole("listbox").id);
+});
+
+test("arrow keys choose a suggestion and Enter opens it", async () => {
+  mocked.suggest.mockResolvedValue(found);
+  renderToolbar();
+  const address = screen.getByRole("combobox", { name: "Address or search" });
+  await userEvent.click(address);
+  await userEvent.keyboard("cat");
+  await screen.findAllByRole("option");
+  await userEvent.keyboard("{ArrowDown}{ArrowDown}");
+  const options = screen.getAllByRole("option");
+  expect(options[1]).toHaveAttribute("aria-selected", "true");
+  expect(address).toHaveAttribute("aria-activedescendant", options[1].id);
+  await userEvent.keyboard("{ArrowUp}{Enter}");
+  expect(mocked.navigate).toHaveBeenCalledWith(7, "https://cats.example/");
+  expect(screen.queryByRole("listbox")).not.toBeInTheDocument();
+});
+
+test("Enter without a chosen suggestion loads what was typed; clicking one opens it", async () => {
+  mocked.suggest.mockResolvedValue(found);
+  renderToolbar();
+  const address = screen.getByRole("combobox", { name: "Address or search" });
+  await userEvent.click(address);
+  await userEvent.keyboard("cat{Enter}");
+  expect(mocked.navigate).toHaveBeenCalledWith(7, "cat");
+  await userEvent.click(address);
+  await userEvent.keyboard("s");
+  await userEvent.click((await screen.findAllByRole("option"))[1]);
+  expect(mocked.navigate).toHaveBeenLastCalledWith(7, "https://example.org/cats");
+});
+
+test("Escape and leaving the field close the list", async () => {
+  mocked.suggest.mockResolvedValue(found);
+  renderToolbar();
+  const address = screen.getByRole("combobox", { name: "Address or search" });
+  await userEvent.click(address);
+  await userEvent.keyboard("cat");
+  await screen.findAllByRole("option");
+  await userEvent.keyboard("{Escape}");
+  expect(screen.queryByRole("listbox")).not.toBeInTheDocument();
+  await userEvent.click(address);
+  await userEvent.keyboard("c");
+  await screen.findAllByRole("option");
+  await userEvent.tab();
+  expect(screen.queryByRole("listbox")).not.toBeInTheDocument();
 });

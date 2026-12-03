@@ -1,6 +1,6 @@
 use tauri::{AppHandle, State};
 
-use crate::browser::places::Bookmark;
+use crate::browser::places::{Bookmark, Suggestion};
 use crate::browser::{self, BlockingStatus, Browser, BrowserSnapshot, HistoryStatus};
 use crate::error::AppError;
 use crate::state::AppState;
@@ -173,4 +173,9 @@ pub fn bookmark_add(app: AppHandle, url: String, title: String) -> CmdResult<Vec
 #[tauri::command]
 pub fn bookmark_remove(app: AppHandle, url: String) -> CmdResult<Vec<Bookmark>> {
     browser::remove_bookmark(&app, &url)
+}
+
+#[tauri::command]
+pub fn browser_suggest(app: AppHandle, text: String) -> CmdResult<Vec<Suggestion>> {
+    browser::suggest(&app, &text)
 }

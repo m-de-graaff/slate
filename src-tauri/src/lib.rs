@@ -119,6 +119,7 @@ pub fn run() {
             browser::commands::bookmarks_list,
             browser::commands::bookmark_add,
             browser::commands::bookmark_remove,
+            browser::commands::browser_suggest,
         ])
         .build(tauri::generate_context!())
         .expect("error while building Slate");

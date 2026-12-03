@@ -32,6 +32,8 @@ export type HistoryStatus = { enabled: boolean; count: number };
 
 export type Bookmark = { url: string; title: string };
 
+export type Suggestion = { url: string; title: string; bookmark: boolean };
+
 export type Bounds ={ x: number; y: number; width: number; height: number };
 
 export const browserApi = {
@@ -64,6 +66,7 @@ export const browserApi = {
   bookmarks: () => invoke<Bookmark[]>("bookmarks_list"),
   addBookmark: (url: string, title: string) => invoke<Bookmark[]>("bookmark_add", { url, title }),
   removeBookmark: (url: string) => invoke<Bookmark[]>("bookmark_remove", { url }),
+  suggest: (text: string) => invoke<Suggestion[]>("browser_suggest", { text }),
   onTabsChanged: (handler: (snapshot: TabsSnapshot) => void): Promise<UnlistenFn> =>
     listen<TabsSnapshot>("tabs-changed", (event) => handler(event.payload)),
   onFocusAddress: (handler: () => void): Promise<UnlistenFn> =>
