@@ -58,15 +58,27 @@ pub fn run() {
             }
             Ok(())
         })
-        .on_window_event(|window, event| {
-            if let WindowEvent::Resized(_) = event {
+        .on_window_event(|window, event| match event {
+            WindowEvent::Resized(_) => {
                 if window.is_minimized().unwrap_or(false) {
-                    let app = window.app_handle();
+                    let app = window.app_handle().clone();
                     if app.state::<AppState>().settings().lock_on_minimize {
-                        lockwatch::lock_app(app, false);
+                        // On a worker thread: locking saves cookies, which waits for WebView2.
+                        std::thread::spawn(move || lockwatch::lock_app(&app, false));
                     }
                 }
             }
+            // Closing the window locks first, so that logins and tabs are saved, then exits.
+            WindowEvent::CloseRequested { api, .. } => {
+                api.prevent_close();
+                let _ = window.hide();
+                let app = window.app_handle().clone();
+                std::thread::spawn(move || {
+                    lockwatch::lock_app(&app, false);
+                    app.exit(0);
+                });
+            }
+            _ => {}
         })
         .invoke_handler(tauri::generate_handler![
             commands::session_status,

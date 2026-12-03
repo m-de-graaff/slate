@@ -7,6 +7,8 @@ use crate::settings::Settings;
 use crate::state::AppState;
 
 pub const POLL_SECS: u64 = 5;
+/// The profile's cookies and tabs are saved every this many polls (30 seconds).
+pub const SAVE_EVERY_TICKS: u32 = 6;
 /// A gap this long between two polls means the machine was asleep.
 pub const RESUME_GAP_SECS: u64 = 30;
 
@@ -38,7 +40,8 @@ pub fn decide(probe: &Probe, settings: &Settings) -> Option<LockReason> {
     None
 }
 
-/// The single path by which the app locks: hide (for the panic key), destroy every tab and its
+/// The single path by which the app locks: hide (for the panic key), save what the profile
+/// remembers, destroy every tab and its
 /// working folder, then close the session. A tab whose opening was already under way when the
 /// session closed is destroyed by the second sweep.
 pub fn lock_app(app: &AppHandle, hide: bool) {
@@ -47,6 +50,8 @@ pub fn lock_app(app: &AppHandle, hide: bool) {
             let _ = window.hide();
         }
     }
+    // Hidden first when the panic key was pressed; then remember, then destroy.
+    crate::browser::save_session(app, !hide);
     crate::browser::shutdown(app);
     if app.state::<AppState>().lock() {
         let _ = app.emit("session-locked", ());
@@ -71,6 +76,7 @@ pub fn toggle_panic(app: &AppHandle) {
 pub fn spawn(app: AppHandle) {
     thread::spawn(move || {
         let mut last_tick = SystemTime::now();
+        let mut ticks = 0u32;
         loop {
             thread::sleep(Duration::from_secs(POLL_SECS));
             let now = SystemTime::now();
@@ -87,6 +93,10 @@ pub fn spawn(app: AppHandle) {
             let settings = app.state::<AppState>().settings();
             if decide(&probe, &settings).is_some() {
                 lock_app(&app, false);
+            }
+            ticks = ticks.wrapping_add(1);
+            if ticks % SAVE_EVERY_TICKS == 0 {
+                crate::browser::save_session(&app, true);
             }
         }
     });

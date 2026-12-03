@@ -14,20 +14,28 @@ use std::time::{Duration, Instant};
 
 use tauri::{AppHandle, Manager};
 
+use crate::browser::cookies;
 use crate::browser::{self, engine, Browser};
 use crate::lockwatch;
 use crate::state::AppState;
 
 const PAGE_CANARY: &str = "CANARY-PAGE-BODY-41c7";
 const COOKIE_CANARY: &str = "CANARY-COOKIE-93aa";
+const SID_CANARY: &str = "CANARY-SID-77f1";
 
-/// Every request the test server received: (host without port, path, Referer header or "").
-static SEEN: Mutex<Vec<(String, String, String)>> = Mutex::new(Vec::new());
+/// Every request the test server received: (host without port, path, Referer, Cookie).
+static SEEN: Mutex<Vec<(String, String, String, String)>> = Mutex::new(Vec::new());
 
 /// The Referer headers of the requests received for `path` on `host`.
 fn seen(host: &str, path: &str) -> Vec<String> {
     let seen = SEEN.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    seen.iter().filter(|(h, p, _)| h == host && p == path).map(|(_, _, r)| r.clone()).collect()
+    seen.iter().filter(|(h, p, _, _)| h == host && p == path).map(|(_, _, r, _)| r.clone()).collect()
+}
+
+/// The Cookie headers of the requests received for `path` on `host`.
+fn cookies_seen(host: &str, path: &str) -> Vec<String> {
+    let seen = SEEN.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    seen.iter().filter(|(h, p, _, _)| h == host && p == path).map(|(_, _, _, c)| c.clone()).collect()
 }
 
 fn header(request: &str, name: &str) -> String {
@@ -68,6 +76,8 @@ fn page(path: &str, port: u16) -> (&'static str, String) {
         )),
         "/ad.js" => ("application/javascript", "window.adRan = 1;".into()),
         "/ok.png" | "/same.png" => ("image/png", "x".into()),
+        "/login" => ("text/html", "<!doctype html><title>Selftest Login</title><body>in".into()),
+        "/whoami" => ("text/html", "<!doctype html><title>Selftest Whoami</title><body>who".into()),
         _ => ("text/plain", "not found".into()),
     }
 }
@@ -89,12 +99,17 @@ fn serve() -> u16 {
                     host,
                     path.clone(),
                     header(&request, "referer"),
+                    header(&request, "cookie"),
                 ));
                 let (content_type, body) = page(&path, port);
-                let extra = if path == "/download" {
-                    "Content-Disposition: attachment; filename=\"selftest.bin\"\r\n"
-                } else {
-                    ""
+                let extra = match path.as_str() {
+                    "/download" => "Content-Disposition: attachment; filename=\"selftest.bin\"\r\n".to_string(),
+                    // A login: one cookie that lasts until the browser closes and that scripts
+                    // cannot read, one with an expiry.
+                    "/login" => format!(
+                        "Set-Cookie: sid={SID_CANARY}; HttpOnly; Path=/\r\nSet-Cookie: keep=yes; Max-Age=3600; Path=/\r\n"
+                    ),
+                    _ => String::new(),
                 };
                 let _ = write!(
                     stream,
@@ -129,7 +144,7 @@ fn scan(dir: &Path, hits: &mut Vec<String>, unreadable: &mut Vec<String>) {
         }
         match fs::read(&path) {
             Ok(bytes) => {
-                for needle in [PAGE_CANARY.as_bytes(), COOKIE_CANARY.as_bytes()] {
+                for needle in [PAGE_CANARY.as_bytes(), COOKIE_CANARY.as_bytes(), SID_CANARY.as_bytes()] {
                     if bytes.windows(needle.len()).any(|w| w == needle) {
                         hits.push(path.display().to_string());
                     }
@@ -487,6 +502,52 @@ pub fn run(app: AppHandle) {
     }
     let emptied = wait_for(20, || fs::read_dir(browser.work_root()).map(|mut d| d.next().is_none()).unwrap_or(true));
     report.check("webview root is empty after the lock races", emptied, "");
+
+    // A profile remembers logins across a lock; they are stored encrypted.
+    let passcode = "selftest-passcode";
+    report.check("session for creating a profile", state.start_ephemeral().is_ok(), "");
+    report.check("profile created", state.create_profile(passcode).is_ok(), "");
+    lockwatch::lock_app(&app, false);
+    report.check("profile unlocks", state.unlock(passcode).is_ok(), "");
+    let login = browser::open_tab(&app, Some(&format!("{base}/login")), true).unwrap_or(0);
+    report.check("login page loads", wait_for(30, || loaded(login, "Selftest Login")), format!("{:?}", title_of(login)));
+    browser::save_session(&app, true);
+    let stored = || state.with_session(|s| Ok(cookies::load(s.db(), 0)?)).unwrap_or_default();
+    let names: Vec<String> = stored().into_iter().map(|c| c.name).collect();
+    report.check(
+        "a save stores every cookie of the profile",
+        names.contains(&"sid".to_string()) && names.contains(&"keep".to_string()),
+        format!("{names:?}"),
+    );
+    lockwatch::lock_app(&app, false);
+    let (mut hits, mut unreadable) = (Vec::new(), Vec::new());
+    wait_for(20, || {
+        hits.clear();
+        unreadable.clear();
+        scan(browser.data_root(), &mut hits, &mut unreadable);
+        unreadable.is_empty()
+    });
+    report.check("no cookie value readable on disk after lock", hits.is_empty(), format!("{hits:?}"));
+    report.check("profile unlocks again", state.unlock(passcode).is_ok(), "");
+    let who = browser::open_tab(&app, Some(&format!("{base}/whoami")), true).unwrap_or(0);
+    report.check("page loads after unlock", wait_for(30, || loaded(who, "Selftest Whoami")), format!("{:?}", title_of(who)));
+    let sent = cookies_seen("127.0.0.1", "/whoami").last().cloned().unwrap_or_default();
+    report.check(
+        "the saved login is sent with the first request after unlock",
+        sent.contains(&format!("sid={SID_CANARY}")) && sent.contains("keep=yes"),
+        &sent,
+    );
+    let visible = engine::eval(&app, who, "document.cookie");
+    report.check("a restored HttpOnly cookie is still hidden from scripts", !visible.contains(SID_CANARY), &visible);
+    lockwatch::lock_app(&app, false);
+
+    // An ephemeral session gets none of it.
+    report.check("ephemeral session after the profile", state.start_ephemeral().is_ok(), "");
+    let e = browser::open_tab(&app, Some(&format!("{base}/whoami")), true).unwrap_or(0);
+    wait_for(30, || loaded(e, "Selftest Whoami"));
+    let sent = cookies_seen("127.0.0.1", "/whoami").last().cloned().unwrap_or_default();
+    report.check("an ephemeral session receives no saved login", !sent.contains("sid="), &sent);
+    lockwatch::lock_app(&app, false);
 
     report.lines.push(if report.failed { "RESULT FAIL".into() } else { "RESULT PASS".into() });
     let _ = fs::write(std::env::temp_dir().join("slate-selftest.log"), report.lines.join("\r\n"));

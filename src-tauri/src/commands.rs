@@ -38,7 +38,9 @@ pub fn start_ephemeral(app: AppHandle, state: State<'_, AppState>) -> CmdResult<
     state.start_ephemeral()
 }
 
-#[tauri::command]
+// `async` attribute: locking saves cookies first, which waits for WebView2 and cannot be done
+// from inside a callback of the app's own UI.
+#[tauri::command(async)]
 pub fn lock(app: AppHandle) {
     lockwatch::lock_app(&app, false);
 }

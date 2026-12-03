@@ -86,7 +86,8 @@ pub fn blocking_update(app: AppHandle, state: State<'_, AppState>) -> CmdResult<
     browser::update_lists(&app)
 }
 
-#[tauri::command]
+// `async`: closing the last live tab saves cookies first; see `lock`.
+#[tauri::command(async)]
 pub fn browser_close(app: AppHandle, id: u32) {
     browser::close_tab(&app, id);
 }
