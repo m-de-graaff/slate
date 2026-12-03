@@ -6,6 +6,7 @@ pub mod error;
 pub mod lockwatch;
 pub mod media;
 pub mod names;
+pub mod net;
 pub mod session;
 pub mod settings;
 pub mod state;
