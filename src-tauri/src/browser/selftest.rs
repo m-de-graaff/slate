@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 use tauri::{AppHandle, Manager};
 
 use crate::browser::cookies;
+use crate::browser::places;
 use crate::browser::{self, engine, Browser};
 use crate::lockwatch;
 use crate::state::AppState;
@@ -551,6 +552,34 @@ pub fn run(app: AppHandle) {
     report.check("a restored tab's first request carries the saved login", sent.contains(&format!("sid={SID_CANARY}")), &sent);
     browser::activate_tab(&app, second);
     report.check("a restored tab loads when it is shown", wait_for(30, || engine::live_count() == 2 && loaded(second, "Selftest Two")), engine::live_count());
+    // Pages are remembered once loaded, unless history is switched off.
+    let visits = || state.with_session(|s| Ok(places::visit_count(s.db())?)).unwrap_or(0);
+    let found = |text: &str| state.with_session(|s| Ok(places::suggest(s.db(), text, 5)?)).unwrap_or_default();
+    report.check("loaded pages are in the history", wait_for(10, || visits() >= 2), visits());
+    let two_url = format!("{base}/two");
+    let titled = || found("Selftest Two");
+    report.check(
+        "a visit is stored with its title",
+        wait_for(10, || titled().len() == 1 && titled()[0].url == two_url),
+        format!("{:?}", titled()),
+    );
+    report.check("history switched off", browser::set_history_enabled(&app, false).is_ok(), "");
+    let before = visits();
+    let _ = browser::navigate(&app, second, &format!("{base}/perm"));
+    wait_for(30, || loaded(second, "Selftest Perm"));
+    thread::sleep(Duration::from_secs(1));
+    report.check("nothing is recorded while history is off", visits() == before, visits());
+    report.check("history switched on", browser::set_history_enabled(&app, true).is_ok(), "");
+    report.check("history cleared", browser::clear_history(&app).is_ok() && visits() == 0, visits());
+    report.check("saved logins cleared", browser::clear_cookies(&app).is_ok(), "");
+    let _ = browser::navigate(&app, second, &format!("{base}/whoami"));
+    wait_for(30, || loaded(second, "Selftest Whoami"));
+    let sent = cookies_seen("127.0.0.1", "/whoami").last().cloned().unwrap_or_default();
+    report.check("after clearing, no login is sent", !sent.contains("sid="), &sent);
+    let left = state.with_session(|s| Ok(cookies::load(s.db(), 0)?.len())).unwrap_or(99);
+    report.check("after clearing, no login is stored", left == 0, left);
+    let _ = browser::navigate(&app, second, &format!("{base}/login"));
+    wait_for(30, || loaded(second, "Selftest Login"));
     let _ = browser::restore_session(&app);
     report.check("restoring twice adds nothing", browser.snapshot().tabs.len() == 2, browser.snapshot().tabs.len());
     let who = browser::open_tab(&app, Some(&format!("{base}/whoami")), true).unwrap_or(0);

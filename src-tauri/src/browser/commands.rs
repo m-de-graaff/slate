@@ -1,6 +1,6 @@
 use tauri::{AppHandle, State};
 
-use crate::browser::{self, BlockingStatus, Browser, BrowserSnapshot};
+use crate::browser::{self, BlockingStatus, Browser, BrowserSnapshot, HistoryStatus};
 use crate::error::AppError;
 use crate::state::AppState;
 
@@ -137,4 +137,24 @@ pub fn browser_set_bounds(app: AppHandle, x: f64, y: f64, width: f64, height: f6
 #[tauri::command]
 pub fn browser_set_page_visible(app: AppHandle, visible: bool) {
     browser::set_page_visible(&app, visible);
+}
+
+#[tauri::command]
+pub fn history_status(app: AppHandle) -> CmdResult<HistoryStatus> {
+    browser::history_status(&app)
+}
+
+#[tauri::command]
+pub fn history_set_enabled(app: AppHandle, enabled: bool) -> CmdResult<HistoryStatus> {
+    browser::set_history_enabled(&app, enabled)
+}
+
+#[tauri::command]
+pub fn history_clear(app: AppHandle) -> CmdResult<HistoryStatus> {
+    browser::clear_history(&app)
+}
+
+#[tauri::command]
+pub fn cookies_clear(app: AppHandle) -> CmdResult<()> {
+    browser::clear_cookies(&app)
 }

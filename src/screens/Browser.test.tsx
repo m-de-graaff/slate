@@ -27,6 +27,10 @@ vi.mock("../browser/api", () => ({
     dismissHttpWarning: vi.fn(),
     blockingStatus: vi.fn().mockResolvedValue({ ready: true, fetched_at: null }),
     updateLists: vi.fn(),
+    historyStatus: vi.fn().mockResolvedValue({ enabled: true, count: 0 }),
+    setHistoryEnabled: vi.fn(),
+    clearHistory: vi.fn(),
+    clearCookies: vi.fn(),
     onTabsChanged: vi.fn(async (handler: (snapshot: TabsSnapshot) => void) => {
       tabsHandler = handler;
       return () => {};

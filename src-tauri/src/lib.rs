@@ -112,6 +112,10 @@ pub fn run() {
             browser::commands::browser_dismiss_http_warning,
             browser::commands::blocking_status,
             browser::commands::blocking_update,
+            browser::commands::history_status,
+            browser::commands::history_set_enabled,
+            browser::commands::history_clear,
+            browser::commands::cookies_clear,
         ])
         .build(tauri::generate_context!())
         .expect("error while building Slate");

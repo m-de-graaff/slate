@@ -393,6 +393,9 @@ unsafe fn wire(
             if let Some(core) = sender {
                 sync(&handle, id, &core);
             }
+            if success.as_bool() {
+                browser::record_visit(&handle, id);
+            }
             Ok(())
         })),
         &mut token,
@@ -414,6 +417,7 @@ unsafe fn wire(
         &DocumentTitleChangedEventHandler::create(Box::new(move |sender, _args| {
             if let Some(core) = sender {
                 sync(&handle, id, &core);
+                browser::retitle_visit(&handle, id);
             }
             Ok(())
         })),
@@ -662,6 +666,17 @@ unsafe fn restore_cookies(core: &ICoreWebView2, cookies: &[Cookie]) -> usize {
         restored += usize::from(added.is_ok());
     }
     restored
+}
+
+/// Main thread only. Removes every cookie the session's pages hold.
+pub(super) fn delete_cookies() {
+    if let Some(core) = engine(|e| e.tabs.values().next().map(|t| t.core.clone())) {
+        unsafe {
+            if let Ok(manager) = cookie_manager(&core) {
+                let _ = manager.DeleteAllCookies();
+            }
+        }
+    }
 }
 
 /// True if `id` is the only tab with a live page. Touches no COM object: safe from any thread.

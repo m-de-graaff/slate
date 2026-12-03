@@ -114,6 +114,7 @@ pub struct Browser {
     cookie_print: Mutex<Option<u64>>,
     /// True once the open session's saved tabs have been put back (or found absent).
     restored: AtomicBool,
+    history_on: AtomicBool,
 }
 
 impl Browser {
@@ -136,6 +137,7 @@ impl Browser {
             stored_cookies: Mutex::new(Vec::new()),
             cookie_print: Mutex::new(None),
             restored: AtomicBool::new(false),
+            history_on: AtomicBool::new(true),
         }
     }
 
@@ -193,6 +195,11 @@ impl Browser {
 
     pub fn work_root(&self) -> &Path {
         &self.work_root
+    }
+
+    /// False when the open profile has history switched off.
+    pub fn history_on(&self) -> bool {
+        self.history_on.load(Ordering::Relaxed)
     }
 
     /// Hands the saved cookies to the engine, once.
@@ -277,6 +284,9 @@ const SITES_OFF_KEY: &str = "blocking_off_sites";
 /// Where the profile keeps its open tabs: a JSON array of `SavedTab`.
 const TABS_KEY: &str = "open_tabs";
 
+/// "0" when the profile has history switched off. Absent means on.
+const HISTORY_KEY: &str = "history_enabled";
+
 /// Copies what the open session remembers into `Browser`, once per session: the switched-off
 /// sites and the saved cookies. Does nothing while locked. The copying happens inside
 /// `with_session`, so a lock cannot slip in between reading a profile and storing its data here.
@@ -292,6 +302,7 @@ fn load_session_data(app: &AppHandle) {
             .unwrap_or_default()
             .into_iter()
             .collect();
+        let history_on = db::get_meta(session.db(), HISTORY_KEY)?.as_deref() != Some("0");
         let saved = if session.is_ephemeral() { Vec::new() } else { cookies::load(session.db(), now)? };
         let first = {
             let mut guard = locked(&browser.sites_off);
@@ -301,6 +312,7 @@ fn load_session_data(app: &AppHandle) {
         };
         if first {
             *locked(&browser.stored_cookies) = saved;
+            browser.history_on.store(history_on, Ordering::Relaxed);
         }
         Ok(())
     });
@@ -436,6 +448,85 @@ pub fn restore_session(app: &AppHandle) -> Result<BrowserSnapshot, AppError> {
     }
     emit_tabs(app);
     Ok(browser.full_snapshot())
+}
+
+/// Remembers that tab `id` finished loading its page. Safe from an event handler: the write
+/// happens on another thread, and only into the session the page belonged to.
+pub fn record_visit(app: &AppHandle, id: u32) {
+    let browser = app.state::<Browser>();
+    if !browser.history_on() {
+        return;
+    }
+    let Some((url, title)) = browser.with_list(|list| list.get(id).map(|tab| (tab.url.clone(), tab.title.clone()))) else {
+        return;
+    };
+    if !places::is_recordable(&url) {
+        return;
+    }
+    let title = if title == url { String::new() } else { title };
+    let (app, generation) = (app.clone(), browser.generation());
+    thread::spawn(move || {
+        let _ = with_session_of(&app, generation, |session| {
+            Ok(places::record_visit(session.db(), &url, &title, unix_now())?)
+        });
+    });
+}
+
+/// The page in tab `id` changed its title: correct the remembered one. No visit is counted.
+pub fn retitle_visit(app: &AppHandle, id: u32) {
+    let browser = app.state::<Browser>();
+    if !browser.history_on() {
+        return;
+    }
+    let Some((url, title)) = browser.with_list(|list| list.get(id).map(|tab| (tab.url.clone(), tab.title.clone()))) else {
+        return;
+    };
+    if title.is_empty() || title == url || !places::is_recordable(&url) {
+        return;
+    }
+    let (app, generation) = (app.clone(), browser.generation());
+    thread::spawn(move || {
+        let _ = with_session_of(&app, generation, |session| Ok(places::set_visit_title(session.db(), &url, &title)?));
+    });
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct HistoryStatus {
+    pub enabled: bool,
+    /// How many addresses the profile remembers.
+    pub count: u64,
+}
+
+pub fn history_status(app: &AppHandle) -> Result<HistoryStatus, AppError> {
+    load_session_data(app);
+    let count = app.state::<AppState>().with_session(|session| Ok(places::visit_count(session.db())?))?;
+    Ok(HistoryStatus { enabled: app.state::<Browser>().history_on(), count })
+}
+
+pub fn set_history_enabled(app: &AppHandle, enabled: bool) -> Result<HistoryStatus, AppError> {
+    load_session_data(app);
+    let browser = app.state::<Browser>();
+    app.state::<AppState>().with_session(|session| {
+        db::set_meta(session.db(), HISTORY_KEY, if enabled { "1" } else { "0" })?;
+        browser.history_on.store(enabled, Ordering::Relaxed);
+        Ok(())
+    })?;
+    history_status(app)
+}
+
+pub fn clear_history(app: &AppHandle) -> Result<HistoryStatus, AppError> {
+    app.state::<AppState>().with_session(|session| Ok(places::clear_visits(session.db())?))?;
+    history_status(app)
+}
+
+/// Signs out everywhere: removes every cookie from the live pages and from the profile.
+pub fn clear_cookies(app: &AppHandle) -> Result<(), AppError> {
+    let browser = app.state::<Browser>();
+    let generation = browser.generation();
+    on_main(app, engine::delete_cookies);
+    locked(&browser.stored_cookies).clear();
+    *locked(&browser.cookie_print) = None;
+    with_session_of(app, generation, |session| Ok(cookies::clear(session.db())?))
 }
 
 /// Re-applies visibility and position of every tab, then tells the UI.
@@ -601,6 +692,7 @@ pub fn shutdown(app: &AppHandle) {
     locked(&app.state::<Browser>().stored_cookies).clear();
     *locked(&app.state::<Browser>().cookie_print) = None;
     app.state::<Browser>().restored.store(false, Ordering::SeqCst);
+    app.state::<Browser>().history_on.store(true, Ordering::Relaxed);
     emit_tabs(app);
     if was_fullscreen {
         if let Some(window) = app.get_webview_window("main") {

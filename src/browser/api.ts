@@ -28,6 +28,8 @@ export type TabsSnapshot = {
 
 export type BlockingStatus = { ready: boolean; fetched_at: number | null };
 
+export type HistoryStatus = { enabled: boolean; count: number };
+
 export type Bounds ={ x: number; y: number; width: number; height: number };
 
 export const browserApi = {
@@ -53,6 +55,10 @@ export const browserApi = {
   dismissHttpWarning: (id: number) => invoke<void>("browser_dismiss_http_warning", { id }),
   blockingStatus: () => invoke<BlockingStatus>("blocking_status"),
   updateLists: () => invoke<BlockingStatus>("blocking_update"),
+  historyStatus: () => invoke<HistoryStatus>("history_status"),
+  setHistoryEnabled: (enabled: boolean) => invoke<HistoryStatus>("history_set_enabled", { enabled }),
+  clearHistory: () => invoke<HistoryStatus>("history_clear"),
+  clearCookies: () => invoke<void>("cookies_clear"),
   onTabsChanged: (handler: (snapshot: TabsSnapshot) => void): Promise<UnlistenFn> =>
     listen<TabsSnapshot>("tabs-changed", (event) => handler(event.payload)),
   onFocusAddress: (handler: () => void): Promise<UnlistenFn> =>

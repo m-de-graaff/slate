@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { api, type ProfileInfo } from "../api";
 import { browserApi, type TabsSnapshot } from "../browser/api";
 import BlockingSettings from "../browser/BlockingSettings";
+import PrivacySettings from "../browser/PrivacySettings";
 import Sidebar from "../browser/Sidebar";
 import Toolbar from "../browser/Toolbar";
 import Home from "./Home";
@@ -147,6 +148,7 @@ export default function Browser({ profile, onProfileChange, onLocked }: Props) {
                 Back to browsing
               </button>
               <Home profile={profile} onProfileChange={onProfileChange} onLocked={onLocked} />
+              <PrivacySettings ephemeral={profile.ephemeral} />
               <BlockingSettings />
             </div>
           )}
