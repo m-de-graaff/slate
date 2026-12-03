@@ -20,7 +20,7 @@ function StatusLine({ status }: { status: Status }) {
   );
 }
 
-function CreateProfile() {
+export function CreateProfile() {
   const [passcode, setPasscode] = useState("");
   const [repeat, setRepeat] = useState("");
   const [status, setStatus] = useState<Status>(null);
@@ -72,7 +72,7 @@ function CreateProfile() {
   );
 }
 
-function RenameProfile({ profile, onProfileChange }: Pick<Props, "profile" | "onProfileChange">) {
+export function RenameProfile({ profile, onProfileChange }: Pick<Props, "profile" | "onProfileChange">) {
   const [name, setName] = useState(profile.name);
   const [status, setStatus] = useState<Status>(null);
 
@@ -104,7 +104,7 @@ function RenameProfile({ profile, onProfileChange }: Pick<Props, "profile" | "on
   );
 }
 
-function ChangePasscode() {
+export function ChangePasscode() {
   const [current, setCurrent] = useState("");
   const [next, setNext] = useState("");
   const [status, setStatus] = useState<Status>(null);
@@ -149,7 +149,7 @@ function ChangePasscode() {
   );
 }
 
-function DeleteProfile({ onLocked }: Pick<Props, "onLocked">) {
+export function DeleteProfile({ onLocked }: Pick<Props, "onLocked">) {
   const [passcode, setPasscode] = useState("");
   const [status, setStatus] = useState<Status>(null);
 
@@ -184,7 +184,7 @@ function DeleteProfile({ onLocked }: Pick<Props, "onLocked">) {
   );
 }
 
-function SettingsForm() {
+export function SettingsForm() {
   const [settings, setSettings] = useState<Settings | null>(null);
   const [status, setStatus] = useState<Status>(null);
 

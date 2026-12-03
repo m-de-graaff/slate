@@ -1,21 +1,15 @@
 import { useEffect, useRef, useState } from "react";
 import { api, type ProfileInfo } from "../api";
 import { browserApi, type Bookmark, type TabsSnapshot } from "../browser/api";
-import BlockingSettings from "../browser/BlockingSettings";
-import NetworkSettings from "../browser/NetworkSettings";
-import PrivacySettings from "../browser/PrivacySettings";
 import Sidebar from "../browser/Sidebar";
 import StartPage from "../browser/StartPage";
 import Toolbar from "../browser/Toolbar";
 import { captureApi, type JobInfo, type ToolsStatus } from "../capture/api";
 import Downloads from "../capture/Downloads";
-import ToolsSettings from "../capture/ToolsSettings";
-import PhoneSettings from "../sync/PhoneSettings";
-import SearchSettings from "../browser/SearchSettings";
 import Library from "../library/Library";
 import History from "../browser/History";
 import Player from "../library/Player";
-import Home from "./Home";
+import Settings from "./Settings";
 import Icon from "../Icon";
 
 type Props = {
@@ -222,20 +216,13 @@ export default function Browser({ profile, onProfileChange, onLocked }: Props) {
         />
         <div className="page-area" ref={pageRef}>
           {view === "settings" && (
-            <div className="settings-view">
-              <button type="button" className="ghost back-link" onClick={() => setView("page")}>
-                <Icon name="back" size={14} />
-                Back to browsing
-              </button>
-              <Home profile={profile} onProfileChange={onProfileChange} onLocked={onLocked}>
-                <SearchSettings />
-                <PrivacySettings ephemeral={profile.ephemeral} />
-                <BlockingSettings />
-                <NetworkSettings />
-                <ToolsSettings tools={tools} />
-                <PhoneSettings ephemeral={profile.ephemeral} />
-              </Home>
-            </div>
+            <Settings
+              profile={profile}
+              onProfileChange={onProfileChange}
+              onLocked={onLocked}
+              tools={tools}
+              onBack={() => setView("page")}
+            />
           )}
           {view === "history" && (
             <History
