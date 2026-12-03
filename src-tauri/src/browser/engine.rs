@@ -41,6 +41,7 @@ use crate::browser::cookies::Cookie;
 use crate::browser::model::Rect;
 use crate::browser::policy::{self, PopupAction, Shortcut};
 use crate::browser::{self, Browser};
+use crate::capture::{self, detect::{self, Candidate}};
 use crate::crypto;
 use crate::error::AppError;
 use crate::net::Net;
@@ -371,6 +372,7 @@ unsafe fn wire(
                     tab.main_nav = blocker::strip_fragment(&url).to_string();
                     if !redirected.as_bool() {
                         tab.blocked = 0;
+                        tab.media.clear();
                     }
                 })
             });
@@ -573,6 +575,17 @@ unsafe fn wire(
                 // so the proxy must not refuse its connection.
                 if let Some(host) = policy::host_of(&url) {
                     handle.state::<Net>().gate().want(&host);
+                }
+                let media = context == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_MEDIA;
+                if let Some(kind) = detect::classify(&url, media) {
+                    let headers = request.Headers()?;
+                    let referer = read_text(|p| headers.GetHeader(w!("Referer"), p));
+                    capture::note_user_agent(read_text(|p| headers.GetHeader(w!("User-Agent"), p)));
+                    let referer = if referer.is_empty() { page } else { referer };
+                    let candidate = Candidate { url, kind, referer };
+                    if browser.with_list(|list| list.update(id, |tab| { detect::remember(&mut tab.media, candidate); })) {
+                        browser::emit_tabs_soon(&handle);
+                    }
                 }
                 return Ok(());
             }

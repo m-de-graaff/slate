@@ -1,4 +1,5 @@
 pub mod browser;
+pub mod capture;
 pub mod commands;
 pub mod crypto;
 pub mod db;
@@ -49,6 +50,7 @@ pub fn run() {
             let dns = net::resolver::Dns::parse(&state.settings().dns).unwrap_or(net::resolver::Dns::Cloudflare);
             app.manage(state);
             app.manage(Browser::new(&data_root));
+            app.manage(capture::Jobs::new(&data_root));
             // Every tab is pointed at this proxy. Without it nothing may load, so a proxy that
             // cannot start stops the app.
             app.manage(net::Net::start(dns)?);
@@ -133,6 +135,11 @@ pub fn run() {
             browser::commands::bookmark_add,
             browser::commands::bookmark_remove,
             browser::commands::browser_suggest,
+            capture::commands::capture_save,
+            capture::commands::capture_jobs,
+            capture::commands::capture_cancel,
+            capture::commands::capture_clear,
+            capture::commands::capture_tools,
         ])
         .build(tauri::generate_context!())
         .expect("error while building Slate");

@@ -428,6 +428,11 @@ pub fn save_session(app: &AppHandle, with_cookies: bool) {
     }
 }
 
+/// Every cookie the session's tabs hold, or `None` if no tab has a page. Not for the main thread.
+pub fn session_cookies(app: &AppHandle) -> Option<Vec<Cookie>> {
+    engine::read_cookies(app)
+}
+
 fn save_cookies(app: &AppHandle, generation: u64) {
     let browser = app.state::<Browser>();
     let Some(found) = engine::read_cookies(app) else { return };
@@ -735,6 +740,10 @@ pub fn finish_removals() {
 /// lock, before a different session opens, and at exit.
 pub fn shutdown(app: &AppHandle) {
     app.state::<Browser>().generation.fetch_add(1, Ordering::SeqCst);
+    // Downloads write to the profile: they stop before anything else closes.
+    if let Some(jobs) = app.try_state::<crate::capture::Jobs>() {
+        jobs.cancel_all(app);
+    }
     let was_fullscreen = on_main(app, engine::was_fullscreen).unwrap_or(false);
     let work_dir = on_main(app, engine::close_all).flatten();
     app.state::<Browser>().with_list(|list| list.clear());

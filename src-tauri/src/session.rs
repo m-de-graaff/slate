@@ -49,6 +49,8 @@ impl Session {
             unlocked.dir.join("media"),
             crypto::subkey(&unlocked.master, MEDIA_KEY_INFO),
         )?;
+        // A download the app could not finish (it was killed) leaves a partial blob.
+        media.remove_partials();
         if db::get_meta(&db, "name")?.is_none() {
             db::set_meta(&db, "name", &names::generate())?;
         }

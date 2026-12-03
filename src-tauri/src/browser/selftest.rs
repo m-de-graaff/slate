@@ -5,10 +5,10 @@
 
 use std::fs;
 use std::io::{Read, Write};
-use std::net::{IpAddr, Ipv4Addr, TcpListener};
-use std::path::Path;
+use std::net::{IpAddr, Ipv4Addr, TcpListener, TcpStream};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -17,6 +17,7 @@ use tauri::{AppHandle, Manager};
 use crate::browser::cookies;
 use crate::browser::places;
 use crate::browser::{self, engine, Browser};
+use crate::capture::{self, library, tools, Jobs};
 use crate::lockwatch;
 use crate::net::gate::Verdict;
 use crate::net::Net;
@@ -25,6 +26,12 @@ use crate::state::AppState;
 const PAGE_CANARY: &str = "CANARY-PAGE-BODY-41c7";
 const COOKIE_CANARY: &str = "CANARY-COOKIE-93aa";
 const SID_CANARY: &str = "CANARY-SID-77f1";
+/// Written into the test video's own metadata: found on disk only if the video was stored unsealed.
+const VIDEO_CANARY: &str = "CANARY-VIDEO-5e2d";
+const HLS_COOKIE: &str = "CANARY-HLS-COOKIE-0b3c";
+
+/// Where the test videos are made, for `serve` to hand out.
+static MEDIA_DIR: OnceLock<PathBuf> = OnceLock::new();
 
 /// Every request the test server received: (host without port, path, Referer, Cookie).
 static SEEN: Mutex<Vec<(String, String, String, String)>> = Mutex::new(Vec::new());
@@ -78,6 +85,17 @@ fn page(path: &str, port: u16) -> (&'static str, String) {
              <img src=\"http://site-b.localhost:{port}/ok.png\"><img src=\"/same.png\">"
         )),
         "/ad.js" => ("application/javascript", "window.adRan = 1;".into()),
+        // A video file from a host only the app's resolver knows.
+        "/clip" => ("text/html", format!(
+            "<!doctype html><title>Selftest Clip</title><body>\
+             <video src=\"http://dns.slate-selftest.test:{port}/media/clip.mp4\" preload=auto muted autoplay></video>"
+        )),
+        // A playlist a script fetches, without cookies: ffmpeg's request is the only one with them.
+        "/hls" => ("text/html", format!(
+            "<!doctype html><title>Selftest Hls</title><body><script>\
+             document.cookie='hlsc={HLS_COOKIE}; max-age=3600; path=/';\
+             fetch('/media/hls/index.m3u8', {{credentials: 'omit'}});</script>"
+        )),
         "/ok.png" | "/same.png" => ("image/png", "x".into()),
         "/login" => ("text/html", "<!doctype html><title>Selftest Login</title><body>in".into()),
         "/whoami" => ("text/html", "<!doctype html><title>Selftest Whoami</title><body>who".into()),
@@ -104,6 +122,10 @@ fn serve() -> u16 {
                     header(&request, "referer"),
                     header(&request, "cookie"),
                 ));
+                if let Some(name) = path.strip_prefix("/media/").or_else(|| path.strip_prefix("/slow/")) {
+                    serve_file(&mut stream, &request, name, path.starts_with("/slow/"));
+                    return;
+                }
                 let (content_type, body) = page(&path, port);
                 let extra = match path.as_str() {
                     "/download" => "Content-Disposition: attachment; filename=\"selftest.bin\"\r\n".to_string(),
@@ -123,6 +145,253 @@ fn serve() -> u16 {
         }
     });
     port
+}
+
+/// Hands out a test video, honouring byte ranges as a real server would. Slowly, if asked.
+fn serve_file(stream: &mut TcpStream, request: &str, name: &str, slow: bool) {
+    let body = MEDIA_DIR.get().filter(|_| !name.contains("..")).and_then(|dir| fs::read(dir.join(name)).ok());
+    let Some(body) = body else {
+        let _ = write!(stream, "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+        return;
+    };
+    let content_type = if name.ends_with(".m3u8") {
+        "application/vnd.apple.mpegurl"
+    } else if name.ends_with(".ts") {
+        "video/mp2t"
+    } else {
+        "video/mp4"
+    };
+    let len = body.len();
+    let range = header(request, "range");
+    let (start, end) = match range.strip_prefix("bytes=").and_then(|r| r.split_once('-')) {
+        Some((a, b)) => {
+            let start = a.parse::<usize>().unwrap_or(0).min(len);
+            (start, b.parse::<usize>().map_or(len, |e| e + 1).clamp(start, len))
+        }
+        None => (0, len),
+    };
+    let mut head = format!(
+        "HTTP/1.1 {}\r\nContent-Type: {content_type}\r\nAccept-Ranges: bytes\r\nContent-Length: {}\r\nConnection: close\r\n",
+        if range.is_empty() { "200 OK" } else { "206 Partial Content" },
+        end - start
+    );
+    if !range.is_empty() {
+        head += &format!("Content-Range: bytes {start}-{}/{len}\r\n", end.max(start + 1) - 1);
+    }
+    head += "\r\n";
+    if stream.write_all(head.as_bytes()).is_err() {
+        return;
+    }
+    for piece in body[start..end].chunks(16 * 1024) {
+        if slow {
+            thread::sleep(Duration::from_millis(400));
+        }
+        if stream.write_all(piece).is_err() {
+            return;
+        }
+    }
+}
+
+/// Makes the test videos with ffmpeg: an MP4 with its index at the end, and an HLS copy.
+fn make_media(ffmpeg: &Path) -> Result<PathBuf, String> {
+    let dir = std::env::temp_dir().join("slate-selftest-media");
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(dir.join("hls")).map_err(|e| e.to_string())?;
+    let run = |args: &[&str]| -> Result<(), String> {
+        let out = std::process::Command::new(ffmpeg).args(args).current_dir(&dir).output().map_err(|e| e.to_string())?;
+        out.status.success().then_some(()).ok_or_else(|| String::from_utf8_lossy(&out.stderr).to_string())
+    };
+    let title = format!("title={VIDEO_CANARY}");
+    run(&[
+        "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=320x180:rate=25", "-f", "lavfi", "-i", "sine=frequency=440",
+        "-t", "8", "-c:v", "libx264", "-preset", "ultrafast", "-g", "25", "-pix_fmt", "yuv420p", "-c:a", "aac",
+        "-metadata", &title, "clip.mp4",
+    ])?;
+    run(&[
+        "-v", "error", "-y", "-i", "clip.mp4", "-c", "copy", "-f", "hls", "-hls_time", "2", "-hls_playlist_type", "vod",
+        "-hls_segment_filename", "hls/seg%d.ts", "hls/index.m3u8",
+    ])?;
+    Ok(dir)
+}
+
+/// Every file under `dir` whose name ends in `.part`.
+fn partials(dir: &Path, found: &mut Vec<String>) {
+    let Ok(entries) = fs::read_dir(dir) else { return };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            partials(&path, found);
+        } else if path.extension().is_some_and(|e| e == "part") {
+            found.push(path.display().to_string());
+        }
+    }
+}
+
+/// Saving videos. Runs in an open ephemeral session; leaves the session locked.
+fn capture_checks(app: &AppHandle, report: &mut Report, port: u16) {
+    let browser = app.state::<Browser>();
+    let state = app.state::<AppState>();
+    let jobs = app.state::<Jobs>();
+    let found = tools::find(jobs.tools_dir());
+    let Some(ffmpeg) = found.ffmpeg.clone() else {
+        report.check("ffmpeg is available for the download checks", false, "not found");
+        return;
+    };
+    let made = make_media(&ffmpeg);
+    report.check("test videos are made", made.is_ok(), format!("{:?}", made.as_ref().err()));
+    let Ok(dir) = made else { return };
+    let _ = MEDIA_DIR.set(dir);
+    let media_of = |id: u32| browser.snapshot().tabs.iter().find(|t| t.id == id).map(|t| t.media.clone()).unwrap_or_default();
+    let state_of = |id: u32| jobs.list().into_iter().find(|j| j.id == id);
+    let finished = |id: u32| state_of(id).is_some_and(|j| !matches!(j.state, "queued" | "running"));
+    let videos = || state.with_session(|s| Ok(library::list(s.db())?)).unwrap_or_default();
+    let seen_len = || SEEN.lock().unwrap_or_else(|p| p.into_inner()).len();
+    let seen_since = |from: usize, path: &str| -> Vec<(String, String, String, String)> {
+        SEEN.lock().unwrap_or_else(|p| p.into_inner())[from..].iter().filter(|s| s.1 == path).cloned().collect()
+    };
+
+    // A video file the page plays.
+    let page = format!("http://127.0.0.1:{port}/clip");
+    let clip_url = format!("http://dns.slate-selftest.test:{port}/media/clip.mp4");
+    // Chromium does not load a video while its page is hidden. The lock cycles before this left
+    // the page area without a size.
+    browser::set_bounds(app, 0.0, 0.0, 800.0, 600.0);
+    browser::set_page_visible(app, true);
+    let tab = browser::open_tab(app, Some(&page), true).unwrap_or(0);
+    let offered = wait_for(30, || media_of(tab).iter().any(|c| c.url == clip_url && c.kind == "file"));
+    report.check("a video the page plays is offered for saving", offered, format!("{:?}", media_of(tab)));
+    let before = seen_len();
+    let job = capture::save_from_tab(app, tab, Some(&clip_url));
+    report.check("saving a video starts a download", job.is_ok(), format!("{job:?}"));
+    let job = job.unwrap_or(0);
+    wait_for(60, || finished(job));
+    let info = state_of(job);
+    report.check("the download finishes", info.as_ref().is_some_and(|j| j.state == "done"), format!("{info:?}"));
+    let fetched = seen_since(before, "/media/clip.mp4");
+    report.check(
+        "ffmpeg fetched the video through the proxy, with the page as referrer",
+        !fetched.is_empty() && fetched.iter().all(|s| s.0 == "dns.slate-selftest.test" && s.2 == format!("http://127.0.0.1:{port}/")),
+        format!("{fetched:?}"),
+    );
+    let saved = videos();
+    let video = saved.first().cloned();
+    report.check(
+        "the video is in the library with its length and size",
+        saved.len() == 1
+            && video.as_ref().is_some_and(|v| (7_500..=8_500).contains(&v.duration_ms) && v.width == 320 && v.height == 180 && v.title == "Selftest Clip"),
+        format!("{video:?}"),
+    );
+    let stored = video.as_ref().and_then(|v| state.with_session(|s| Ok(library::stored(s.db(), v.id)?)).ok().flatten());
+    report.check(
+        "its type and fragment index are recorded",
+        stored.as_ref().is_some_and(|s| s.mime.contains("avc1.") && s.mime.contains("mp4a.40.2") && s.index.fragments.len() >= 7 && s.index.init_len > 0),
+        format!("{:?}", stored.as_ref().map(|s| (&s.mime, s.index.init_len, s.index.fragments.len()))),
+    );
+    if let Some(stored) = &stored {
+        let read = state.with_session(|s| {
+            let store = s.media();
+            let head = store.read_range(&stored.blob, 0, stored.index.init_len as usize).unwrap_or_default();
+            let at = stored.index.fragments[stored.index.fragments.len() / 2].0;
+            let fragment = store.read_range(&stored.blob, at, 8).unwrap_or_default();
+            let poster = stored.thumb.as_ref().and_then(|t| store.read_range(t, 0, 3).ok()).unwrap_or_default();
+            Ok((head, fragment, poster))
+        });
+        let (head, fragment, poster) = read.unwrap_or_default();
+        report.check(
+            "the stored video reads back as fragmented MP4",
+            head.get(4..8) == Some(&b"ftyp"[..]) && fragment.get(4..8) == Some(&b"moof"[..]),
+            "",
+        );
+        report.check(
+            "the stored video still holds its own metadata",
+            head.windows(VIDEO_CANARY.len()).any(|w| w == VIDEO_CANARY.as_bytes()),
+            "",
+        );
+        report.check("it has a JPEG poster", poster.starts_with(&[0xff, 0xd8, 0xff]), format!("{poster:?}"));
+    }
+    let mut hits = Vec::new();
+    let mut unreadable = Vec::new();
+    scan(browser.data_root(), &mut hits, &mut unreadable);
+    let video_hits: Vec<&String> = hits.iter().filter(|h| !h.contains("webview")).collect();
+    report.check("nothing of the video is on disk unsealed", video_hits.is_empty(), format!("{video_hits:?}"));
+
+    // A playlist the page fetches by script.
+    let hls_page = format!("http://hls.localhost:{port}/hls");
+    let hls_url = format!("http://hls.localhost:{port}/media/hls/index.m3u8");
+    let hls_tab = browser::open_tab(app, Some(&hls_page), true).unwrap_or(0);
+    let offered = wait_for(30, || media_of(hls_tab).iter().any(|c| c.url == hls_url && c.kind == "hls"));
+    report.check("a playlist the page fetches is offered for saving", offered, format!("{:?}", media_of(hls_tab)));
+    let before = seen_len();
+    let job = capture::save_from_tab(app, hls_tab, Some(&hls_url)).unwrap_or(0);
+    wait_for(60, || finished(job));
+    let info = state_of(job);
+    report.check("the playlist download finishes", info.as_ref().is_some_and(|j| j.state == "done"), format!("{info:?}"));
+    let fetched = seen_since(before, "/media/hls/index.m3u8");
+    report.check(
+        "the site's cookies go with ffmpeg's request",
+        fetched.iter().any(|s| s.3.contains(&format!("hlsc={HLS_COOKIE}"))),
+        format!("{fetched:?}"),
+    );
+    let segments = seen_since(before, "/media/hls/seg0.ts");
+    report.check("the playlist's pieces were fetched", !segments.is_empty(), "");
+    let saved = videos();
+    report.check(
+        "the playlist is in the library",
+        saved.len() == 2 && (7_000..=9_000).contains(&saved[0].duration_ms),
+        format!("{:?}", saved.first()),
+    );
+
+    // Only addresses the page loaded can be saved.
+    let refused = capture::save_from_tab(app, tab, Some("http://127.0.0.1:9/elsewhere.mp4"));
+    report.check("an address the page did not load is refused", refused.is_err(), format!("{refused:?}"));
+
+    // yt-dlp, played by a stand-in that answers with the test video's address.
+    let stand_in = jobs.tools_dir().join("yt-dlp.cmd");
+    let _ = fs::create_dir_all(jobs.tools_dir());
+    let script = format!("@echo {{\"title\":\"Found by stand-in\",\"url\":\"{clip_url}\"}}\r\n");
+    let _ = fs::write(&stand_in, script);
+    let job = capture::save_from_tab(app, tab, None).unwrap_or(0);
+    wait_for(60, || finished(job));
+    let info = state_of(job);
+    report.check(
+        "a video yt-dlp finds is saved under the title it gives",
+        info.as_ref().is_some_and(|j| j.state == "done" && j.title == "Found by stand-in") && videos().len() == 3,
+        format!("{info:?}"),
+    );
+    let _ = fs::remove_file(&stand_in);
+
+    // Cancelling.
+    let slow_url = format!("http://dns.slate-selftest.test:{port}/slow/clip.mp4");
+    let slow_page = format!("http://127.0.0.1:{port}/clip");
+    browser.with_list(|list| {
+        list.update(tab, |t| {
+            capture::detect::remember(&mut t.media, capture::detect::Candidate { url: slow_url.clone(), kind: "file", referer: slow_page.clone() });
+        })
+    });
+    let job = capture::save_from_tab(app, tab, Some(&slow_url)).unwrap_or(0);
+    wait_for(20, || state_of(job).is_some_and(|j| j.state == "running"));
+    thread::sleep(Duration::from_millis(1500));
+    jobs.cancel(job);
+    wait_for(20, || finished(job));
+    let mut left = Vec::new();
+    partials(browser.data_root(), &mut left);
+    report.check(
+        "a cancelled download stops and leaves nothing",
+        state_of(job).is_some_and(|j| j.state == "cancelled") && videos().len() == 3 && left.is_empty() && jobs.running() == 0,
+        format!("{:?} {left:?}", state_of(job)),
+    );
+
+    // Locking in the middle of a download.
+    let job = capture::save_from_tab(app, tab, Some(&slow_url)).unwrap_or(0);
+    wait_for(20, || state_of(job).is_some_and(|j| j.state == "running"));
+    thread::sleep(Duration::from_millis(1500));
+    let started = Instant::now();
+    lockwatch::lock_app(app, false);
+    report.check(
+        "locking stops every download first",
+        jobs.list().is_empty() && jobs.running() == 0 && started.elapsed() < Duration::from_secs(10),
+        format!("{:?}", started.elapsed()),
+    );
 }
 
 fn wait_for(seconds: u64, mut condition: impl FnMut() -> bool) -> bool {
@@ -147,7 +416,7 @@ fn scan(dir: &Path, hits: &mut Vec<String>, unreadable: &mut Vec<String>) {
         }
         match fs::read(&path) {
             Ok(bytes) => {
-                for needle in [PAGE_CANARY.as_bytes(), COOKIE_CANARY.as_bytes(), SID_CANARY.as_bytes()] {
+                for needle in [PAGE_CANARY.as_bytes(), COOKIE_CANARY.as_bytes(), SID_CANARY.as_bytes(), VIDEO_CANARY.as_bytes()] {
                     if bytes.windows(needle.len()).any(|w| w == needle) {
                         hits.push(path.display().to_string());
                     }
@@ -679,6 +948,11 @@ pub fn run(app: AppHandle) {
     wait_for(30, || loaded(e, "Selftest Whoami"));
     let sent = cookies_seen("127.0.0.1", "/whoami").last().cloned().unwrap_or_default();
     report.check("an ephemeral session receives no saved login", !sent.contains("sid="), &sent);
+    capture_checks(&app, &mut report, port);
+    report.check("ephemeral session after the downloads", state.start_ephemeral().is_ok(), "");
+    let _ = browser::restore_session(&app);
+    let again = browser::open_tab(&app, Some(&format!("{base}/whoami")), true).unwrap_or(0);
+    wait_for(30, || loaded(again, "Selftest Whoami"));
     // Opt-in checks that need the internet. Last, because they replace the test rules.
     if std::env::var_os("SLATE_SELFTEST_ONLINE").is_some() {
         let real = net.resolver().resolve("example.com");

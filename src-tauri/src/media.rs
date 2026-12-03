@@ -23,6 +23,8 @@ pub enum MediaError {
     Corrupt,
 }
 
+/// Cloneable so that long writes can run outside the lock that guards the session.
+#[derive(Clone)]
 pub struct MediaStore {
     dir: PathBuf,
     key: Key,
@@ -88,11 +90,30 @@ impl MediaStore {
         Ok((file, prefix, chunks, plain_len, body))
     }
 
-    pub fn put(&self, mut src: impl Read) -> Result<String, MediaError> {
+    /// Seals everything `src` yields into a new blob. If `src` fails, nothing is left behind.
+    pub fn put(&self, src: impl Read) -> Result<String, MediaError> {
         let id = hex::encode(crypto::random_bytes::<16>());
-        let prefix = crypto::random_bytes::<PREFIX_LEN>();
         let tmp = self.dir.join(format!("{id}.part"));
-        let mut out = File::create(&tmp)?;
+        let written = self.write(&id, &tmp, src);
+        if written.is_err() {
+            let _ = fs::remove_file(&tmp);
+        }
+        written.map(|()| id)
+    }
+
+    /// Removes what interrupted writes left behind (the process was killed mid-download).
+    pub fn remove_partials(&self) {
+        let Ok(entries) = fs::read_dir(&self.dir) else { return };
+        for entry in entries.flatten() {
+            if entry.path().extension().is_some_and(|e| e == "part") {
+                let _ = fs::remove_file(entry.path());
+            }
+        }
+    }
+
+    fn write(&self, id: &str, tmp: &PathBuf, mut src: impl Read) -> Result<(), MediaError> {
+        let prefix = crypto::random_bytes::<PREFIX_LEN>();
+        let mut out = File::create(tmp)?;
         out.write_all(MAGIC)?;
         out.write_all(&prefix)?;
 
@@ -114,8 +135,8 @@ impl MediaStore {
         }
         out.sync_all()?;
         drop(out);
-        fs::rename(&tmp, self.dir.join(&id))?;
-        Ok(id)
+        fs::rename(tmp, self.dir.join(id))?;
+        Ok(())
     }
 
     pub fn len(&self, id: &str) -> Result<u64, MediaError> {
@@ -254,6 +275,29 @@ mod tests {
         assert!(matches!(s.read_range("../header.json", 0, 1), Err(MediaError::BadId)));
         assert!(matches!(s.len("abc"), Err(MediaError::BadId)));
         assert!(matches!(s.delete("..\\x"), Err(MediaError::BadId)));
+    }
+
+    #[test]
+    fn a_source_that_fails_leaves_nothing_behind() {
+        struct Failing(usize);
+        impl Read for Failing {
+            fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+                if self.0 == 0 {
+                    return Err(io::Error::other("cancelled"));
+                }
+                self.0 -= 1;
+                buf.fill(7);
+                Ok(buf.len())
+            }
+        }
+        let (d, s) = store();
+        assert!(matches!(s.put(Failing(40)), Err(MediaError::Io(_))));
+        assert_eq!(fs::read_dir(d.path().join("media")).unwrap().count(), 0);
+        fs::write(d.path().join("media").join("x.part"), b"left").unwrap();
+        let kept = s.put(&b"kept"[..]).unwrap();
+        s.remove_partials();
+        assert_eq!(fs::read_dir(d.path().join("media")).unwrap().count(), 1);
+        assert_eq!(s.read_range(&kept, 0, 10).unwrap(), b"kept");
     }
 
     #[test]

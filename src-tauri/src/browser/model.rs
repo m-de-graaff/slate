@@ -1,6 +1,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::browser::blocker;
+use crate::capture::detect::Candidate;
 
 pub const MAX_TABS: usize = 50;
 pub const NEW_TAB_TITLE: &str = "New tab";
@@ -39,6 +40,8 @@ pub struct TabInfo {
     /// Set when the secure version of this address could not be loaded: the plain-HTTP
     /// address the user may choose to continue to.
     pub http_warning: Option<String>,
+    /// Videos the page loaded that could be saved, oldest first.
+    pub media: Vec<Candidate>,
     /// The address of the top-level load in progress, without fragment. Tells the request
     /// hook which document request is the page itself.
     #[serde(skip)]
@@ -155,6 +158,7 @@ impl TabList {
             site: String::new(),
             blocked: 0,
             http_warning: None,
+            media: Vec::new(),
             main_nav: String::new(),
             upgrade: None,
             suspended: false,
