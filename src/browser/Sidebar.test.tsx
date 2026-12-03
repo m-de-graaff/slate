@@ -142,3 +142,13 @@ test("a collapsed sidebar expands to show held popups", async () => {
   await userEvent.click(screen.getByRole("button", { name: "1 popup held" }));
   expect(onToggleCollapsed).toHaveBeenCalled();
 });
+
+test("the open section is marked as current", () => {
+  const props = { tabs: [], active: null, collapsed: false, held: [], onToggleCollapsed: () => {}, onSettings: () => {}, onLock: () => {} };
+  const { rerender } = render(<Sidebar {...props} onLibrary={() => {}} onHistory={() => {}} section="history" />);
+  expect(screen.getByRole("button", { name: "History" })).toHaveAttribute("aria-current", "page");
+  expect(screen.getByRole("button", { name: "Library" })).not.toHaveAttribute("aria-current");
+  rerender(<Sidebar {...props} onLibrary={() => {}} onHistory={() => {}} section={null} />);
+  expect(screen.getByRole("button", { name: "History" })).not.toHaveAttribute("aria-current");
+  expect(screen.getByRole("button", { name: "Settings" })).not.toHaveAttribute("aria-current");
+});

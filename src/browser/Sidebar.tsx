@@ -18,7 +18,15 @@ type Props = {
   onDownloads?: () => void;
   onLibrary?: () => void;
   onHistory?: () => void;
+  /** The app section shown instead of the page, marked as current. */
+  section?: Section | null;
 };
+
+export type Section = "library" | "history" | "downloads" | "settings";
+
+function actionClass(section: Section, current: Section | null | undefined): string {
+  return section === current ? "sidebar-action current" : "sidebar-action";
+}
 
 function tabLabel(tab: TabInfo): string {
   const title = tab.title || tab.url || "New tab";
@@ -39,6 +47,7 @@ export default function Sidebar({
   onDownloads,
   onLibrary,
   onHistory,
+  section = null,
 }: Props) {
   const [showHeld, setShowHeld] = useState(false);
   const heldLabel = held.length === 1 ? "1 popup held" : `${held.length} popups held`;
@@ -173,7 +182,13 @@ export default function Sidebar({
         </div>
       )}
       {onLibrary && (
-        <button type="button" className="sidebar-action" aria-label="Library" onClick={onLibrary}>
+        <button
+          type="button"
+          className={actionClass("library", section)}
+          aria-label="Library"
+          aria-current={section === "library" ? "page" : undefined}
+          onClick={onLibrary}
+        >
           <Icon name="film" />
           {!collapsed && (
             <span aria-hidden="true" className="sidebar-action-text">
@@ -183,7 +198,13 @@ export default function Sidebar({
         </button>
       )}
       {onHistory && (
-        <button type="button" className="sidebar-action" aria-label="History" onClick={onHistory}>
+        <button
+          type="button"
+          className={actionClass("history", section)}
+          aria-label="History"
+          aria-current={section === "history" ? "page" : undefined}
+          onClick={onHistory}
+        >
           <Icon name="clock" />
           {!collapsed && (
             <span aria-hidden="true" className="sidebar-action-text">
@@ -195,7 +216,8 @@ export default function Sidebar({
       {onDownloads && (
         <button
           type="button"
-          className="sidebar-action"
+          className={actionClass("downloads", section)}
+          aria-current={section === "downloads" ? "page" : undefined}
           aria-label={downloading > 0 ? `Downloads, ${downloading} in progress` : "Downloads"}
           onClick={onDownloads}
         >
@@ -212,7 +234,13 @@ export default function Sidebar({
           )}
         </button>
       )}
-      <button type="button" className="sidebar-action" aria-label="Settings" onClick={onSettings}>
+      <button
+        type="button"
+        className={actionClass("settings", section)}
+        aria-label="Settings"
+        aria-current={section === "settings" ? "page" : undefined}
+        onClick={onSettings}
+      >
         <Icon name="settings" />
         {!collapsed && (
           <span aria-hidden="true" className="sidebar-action-text">

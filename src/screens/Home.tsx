@@ -1,10 +1,12 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent, type ReactNode } from "react";
 import { api, errorMessage, type ProfileInfo, type Settings } from "../api";
 
 type Props = {
   profile: ProfileInfo;
   onProfileChange: (info: ProfileInfo) => void;
   onLocked: () => void;
+  /** The app's other settings, shown after locking and before the profile-wide actions. */
+  children?: ReactNode;
 };
 
 type Status = { kind: "error" | "note"; text: string } | null;
@@ -261,7 +263,7 @@ function SettingsForm() {
   );
 }
 
-export default function Home({ profile, onProfileChange, onLocked }: Props) {
+export default function Home({ profile, onProfileChange, onLocked, children }: Props) {
   async function lock() {
     await api.lock();
     onLocked();
@@ -280,15 +282,16 @@ export default function Home({ profile, onProfileChange, onLocked }: Props) {
           Ephemeral session. Nothing from this session is kept after you lock or close the app.
         </p>
       )}
-      <CreateProfile />
       {!profile.ephemeral && (
         <>
           <RenameProfile profile={profile} onProfileChange={onProfileChange} />
           <ChangePasscode />
-          <DeleteProfile onLocked={onLocked} />
         </>
       )}
       <SettingsForm />
+      {children}
+      <CreateProfile />
+      {!profile.ephemeral && <DeleteProfile onLocked={onLocked} />}
     </main>
   );
 }

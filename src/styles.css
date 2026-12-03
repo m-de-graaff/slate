@@ -135,6 +135,7 @@ main.launch {
   background: transparent; border-color: transparent; color: var(--text-2); font-weight: 400;
 }
 .sidebar-action:hover:not(:disabled) { background: var(--hover); border-color: transparent; color: var(--text); }
+.sidebar-action.current { background: var(--active); color: var(--text); }
 .sidebar-action-text { flex: 1; min-width: 0; text-align: left; overflow: hidden; text-overflow: ellipsis; }
 .browser.collapsed .sidebar-action { justify-content: center; padding: 0; position: relative; }
 .sidebar-action.new-tab { border-color: var(--border); background: rgba(255, 255, 255, 0.03); color: var(--text); }

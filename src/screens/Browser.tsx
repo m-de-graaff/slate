@@ -208,6 +208,7 @@ export default function Browser({ profile, onProfileChange, onLocked }: Props) {
         onDownloads={() => setView("downloads")}
         onLibrary={() => setView("library")}
         onHistory={() => setView("history")}
+        section={view === "page" ? null : view === "player" ? "library" : view}
       />
       <div className="browser-main">
         <Toolbar
@@ -226,13 +227,14 @@ export default function Browser({ profile, onProfileChange, onLocked }: Props) {
                 <Icon name="back" size={14} />
                 Back to browsing
               </button>
-              <Home profile={profile} onProfileChange={onProfileChange} onLocked={onLocked} />
-              <SearchSettings />
-              <PrivacySettings ephemeral={profile.ephemeral} />
-              <BlockingSettings />
-              <NetworkSettings />
-              <ToolsSettings tools={tools} />
-              <PhoneSettings ephemeral={profile.ephemeral} />
+              <Home profile={profile} onProfileChange={onProfileChange} onLocked={onLocked}>
+                <SearchSettings />
+                <PrivacySettings ephemeral={profile.ephemeral} />
+                <BlockingSettings />
+                <NetworkSettings />
+                <ToolsSettings tools={tools} />
+                <PhoneSettings ephemeral={profile.ephemeral} />
+              </Home>
             </div>
           )}
           {view === "history" && (
