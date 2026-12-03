@@ -510,7 +510,9 @@ pub fn run(app: AppHandle) {
     report.check("profile created", state.create_profile(passcode).is_ok(), "");
     lockwatch::lock_app(&app, false);
     report.check("profile unlocks", state.unlock(passcode).is_ok(), "");
-    let login = browser::open_tab(&app, Some(&format!("{base}/login")), true).unwrap_or(0);
+    // As the browser screen does on opening: until this has run, a save leaves the tab list alone.
+    let _ = browser::restore_session(&app);
+    let login =browser::open_tab(&app, Some(&format!("{base}/login")), true).unwrap_or(0);
     report.check("login page loads", wait_for(30, || loaded(login, "Selftest Login")), format!("{:?}", title_of(login)));
     let two = browser::open_tab(&app, Some(&format!("{base}/two")), false).unwrap_or(0);
     report.check("background tab loads", wait_for(30, || loaded(two, "Selftest Two")), format!("{:?}", title_of(two)));
@@ -599,6 +601,12 @@ pub fn run(app: AppHandle) {
     report.check("profile unlocks a third time", state.unlock(passcode).is_ok(), "");
     let kept = browser::bookmarks(&app).unwrap_or_default();
     report.check("bookmarks survive a lock", kept.len() == 1 && kept[0].title == "Two", format!("{kept:?}"));
+    lockwatch::lock_app(&app, false);
+    // That session never put its tabs back, so its lock must not have replaced the saved list.
+    report.check("profile unlocks a fourth time", state.unlock(passcode).is_ok(), "");
+    let _ = browser::restore_session(&app);
+    let kept_tabs: Vec<String> = browser.snapshot().tabs.iter().map(|t| t.url.clone()).filter(|url| !url.is_empty()).collect();
+    report.check("a save before the tabs are restored keeps the saved tabs", kept_tabs.len() == 3, format!("{kept_tabs:?}"));
     lockwatch::lock_app(&app, false);
 
     // An ephemeral session gets none of it.

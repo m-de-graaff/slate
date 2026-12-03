@@ -396,9 +396,13 @@ pub fn save_session(app: &AppHandle, with_cookies: bool) {
     if !persistent {
         return;
     }
-    let tabs = browser.with_list(|list| list.to_saved());
-    if let Ok(json) = serde_json::to_string(&tabs) {
-        let _ = with_session_of(app, generation, |session| Ok(db::set_meta(session.db(), TABS_KEY, &json)?));
+    // Until the session's tabs have been put back the list holds none of them, and writing it
+    // would replace the profile's saved tabs with nothing.
+    if browser.restored.load(Ordering::SeqCst) {
+        let tabs = browser.with_list(|list| list.to_saved());
+        if let Ok(json) = serde_json::to_string(&tabs) {
+            let _ = with_session_of(app, generation, |session| Ok(db::set_meta(session.db(), TABS_KEY, &json)?));
+        }
     }
     if with_cookies && !is_main_thread() {
         save_cookies(app, generation);
