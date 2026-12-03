@@ -262,3 +262,36 @@ main.launch {
 .settings-view form > h2 + label, .settings-view section > h2 + label { margin-top: 16px; }
 .settings-view input[type="password"], .settings-view input[type="text"], .settings-view input[type="number"], .settings-view select { max-width: 320px; display: block; }
 .settings-view main > .note { margin: 12px 0 0; padding: 10px 12px; border: 1px solid rgba(229, 180, 84, 0.25); border-radius: var(--radius); background: rgba(229, 180, 84, 0.06); color: var(--warn); }
+
+/* Saving videos */
+button.small { height: 26px; margin-top: 0; padding: 0 10px; font-size: 12px; }
+.toolbar .save { width: auto; min-width: 28px; gap: 4px; padding: 0 6px; font-size: 12px; font-variant-numeric: tabular-nums; }
+.toolbar .save.has-media { color: var(--accent); }
+.downloads-view .section-head { display: flex; align-items: center; justify-content: space-between; }
+.downloads-view .section-head h2 { margin: 0; }
+.downloads-view .note.warn { padding: 10px 12px; border: 1px solid rgba(229, 180, 84, 0.25); border-radius: var(--radius); background: rgba(229, 180, 84, 0.06); color: var(--warn); }
+.downloads-view code, .tools-settings code { font-family: ui-monospace, "Cascadia Code", Consolas, monospace; font-size: 12px; color: var(--text); }
+.media-list, .job-list, .tool-list { list-style: none; margin: 14px 0 0; padding: 0; }
+.media-row, .job { display: flex; align-items: center; gap: 12px; min-height: 44px; padding: 8px 0; border-top: 1px solid var(--border); }
+.media-row:first-child, .job:first-child { border-top: none; }
+.media-kind {
+  flex: none; width: 52px; height: 20px; border-radius: 4px; border: 1px solid var(--border-strong);
+  display: flex; align-items: center; justify-content: center; font-size: 11px; color: var(--text-2);
+}
+.media-name { flex: 1; min-width: 0; display: flex; flex-direction: column; overflow: hidden; color: var(--text); }
+.media-name, .media-host, .job-title, .job-state { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.media-host, .job-state { font-size: 12px; color: var(--text-3); }
+.downloads-view .find { margin-top: 12px; margin-left: -8px; gap: 8px; }
+.job-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.job-title { color: var(--text); }
+.job.failed .job-state { color: var(--danger); }
+.job.done .job-state { color: var(--ok); }
+.progress { height: 3px; margin-top: 6px; border-radius: 2px; background: var(--active); overflow: hidden; }
+.progress > div { height: 100%; background: var(--accent); border-radius: 2px; transition: width 0.25s ease-out; }
+.progress.unknown > div { animation: slide 1.4s ease-in-out infinite; }
+.tool-list li { display: flex; align-items: center; gap: 10px; height: 28px; }
+.dot { width: 8px; height: 8px; border-radius: 50%; }
+.dot.ok { background: var(--ok); }
+.dot.missing { background: var(--text-3); }
+.badge.count { background: var(--accent); color: #fff; }
+.browser:not(.collapsed) .badge.count { position: static; }

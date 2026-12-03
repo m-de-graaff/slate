@@ -15,7 +15,11 @@ export type TabInfo = {
   blocked: number;
   /** The plain-HTTP address waiting for the user's decision, or null. */
   http_warning: string | null;
+  /** Videos the page loaded that could be saved, oldest first. */
+  media: MediaCandidate[];
 };
+
+export type MediaCandidate = { url: string; kind: "hls" | "file" };
 
 export type TabsSnapshot = {
   tabs: TabInfo[];

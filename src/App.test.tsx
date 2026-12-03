@@ -31,6 +31,14 @@ vi.mock("./browser/api", () => ({
   },
 }));
 
+vi.mock("./capture/api", () => ({
+  captureApi: {
+    jobs: vi.fn(async () => []),
+    tools: vi.fn(async () => null),
+    onJobsChanged: vi.fn(async () => () => {}),
+  },
+}));
+
 const mocked = vi.mocked(api);
 const mockedBrowser = vi.mocked(browserApi);
 const profile = { id: "a".repeat(32), name: "Notes", ephemeral: false };

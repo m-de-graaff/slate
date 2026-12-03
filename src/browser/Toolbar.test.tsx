@@ -30,6 +30,7 @@ const base: TabInfo = {
   site: "example.com",
   blocked: 0,
   http_warning: null,
+  media: [],
 };
 
 function renderToolbar(tab: TabInfo | null = base, sitesOff: string[] = [], bookmarked = false) {
@@ -219,4 +220,20 @@ test("Escape and leaving the field close the list", async () => {
   await screen.findAllByRole("option");
   await userEvent.tab();
   expect(screen.queryByRole("listbox")).not.toBeInTheDocument();
+});
+
+test("the save button says how many videos the page loaded", async () => {
+  const onSave = vi.fn();
+  render(
+    <Toolbar
+      tab={{ ...base, media: [{ url: "https://cdn.example/a.mp4", kind: "file" }] }}
+      addressRef={{ current: null }}
+      sitesOff={[]}
+      bookmarked={false}
+      onToggleBookmark={() => {}}
+      onSave={onSave}
+    />,
+  );
+  await userEvent.click(screen.getByRole("button", { name: "Save video, 1 found on this page" }));
+  expect(onSave).toHaveBeenCalled();
 });

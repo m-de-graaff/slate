@@ -48,6 +48,21 @@ vi.mock("../browser/api", () => ({
   },
 }));
 
+vi.mock("../capture/api", async () => {
+  const actual = await vi.importActual<typeof import("../capture/api")>("../capture/api");
+  return {
+    ...actual,
+    captureApi: {
+      jobs: vi.fn().mockResolvedValue([]),
+      tools: vi.fn().mockResolvedValue({ ffmpeg: true, ytdlp: false, folder: "C:\tools" }),
+      onJobsChanged: vi.fn().mockResolvedValue(() => {}),
+      save: vi.fn(),
+      cancel: vi.fn(),
+      clearFinished: vi.fn(),
+    },
+  };
+});
+
 vi.mock("../api", async () => {
   const actual = await vi.importActual<typeof import("../api")>("../api");
   return { ...actual, api: { lock: vi.fn(), getSettings: vi.fn() } };
@@ -70,6 +85,7 @@ const oneTab: TabsSnapshot = {
       site: "example.com",
       blocked: 0,
       http_warning: null,
+      media: [],
     },
   ],
   active: 1,

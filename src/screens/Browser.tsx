@@ -7,6 +7,9 @@ import PrivacySettings from "../browser/PrivacySettings";
 import Sidebar from "../browser/Sidebar";
 import StartPage from "../browser/StartPage";
 import Toolbar from "../browser/Toolbar";
+import { captureApi, type JobInfo, type ToolsStatus } from "../capture/api";
+import Downloads from "../capture/Downloads";
+import ToolsSettings from "../capture/ToolsSettings";
 import Home from "./Home";
 import Icon from "../Icon";
 
@@ -16,13 +19,15 @@ type Props = {
   onLocked: () => void;
 };
 
-type View = "page" | "settings";
+type View = "page" | "settings" | "downloads";
 
 export default function Browser({ profile, onProfileChange, onLocked }: Props) {
   const [snapshot, setSnapshot] = useState<TabsSnapshot>({ tabs: [], active: null, sites_off: [], held: [] });
   const [view, setView] = useState<View>("page");
   const [collapsed, setCollapsed] = useState(false);
   const [bookmarks, setBookmarks] = useState<Bookmark[]>([]);
+  const [jobs, setJobs] = useState<JobInfo[]>([]);
+  const [tools, setTools] = useState<ToolsStatus | null>(null);
   // A wish to put the cursor in the address bar: of tab `tab`, or of whichever tab is active.
   const [focusRequest, setFocusRequest] = useState<{ tab: number | null } | null>(null);
   const pageRef = useRef<HTMLDivElement>(null);
@@ -101,6 +106,34 @@ export default function Browser({ profile, onProfileChange, onLocked }: Props) {
     };
   }, []);
 
+  // Downloads, and the tools they need: looked for again whenever a view that shows them opens.
+  useEffect(() => {
+    let cancelled = false;
+    void captureApi.jobs().then((all) => {
+      if (!cancelled && all) setJobs(all);
+    });
+    const stop = captureApi.onJobsChanged((all) => {
+      if (!cancelled) setJobs(all);
+    });
+    return () => {
+      cancelled = true;
+      void stop.then((unlisten) => unlisten());
+    };
+  }, []);
+
+  useEffect(() => {
+    if (view === "page") return;
+    let cancelled = false;
+    void captureApi.tools().then((found) => {
+      if (!cancelled && found) setTools(found);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [view]);
+
+  const downloading = jobs.filter((job) => job.state === "queued" || job.state === "running").length;
+
   // Tell the backend where the page area is; the native tab is laid exactly over it.
   useEffect(() => {
     const element = pageRef.current;
@@ -165,6 +198,8 @@ export default function Browser({ profile, onProfileChange, onLocked }: Props) {
         onToggleCollapsed={() => setCollapsed((value) => !value)}
         onSettings={() => setView("settings")}
         onLock={() => void lock()}
+        downloading={downloading}
+        onDownloads={() => setView("downloads")}
       />
       <div className="browser-main">
         <Toolbar
@@ -174,6 +209,7 @@ export default function Browser({ profile, onProfileChange, onLocked }: Props) {
           sitesOff={snapshot.sites_off}
           bookmarked={bookmarked}
           onToggleBookmark={() => void toggleBookmark()}
+          onSave={() => setView((current) => (current === "downloads" ? "page" : "downloads"))}
         />
         <div className="page-area" ref={pageRef}>
           {view === "settings" && (
@@ -186,6 +222,16 @@ export default function Browser({ profile, onProfileChange, onLocked }: Props) {
               <PrivacySettings ephemeral={profile.ephemeral} />
               <BlockingSettings />
               <NetworkSettings />
+              <ToolsSettings tools={tools} />
+            </div>
+          )}
+          {view === "downloads" && (
+            <div className="settings-view">
+              <button type="button" className="ghost back-link" onClick={() => setView("page")}>
+                <Icon name="back" size={14} />
+                Back to browsing
+              </button>
+              <Downloads tab={activeTab} jobs={jobs} tools={tools} />
             </div>
           )}
           {httpWarning !== null && activeTab && (

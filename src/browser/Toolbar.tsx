@@ -9,9 +9,11 @@ type Props = {
   sitesOff: string[];
   bookmarked: boolean;
   onToggleBookmark: () => void;
+  /** Opens the downloads view. */
+  onSave?: () => void;
 };
 
-export default function Toolbar({ tab, addressRef, sitesOff, bookmarked, onToggleBookmark }: Props) {
+export default function Toolbar({ tab, addressRef, sitesOff, bookmarked, onToggleBookmark, onSave }: Props) {
   // While the field has focus it shows what the user is typing; otherwise the tab's address.
   const [draft, setDraft] = useState<string | null>(null);
   const [error, setError] = useState("");
@@ -166,6 +168,20 @@ export default function Toolbar({ tab, addressRef, sitesOff, bookmarked, onToggl
         >
           <Icon name="star" filled={bookmarked} />
         </button>
+        {onSave && (
+          <button
+            type="button"
+            className={(tab?.media.length ?? 0) > 0 ? "save has-media" : "save"}
+            aria-label={
+              (tab?.media.length ?? 0) > 0 ? `Save video, ${tab?.media.length} found on this page` : "Save video"
+            }
+            title="Save video"
+            onClick={onSave}
+          >
+            <Icon name="download" />
+            {(tab?.media.length ?? 0) > 0 && <span aria-hidden="true">{tab?.media.length}</span>}
+          </button>
+        )}
         <button
           type="button"
           className={blockingOff ? "blocking off" : "blocking"}

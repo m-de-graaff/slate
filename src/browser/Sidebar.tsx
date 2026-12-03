@@ -13,6 +13,9 @@ type Props = {
   onToggleCollapsed: () => void;
   onSettings: () => void;
   onLock: () => void;
+  /** Downloads waiting or running. */
+  downloading?: number;
+  onDownloads?: () => void;
 };
 
 function tabLabel(tab: TabInfo): string {
@@ -30,6 +33,8 @@ export default function Sidebar({
   onToggleCollapsed,
   onSettings,
   onLock,
+  downloading = 0,
+  onDownloads,
 }: Props) {
   const [showHeld, setShowHeld] = useState(false);
   const heldLabel = held.length === 1 ? "1 popup held" : `${held.length} popups held`;
@@ -162,6 +167,26 @@ export default function Sidebar({
           <span className="profile-name">{profileName}</span>
           {ephemeral && <span className="profile-tag">Ephemeral</span>}
         </div>
+      )}
+      {onDownloads && (
+        <button
+          type="button"
+          className="sidebar-action"
+          aria-label={downloading > 0 ? `Downloads, ${downloading} in progress` : "Downloads"}
+          onClick={onDownloads}
+        >
+          <Icon name="download" />
+          {!collapsed && (
+            <span aria-hidden="true" className="sidebar-action-text">
+              Downloads
+            </span>
+          )}
+          {downloading > 0 && (
+            <span aria-hidden="true" className="badge count">
+              {downloading}
+            </span>
+          )}
+        </button>
       )}
       <button type="button" className="sidebar-action" aria-label="Settings" onClick={onSettings}>
         <Icon name="settings" />

@@ -22,6 +22,7 @@ function tab(id: number, title: string, extra: Partial<TabInfo> = {}): TabInfo {
     site: "example.com",
     blocked: 0,
     http_warning: null,
+    media: [],
     ...extra,
   };
 }
