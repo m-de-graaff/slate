@@ -61,7 +61,11 @@ pub fn run() {
             #[cfg(debug_assertions)]
             if std::env::var_os("SLATE_SELFTEST").is_some() {
                 let handle = app.handle().clone();
-                std::thread::spawn(move || browser::selftest::run(handle));
+                if std::env::var_os("SLATE_SELFTEST_UI").is_some() {
+                    std::thread::spawn(move || browser::selftest::run_ui(handle));
+                } else {
+                    std::thread::spawn(move || browser::selftest::run(handle));
+                }
             }
             Ok(())
         })
@@ -99,6 +103,8 @@ pub fn run() {
             commands::reset_everything,
             commands::get_settings,
             commands::set_settings,
+            commands::network_status,
+            commands::network_set_dns,
             browser::commands::browser_tabs,
             browser::commands::browser_open,
             browser::commands::browser_navigate,

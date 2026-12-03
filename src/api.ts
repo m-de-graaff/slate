@@ -7,6 +7,7 @@ export type Settings = {
   idle_lock_secs: number;
   lock_on_minimize: boolean;
   lock_on_os_lock: boolean;
+  dns: string;
 };
 
 export const api = {

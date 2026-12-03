@@ -28,6 +28,7 @@ const settings: Settings = {
   idle_lock_secs: 300,
   lock_on_minimize: true,
   lock_on_os_lock: true,
+  dns: "cloudflare",
 };
 
 function renderHome(current = profile) {

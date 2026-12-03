@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { api, type ProfileInfo } from "../api";
 import { browserApi, type Bookmark, type TabsSnapshot } from "../browser/api";
 import BlockingSettings from "../browser/BlockingSettings";
+import NetworkSettings from "../browser/NetworkSettings";
 import PrivacySettings from "../browser/PrivacySettings";
 import Sidebar from "../browser/Sidebar";
 import StartPage from "../browser/StartPage";
@@ -180,6 +181,7 @@ export default function Browser({ profile, onProfileChange, onLocked }: Props) {
               <Home profile={profile} onProfileChange={onProfileChange} onLocked={onLocked} />
               <PrivacySettings ephemeral={profile.ephemeral} />
               <BlockingSettings />
+              <NetworkSettings />
             </div>
           )}
           {httpWarning !== null && activeTab && (

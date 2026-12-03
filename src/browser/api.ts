@@ -28,6 +28,8 @@ export type TabsSnapshot = {
 
 export type BlockingStatus = { ready: boolean; fetched_at: number | null };
 
+export type NetworkStatus = { dns: string; refused_service: number; refused_filter: number };
+
 export type HistoryStatus = { enabled: boolean; count: number };
 
 export type Bookmark = { url: string; title: string };
@@ -59,6 +61,8 @@ export const browserApi = {
   dismissHttpWarning: (id: number) => invoke<void>("browser_dismiss_http_warning", { id }),
   blockingStatus: () => invoke<BlockingStatus>("blocking_status"),
   updateLists: () => invoke<BlockingStatus>("blocking_update"),
+  networkStatus: () => invoke<NetworkStatus>("network_status"),
+  setDns: (dns: string) => invoke<NetworkStatus>("network_set_dns", { dns }),
   historyStatus: () => invoke<HistoryStatus>("history_status"),
   setHistoryEnabled: (enabled: boolean) => invoke<HistoryStatus>("history_set_enabled", { enabled }),
   clearHistory: () => invoke<HistoryStatus>("history_clear"),

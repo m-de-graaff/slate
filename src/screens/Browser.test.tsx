@@ -27,6 +27,8 @@ vi.mock("../browser/api", () => ({
     dismissHttpWarning: vi.fn(),
     blockingStatus: vi.fn().mockResolvedValue({ ready: true, fetched_at: null }),
     updateLists: vi.fn(),
+    networkStatus: vi.fn().mockResolvedValue({ dns: "cloudflare", refused_service: 0, refused_filter: 0 }),
+    setDns: vi.fn(),
     historyStatus: vi.fn().mockResolvedValue({ enabled: true, count: 0 }),
     setHistoryEnabled: vi.fn(),
     clearHistory: vi.fn(),
@@ -96,12 +98,14 @@ beforeEach(() => {
   mockedBrowser.setBounds.mockResolvedValue();
   mockedBrowser.setPageVisible.mockResolvedValue();
   mockedBrowser.blockingStatus.mockResolvedValue({ ready: true, fetched_at: null });
+  mockedBrowser.networkStatus.mockResolvedValue({ dns: "cloudflare", refused_service: 0, refused_filter: 0 });
   mockedApi.lock.mockResolvedValue();
   mockedApi.getSettings.mockResolvedValue({
     panic_hotkey: "Ctrl+Shift+F12",
     idle_lock_secs: 300,
     lock_on_minimize: true,
     lock_on_os_lock: true,
+    dns: "cloudflare",
   });
 });
 

@@ -5,6 +5,8 @@ use tauri::{AppHandle, State};
 use tauri_plugin_global_shortcut::GlobalShortcutExt;
 
 use crate::error::AppError;
+use crate::net::resolver::Dns;
+use crate::net::{Net, NetworkStatus};
 use crate::lockwatch;
 use crate::session::ProfileInfo;
 use crate::settings::Settings;
@@ -17,6 +19,8 @@ const MAX_BACKOFF_SECS: u64 = 10;
 
 #[tauri::command]
 pub fn session_status(state: State<'_, AppState>) -> CmdResult<Option<ProfileInfo>> {
+    #[cfg(debug_assertions)]
+    UI_STARTED.store(true, std::sync::atomic::Ordering::Relaxed);
     state.status()
 }
 
@@ -83,6 +87,24 @@ pub fn reset_everything(app: AppHandle, state: State<'_, AppState>) -> CmdResult
     crate::browser::shutdown(&app);
     state.reset_everything()
 }
+
+#[tauri::command]
+pub fn network_status(net: State<'_, Net>) -> NetworkStatus {
+    net.status()
+}
+
+/// Changes who looks site names up, at once and for later runs.
+#[tauri::command]
+pub fn network_set_dns(net: State<'_, Net>, state: State<'_, AppState>, dns: String) -> CmdResult<NetworkStatus> {
+    let choice = Dns::parse(&dns).ok_or_else(|| AppError::Internal("unknown dns choice".into()))?;
+    state.update_settings(Settings { dns: choice.as_setting().to_string(), ..state.settings() })?;
+    net.resolver().set_dns(choice);
+    Ok(net.status())
+}
+
+/// Debug builds only: set once the app's own interface has made its first call.
+#[cfg(debug_assertions)]
+pub static UI_STARTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 #[tauri::command]
 pub fn get_settings(state: State<'_, AppState>) -> Settings {
