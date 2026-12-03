@@ -31,6 +31,9 @@ vi.mock("../browser/api", () => ({
     setHistoryEnabled: vi.fn(),
     clearHistory: vi.fn(),
     clearCookies: vi.fn(),
+    bookmarks: vi.fn().mockResolvedValue([]),
+    addBookmark: vi.fn(),
+    removeBookmark: vi.fn(),
     onTabsChanged: vi.fn(async (handler: (snapshot: TabsSnapshot) => void) => {
       tabsHandler = handler;
       return () => {};
@@ -256,4 +259,21 @@ test("the page comes back when the warning is gone", async () => {
   act(() => tabsHandler?.(oneTab));
   expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   expect(mockedBrowser.setPageVisible).toHaveBeenLastCalledWith(true);
+});
+
+test("the bookmark button adds the page, and the start page lists and opens bookmarks", async () => {
+  const saved = [{ url: "https://example.com/", title: "Example" }];
+  mockedBrowser.restore.mockResolvedValue(oneTab);
+  mockedBrowser.bookmarks.mockResolvedValue([]);
+  mockedBrowser.addBookmark.mockResolvedValue(saved);
+  render(<Browser profile={profile} onProfileChange={() => {}} onLocked={() => {}} />);
+  // Until the tab list arrives there is no tab, and the button is disabled.
+  await screen.findByRole("button", { name: "Example" });
+  await userEvent.click(await screen.findByRole("button", { name: "Bookmark this page" }));
+  expect(mockedBrowser.addBookmark).toHaveBeenCalledWith("https://example.com/", "Example");
+  expect(await screen.findByRole("button", { name: "Remove bookmark" })).toBeInTheDocument();
+  // A blank tab shows the bookmark on the start page.
+  act(() => tabsHandler?.(blankTab));
+  await userEvent.click(await screen.findByRole("button", { name: "Example, example.com" }));
+  expect(mockedBrowser.navigate).toHaveBeenCalledWith(blankTab.active, "https://example.com/");
 });

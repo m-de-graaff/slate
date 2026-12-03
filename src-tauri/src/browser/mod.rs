@@ -529,6 +529,28 @@ pub fn clear_cookies(app: &AppHandle) -> Result<(), AppError> {
     with_session_of(app, generation, |session| Ok(cookies::clear(session.db())?))
 }
 
+pub fn bookmarks(app: &AppHandle) -> Result<Vec<places::Bookmark>, AppError> {
+    app.state::<AppState>().with_session(|session| Ok(places::bookmarks(session.db())?))
+}
+
+pub fn add_bookmark(app: &AppHandle, url: &str, title: &str) -> Result<Vec<places::Bookmark>, AppError> {
+    if !places::is_recordable(url) {
+        return Err(AppError::InvalidAddress);
+    }
+    let title = if title.trim().is_empty() { url } else { title.trim() };
+    app.state::<AppState>().with_session(|session| {
+        places::add_bookmark(session.db(), url, title, unix_now())?;
+        Ok(places::bookmarks(session.db())?)
+    })
+}
+
+pub fn remove_bookmark(app: &AppHandle, url: &str) -> Result<Vec<places::Bookmark>, AppError> {
+    app.state::<AppState>().with_session(|session| {
+        places::remove_bookmark(session.db(), url)?;
+        Ok(places::bookmarks(session.db())?)
+    })
+}
+
 /// Re-applies visibility and position of every tab, then tells the UI.
 fn refresh(app: &AppHandle) {
     let handle = app.clone();

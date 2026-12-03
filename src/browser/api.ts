@@ -30,6 +30,8 @@ export type BlockingStatus = { ready: boolean; fetched_at: number | null };
 
 export type HistoryStatus = { enabled: boolean; count: number };
 
+export type Bookmark = { url: string; title: string };
+
 export type Bounds ={ x: number; y: number; width: number; height: number };
 
 export const browserApi = {
@@ -59,6 +61,9 @@ export const browserApi = {
   setHistoryEnabled: (enabled: boolean) => invoke<HistoryStatus>("history_set_enabled", { enabled }),
   clearHistory: () => invoke<HistoryStatus>("history_clear"),
   clearCookies: () => invoke<void>("cookies_clear"),
+  bookmarks: () => invoke<Bookmark[]>("bookmarks_list"),
+  addBookmark: (url: string, title: string) => invoke<Bookmark[]>("bookmark_add", { url, title }),
+  removeBookmark: (url: string) => invoke<Bookmark[]>("bookmark_remove", { url }),
   onTabsChanged: (handler: (snapshot: TabsSnapshot) => void): Promise<UnlistenFn> =>
     listen<TabsSnapshot>("tabs-changed", (event) => handler(event.payload)),
   onFocusAddress: (handler: () => void): Promise<UnlistenFn> =>

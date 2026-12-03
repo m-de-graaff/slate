@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState } from "react";
 import { api, type ProfileInfo } from "../api";
-import { browserApi, type TabsSnapshot } from "../browser/api";
+import { browserApi, type Bookmark, type TabsSnapshot } from "../browser/api";
 import BlockingSettings from "../browser/BlockingSettings";
 import PrivacySettings from "../browser/PrivacySettings";
 import Sidebar from "../browser/Sidebar";
+import StartPage from "../browser/StartPage";
 import Toolbar from "../browser/Toolbar";
 import Home from "./Home";
 
@@ -19,6 +20,7 @@ export default function Browser({ profile, onProfileChange, onLocked }: Props) {
   const [snapshot, setSnapshot] = useState<TabsSnapshot>({ tabs: [], active: null, sites_off: [], held: [] });
   const [view, setView] = useState<View>("page");
   const [collapsed, setCollapsed] = useState(false);
+  const [bookmarks, setBookmarks] = useState<Bookmark[]>([]);
   // A wish to put the cursor in the address bar: of tab `tab`, or of whichever tab is active.
   const [focusRequest, setFocusRequest] = useState<{ tab: number | null } | null>(null);
   const pageRef = useRef<HTMLDivElement>(null);
@@ -27,6 +29,17 @@ export default function Browser({ profile, onProfileChange, onLocked }: Props) {
   activeRef.current = snapshot.active;
 
   const activeTab = snapshot.tabs.find((tab) => tab.id === snapshot.active) ?? null;
+  const bookmarked = activeTab !== null && bookmarks.some((bookmark) => bookmark.url === activeTab.url);
+
+  async function toggleBookmark() {
+    if (!activeTab || activeTab.url === "") return;
+    setBookmarks(
+      bookmarked
+        ? await browserApi.removeBookmark(activeTab.url)
+        : await browserApi.addBookmark(activeTab.url, activeTab.title),
+    );
+  }
+
   const httpWarning = view === "page" ? (activeTab?.http_warning ?? null) : null;
   const warningHost = (() => {
     try {
@@ -73,6 +86,16 @@ export default function Browser({ profile, onProfileChange, onLocked }: Props) {
       cancelled = true;
       void stopTabs.then((stop) => stop());
       void stopFocus.then((stop) => stop());
+    };
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    void browserApi.bookmarks().then((all) => {
+      if (!cancelled) setBookmarks(all);
+    });
+    return () => {
+      cancelled = true;
     };
   }, []);
 
@@ -140,7 +163,14 @@ export default function Browser({ profile, onProfileChange, onLocked }: Props) {
         onLock={() => void lock()}
       />
       <div className="browser-main">
-        <Toolbar key={activeTab?.id ?? "none"} tab={activeTab} addressRef={addressRef} sitesOff={snapshot.sites_off} />
+        <Toolbar
+          key={activeTab?.id ?? "none"}
+          tab={activeTab}
+          addressRef={addressRef}
+          sitesOff={snapshot.sites_off}
+          bookmarked={bookmarked}
+          onToggleBookmark={() => void toggleBookmark()}
+        />
         <div className="page-area" ref={pageRef}>
           {view === "settings" && (
             <div className="settings-view">
@@ -169,8 +199,12 @@ export default function Browser({ profile, onProfileChange, onLocked }: Props) {
               </div>
             </section>
           )}
-          {view === "page" && activeTab?.url === "" && (
-            <p className="start-page">Type an address or a search above.</p>
+          {view === "page" && activeTab && activeTab.url === "" && (
+            <StartPage
+              bookmarks={bookmarks}
+              onOpen={(url) => void browserApi.navigate(activeTab.id, url)}
+              onRemove={(url) => void browserApi.removeBookmark(url).then(setBookmarks)}
+            />
           )}
         </div>
       </div>

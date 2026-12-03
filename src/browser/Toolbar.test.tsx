@@ -31,10 +31,19 @@ const base: TabInfo = {
   http_warning: null,
 };
 
-function renderToolbar(tab: TabInfo | null = base, sitesOff: string[] = []) {
+function renderToolbar(tab: TabInfo | null = base, sitesOff: string[] = [], bookmarked = false) {
   const addressRef = createRef<HTMLInputElement>();
-  const view = render(<Toolbar tab={tab} addressRef={addressRef} sitesOff={sitesOff} />);
-  return { addressRef, ...view };
+  const onToggleBookmark = vi.fn();
+  const view = render(
+    <Toolbar
+      tab={tab}
+      addressRef={addressRef}
+      sitesOff={sitesOff}
+      bookmarked={bookmarked}
+      onToggleBookmark={onToggleBookmark}
+    />,
+  );
+  return { addressRef, onToggleBookmark, ...view };
 }
 
 beforeEach(() => {
@@ -68,7 +77,7 @@ test("Escape abandons the edit and shows the tab's address again", async () => {
 
 test("the address follows the tab when it is not being edited", () => {
   const { rerender, addressRef } = renderToolbar();
-  rerender(<Toolbar tab={{ ...base, url: "https://example.com/next" }} addressRef={addressRef} sitesOff={[]} />);
+  rerender(<Toolbar tab={{ ...base, url: "https://example.com/next" }} addressRef={addressRef} sitesOff={[]} bookmarked={false} onToggleBookmark={() => {}} />);
   expect(screen.getByLabelText("Address or search")).toHaveValue("https://example.com/next");
 });
 
@@ -83,7 +92,7 @@ test("reload becomes stop while loading", async () => {
   const { rerender, addressRef } = renderToolbar();
   await userEvent.click(screen.getByRole("button", { name: "Reload" }));
   expect(mocked.reload).toHaveBeenCalledWith(7);
-  rerender(<Toolbar tab={{ ...base, loading: true }} addressRef={addressRef} sitesOff={[]} />);
+  rerender(<Toolbar tab={{ ...base, loading: true }} addressRef={addressRef} sitesOff={[]} bookmarked={false} onToggleBookmark={() => {}} />);
   await userEvent.click(screen.getByRole("button", { name: "Stop" }));
   expect(mocked.stop).toHaveBeenCalledWith(7);
 });
@@ -125,4 +134,20 @@ test("the blocking switch says when blocking is off and switches it back on", as
 test("the blocking switch is disabled where there is no site", () => {
   renderToolbar({ ...base, url: "", site: "" });
   expect(screen.getByRole("button", { name: "Blocking" })).toBeDisabled();
+});
+
+test("the bookmark button says what it will do and reports the click", async () => {
+  const { onToggleBookmark } = renderToolbar();
+  const button = screen.getByRole("button", { name: "Bookmark this page" });
+  expect(button).toHaveAttribute("aria-pressed", "false");
+  await userEvent.click(button);
+  expect(onToggleBookmark).toHaveBeenCalledTimes(1);
+});
+
+test("a bookmarked page offers to remove the bookmark; a blank tab cannot be bookmarked", () => {
+  const { unmount } = renderToolbar(base, [], true);
+  expect(screen.getByRole("button", { name: "Remove bookmark" })).toHaveAttribute("aria-pressed", "true");
+  unmount();
+  renderToolbar({ ...base, url: "", site: "" });
+  expect(screen.getByRole("button", { name: "Bookmark this page" })).toBeDisabled();
 });

@@ -51,7 +51,28 @@ button:disabled { opacity: 0.5; cursor: default; }
 .toolbar .address { flex: 1; min-width: 0; }
 .toolbar-error { color: #ff8787; white-space: nowrap; }
 .page-area { flex: 1; min-height: 0; position: relative; overflow: auto; }
-.start-page { color: #a8aebb; text-align: center; margin-top: 20vh; }
+.start-page { color: #a8aebb; text-align: center; margin-top: 12vh; padding: 0 24px; }
+.bookmark-grid {
+  list-style: none; margin: 32px auto 0; padding: 0; max-width: 760px;
+  display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 12px;
+}
+.bookmark { position: relative; }
+.bookmark-open {
+  width: 100%; margin: 0; padding: 16px 8px 12px; display: flex; flex-direction: column;
+  align-items: center; gap: 6px; color: inherit;
+}
+.bookmark-letter {
+  width: 40px; height: 40px; border-radius: 10px; background: #2f3542; color: #e6e8ee;
+  display: flex; align-items: center; justify-content: center; font-size: 18px;
+}
+.bookmark-title, .bookmark-host { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bookmark-title { color: #e6e8ee; }
+.bookmark-host { font-size: 12px; }
+.bookmark-remove {
+  position: absolute; top: 4px; right: 4px; margin: 0; padding: 2px 8px;
+  border: none; background: transparent; color: #a8aebb;
+}
+.bookmark-remove:hover, .bookmark-remove:focus-visible { color: #ff8787; }
 .settings-view { padding: 16px 24px; }
 .settings-view main { padding-top: 16px; }
 .toolbar .blocking { white-space: nowrap; font-variant-numeric: tabular-nums; }

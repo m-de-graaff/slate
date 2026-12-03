@@ -571,6 +571,9 @@ pub fn run(app: AppHandle) {
     report.check("nothing is recorded while history is off", visits() == before, visits());
     report.check("history switched on", browser::set_history_enabled(&app, true).is_ok(), "");
     report.check("history cleared", browser::clear_history(&app).is_ok() && visits() == 0, visits());
+    let marks = browser::add_bookmark(&app, &format!("{base}/two"), "Two").map(|all| all.len());
+    report.check("a bookmark is added", matches!(marks, Ok(1)), format!("{marks:?}"));
+    report.check("only web pages can be bookmarked", browser::add_bookmark(&app, "about:blank", "x").is_err(), "");
     report.check("saved logins cleared", browser::clear_cookies(&app).is_ok(), "");
     let _ = browser::navigate(&app, second, &format!("{base}/whoami"));
     wait_for(30, || loaded(second, "Selftest Whoami"));
@@ -592,6 +595,10 @@ pub fn run(app: AppHandle) {
     );
     let visible = engine::eval(&app, who, "document.cookie");
     report.check("a restored HttpOnly cookie is still hidden from scripts", !visible.contains(SID_CANARY), &visible);
+    lockwatch::lock_app(&app, false);
+    report.check("profile unlocks a third time", state.unlock(passcode).is_ok(), "");
+    let kept = browser::bookmarks(&app).unwrap_or_default();
+    report.check("bookmarks survive a lock", kept.len() == 1 && kept[0].title == "Two", format!("{kept:?}"));
     lockwatch::lock_app(&app, false);
 
     // An ephemeral session gets none of it.

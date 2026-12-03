@@ -6,9 +6,11 @@ type Props = {
   tab: TabInfo | null;
   addressRef: RefObject<HTMLInputElement | null>;
   sitesOff: string[];
+  bookmarked: boolean;
+  onToggleBookmark: () => void;
 };
 
-export default function Toolbar({ tab, addressRef, sitesOff }: Props) {
+export default function Toolbar({ tab, addressRef, sitesOff, bookmarked, onToggleBookmark }: Props) {
   // While the field has focus it shows what the user is typing; otherwise the tab's address.
   const [draft, setDraft] = useState<string | null>(null);
   const [error, setError] = useState("");
@@ -94,6 +96,15 @@ export default function Toolbar({ tab, addressRef, sitesOff }: Props) {
         onChange={(e) => setDraft(e.target.value)}
         onKeyDown={onKeyDown}
       />
+      <button
+        type="button"
+        aria-label={bookmarked ? "Remove bookmark" : "Bookmark this page"}
+        aria-pressed={bookmarked}
+        disabled={!tab || tab.url === ""}
+        onClick={onToggleBookmark}
+      >
+        <span aria-hidden="true">{bookmarked ? "★" : "☆"}</span>
+      </button>
       <button
         type="button"
         className={blockingOff ? "blocking off" : "blocking"}
