@@ -16,7 +16,7 @@ No dependency was added or changed.
 | `cargo test` integration (`tests/no_plaintext.rs`) | 1 passed |
 | `pnpm test` | 68 passed (Launch 6, Home 7, App 2, Sidebar 9, Toolbar 17, Browser 15, BlockingSettings 4, PrivacySettings 5, StartPage 3) |
 | `pnpm build` (type check + bundle) | passed |
-| Self-test (`SLATE_SELFTEST=1`, debug build) | `RESULT PASS`, exit code 0: 105 PASS, 0 FAIL. Three runs in a row, each 105 PASS (41 s, 41 s, 32 s) |
+| Self-test (`SLATE_SELFTEST=1`, debug build) | `RESULT PASS`, exit code 0: 105 PASS, 0 FAIL. Three runs in a row, each 105 PASS (41 s, 41 s, 32 s). After the guard added later (Deviation 6): one run, 107 PASS, 0 FAIL |
 | Release build ignores `SLATE_SELFTEST` | Pass: no `slate-selftest.log` after 9 s; app on its launch screen |
 
 The frontend counts after each task matched the plan: 53, 58, 64, 68.
@@ -28,6 +28,7 @@ The frontend counts after each task matched the plan: 53, 58, 64, 68.
 | 1 | `FAIL self-test uses its own data folder: C:\Users\Mark\AppData\Local\app.slate.desktop`, `RESULT FAIL`, exit 1. This one run started an ephemeral session in the real data folder, as every self-test before it did; no profile was involved |
 | 4 | With the `save_session` stub: `FAIL a save stores every cookie of the profile: []` and `FAIL the saved login is sent with the first request after unlock`, the other new checks PASS, exit 1. Exactly as the plan predicts |
 | 5, 6, 7 | Did not compile before the implementation (`restore_session`, `set_history_enabled`, `add_bookmark` missing). The plan has no fail-first run for these |
+| Guard (Deviation 6) | `FAIL a save before the tabs are restored keeps the saved tabs: []`, 106 PASS, `RESULT FAIL`, exit 1 |
 
 The unit and component tests were each run before their implementation and failed as the plan
 says: `db::init` missing; places 2 passed and 5 failed; cookies 3 passed and 3 failed; the
@@ -162,6 +163,14 @@ RESULT PASS
 exit code 0
 ```
 
+The run after the guard has the same lines (other port and tab ids) plus these two, after
+`bookmarks survive a lock`:
+
+```
+PASS profile unlocks a fourth time: 
+PASS a save before the tabs are restored keeps the saved tabs: ["http://127.0.0.1:55892/login", "http://127.0.0.1:55892/login", "http://127.0.0.1:55892/whoami"]
+```
+
 ## What a script could check on `slate.exe`
 
 No profile was created, unlocked or deleted in the real vault. That leaves two sources of
@@ -247,6 +256,17 @@ right while its own UI is showing, so that reading is not used.
    Step 7, Task 8 Step 4, Task 9 Step 2), not with `pnpm tauri dev` and a profile. What that
    leaves open is under "Not verified".
 5. The plan file was committed with Task 1 (`git add -A`).
+6. **`save_session` writes the tab list only once the session's tabs have been restored**
+   (added after the nine tasks, at the user's request). As the plan has it, a save that ran
+   before the UI's `browser_restore` call (the 30-second save, a lock or the panic key landing
+   in that short window) wrote the still empty list over the profile's saved tabs. Now such a
+   save leaves the saved list as it was; cookies are saved as before. The self-test checks it:
+   its third unlock locks without restoring, and the fourth gets the three tabs back. Because
+   of the guard, the self-test's first profile session now calls `restore_session` after
+   unlocking, as the browser screen does; without that call its tabs were, correctly, not
+   saved and six later checks failed. No assertion was changed. The rerun after the guard
+   covered `cargo test` (129 + 1), `pnpm test` (68), `pnpm build` and the self-test; the
+   release build and the scripted pass on `slate.exe` were not repeated.
 
 Nothing needed changing for the compiler: every snippet compiled as written, including the
 WebView2 calls. The spike's `cookies` and `set_cookie` agree with the plan on the shape of
@@ -264,14 +284,8 @@ thread; `lock`, `browser_close`, `browser_activate`, `browser_cycle` and `browse
 
 ## Observations
 
-- **A save that runs before the tabs are restored replaces the saved tab list with an empty
-  one.** `save_session` writes whatever the tab list holds, and until the UI's
-  `browser_restore` call has run, that is nothing. The UI calls it as soon as the browser
-  screen appears, so the window is short, but the 30-second save, a lock or the panic key
-  landing in it would cost the profile its tabs (cookies, bookmarks and history are not
-  affected). The self-test does exactly this on its third unlock, where it does not matter. A
-  one-line guard (write the list only once `restored` is set) would close it. It was not made:
-  it changes when the plan's `save_session` writes, so it is a decision for the plan's owner.
+- A save that ran before the tabs were restored used to replace the saved tab list with an
+  empty one. This is fixed; see Deviation 6.
 - "Sign out of all sites" and a 30-second save can overlap: a save that read the cookies just
   before the sign-out can write them back after it. The next save (30 seconds later, or the
   lock) reads the now empty set and corrects it; only a crash in between would leave them
@@ -311,7 +325,6 @@ thread; `lock`, `browser_close`, `browser_activate`, `browser_cycle` and `browse
 - There is no page that lists the history.
 - Restored tabs come back at their address, not with their back/forward history or scroll
   position.
-- A save before the restore empties the saved tab list (first Observation).
 - Cookies are read only while at least one tab has a live page; a session in which every tab
   is still suspended saves no cookies, which loses nothing because none can have changed.
 - The search engine is still fixed (the plan's open question 4).
