@@ -16,7 +16,8 @@
         "title": "Slate",
         "width": 1100,
         "height": 720,
-        "contentProtected": true
+        "contentProtected": true,
+        "additionalBrowserArgs": "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --proxy-server=http://127.0.0.1:9 --disable-background-networking --disable-component-update --disable-domain-reliability"
       }
     ],
     "security": {

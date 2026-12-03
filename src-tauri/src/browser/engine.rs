@@ -56,6 +56,7 @@ fn browser_args(proxy_port: u16) -> String {
     format!(
         "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection \
          --force-webrtc-ip-handling-policy=disable_non_proxied_udp \
+         --disable-background-networking --disable-component-update --disable-domain-reliability --disable-quic \
          --proxy-server=http://127.0.0.1:{proxy_port} --proxy-bypass-list=<-loopback>"
     )
 }

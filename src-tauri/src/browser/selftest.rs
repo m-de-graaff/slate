@@ -198,6 +198,17 @@ impl Report {
     }
 }
 
+/// A run of its own (`SLATE_SELFTEST_UI=1`): only checks that the app's own window loaded its
+/// interface. Separate from `run`, because a live interface would open tabs of its own.
+pub fn run_ui(app: AppHandle) {
+    let mut report = Report { lines: Vec::new(), failed: false };
+    let started = wait_for(60, || crate::commands::UI_STARTED.load(Ordering::Relaxed));
+    report.check("the app's own window loaded its interface", started, "");
+    report.lines.push(if report.failed { "RESULT FAIL".into() } else { "RESULT PASS".into() });
+    let _ = fs::write(std::env::temp_dir().join("slate-selftest.log"), report.lines.join("\r\n"));
+    app.exit(if report.failed { 1 } else { 0 });
+}
+
 pub fn run(app: AppHandle) {
     let mut report = Report { lines: Vec::new(), failed: false };
     let port = serve();
