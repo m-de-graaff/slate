@@ -17,6 +17,8 @@
         "width": 1100,
         "height": 720,
         "contentProtected": true,
+        "theme": "Dark",
+        "backgroundColor": "#08090a",
         "additionalBrowserArgs": "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --proxy-server=http://127.0.0.1:9 --disable-background-networking --disable-component-update --disable-domain-reliability"
       }
     ],

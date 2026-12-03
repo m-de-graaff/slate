@@ -1,5 +1,6 @@
 import { useId, useRef, useState, type FormEvent, type KeyboardEvent, type RefObject } from "react";
 import { errorMessage } from "../api";
+import Icon from "../Icon";
 import { browserApi, type Suggestion, type TabInfo } from "./api";
 
 type Props = {
@@ -100,7 +101,7 @@ export default function Toolbar({ tab, addressRef, sitesOff, bookmarked, onToggl
           disabled={!tab?.can_go_back}
           onClick={() => tab && void browserApi.back(tab.id)}
         >
-          <span aria-hidden="true">←</span>
+          <Icon name="back" />
         </button>
         <button
           type="button"
@@ -108,11 +109,11 @@ export default function Toolbar({ tab, addressRef, sitesOff, bookmarked, onToggl
           disabled={!tab?.can_go_forward}
           onClick={() => tab && void browserApi.forward(tab.id)}
         >
-          <span aria-hidden="true">→</span>
+          <Icon name="forward" />
         </button>
         {tab?.loading ? (
           <button type="button" aria-label="Stop" onClick={() => void browserApi.stop(tab.id)}>
-            <span aria-hidden="true">✕</span>
+            <Icon name="close" />
           </button>
         ) : (
           <button
@@ -121,9 +122,11 @@ export default function Toolbar({ tab, addressRef, sitesOff, bookmarked, onToggl
             disabled={!tab || tab.url === ""}
             onClick={() => tab && void browserApi.reload(tab.id)}
           >
-            <span aria-hidden="true">⟳</span>
+            <Icon name="reload" />
           </button>
         )}
+        <div className={tab?.loading ? "address-wrap loading" : "address-wrap"}>
+        <Icon name={value === "" ? "search" : "globe"} size={14} />
         <input
           ref={addressRef}
           type="text"
@@ -153,6 +156,7 @@ export default function Toolbar({ tab, addressRef, sitesOff, bookmarked, onToggl
           }}
           onKeyDown={onKeyDown}
         />
+        </div>
         <button
           type="button"
           aria-label={bookmarked ? "Remove bookmark" : "Bookmark this page"}
@@ -160,7 +164,7 @@ export default function Toolbar({ tab, addressRef, sitesOff, bookmarked, onToggl
           disabled={!tab || tab.url === ""}
           onClick={onToggleBookmark}
         >
-          <span aria-hidden="true">{bookmarked ? "★" : "☆"}</span>
+          <Icon name="star" filled={bookmarked} />
         </button>
         <button
           type="button"
@@ -171,7 +175,8 @@ export default function Toolbar({ tab, addressRef, sitesOff, bookmarked, onToggl
           disabled={!tab || site === ""}
           onClick={() => tab && void browserApi.setSiteBlocking(tab.id, blockingOff)}
         >
-          <span aria-hidden="true">{blockingOff ? "Off" : `Blocked ${tab?.blocked ?? 0}`}</span>
+          <Icon name="shield" />
+          <span aria-hidden="true">{blockingOff ? "Off" : (tab?.blocked ?? 0)}</span>
         </button>
         {error && (
           <span className="toolbar-error" role="alert">
@@ -192,8 +197,13 @@ export default function Toolbar({ tab, addressRef, sitesOff, bookmarked, onToggl
               onMouseDown={(event) => event.preventDefault()}
               onClick={() => void go(suggestion.url)}
             >
-              {suggestion.title || suggestion.url} — {suggestion.url}
-              {suggestion.bookmark ? " (bookmark)" : ""}
+              <Icon name={suggestion.bookmark ? "star" : "globe"} size={14} />
+              <span className="suggestion-title">{suggestion.title || suggestion.url}</span>
+              <span className="suggestion-url">
+                {" — "}
+                {suggestion.url}
+                {suggestion.bookmark ? " (bookmark)" : ""}
+              </span>
             </li>
           ))}
         </ul>

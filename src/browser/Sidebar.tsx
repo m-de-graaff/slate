@@ -1,4 +1,5 @@
 import { useState } from "react";
+import Icon from "../Icon";
 import { browserApi, type TabInfo } from "./api";
 
 type Props = {
@@ -6,6 +7,9 @@ type Props = {
   active: number | null;
   collapsed: boolean;
   held: string[];
+  /** Shown at the foot of the sidebar. */
+  profileName?: string;
+  ephemeral?: boolean;
   onToggleCollapsed: () => void;
   onSettings: () => void;
   onLock: () => void;
@@ -21,6 +25,8 @@ export default function Sidebar({
   active,
   collapsed,
   held,
+  profileName,
+  ephemeral = false,
   onToggleCollapsed,
   onSettings,
   onLock,
@@ -29,14 +35,43 @@ export default function Sidebar({
   const heldLabel = held.length === 1 ? "1 popup held" : `${held.length} popups held`;
   return (
     <aside className="sidebar">
+      <div className="sidebar-head">
+        {!collapsed && (
+          <span className="brand" aria-hidden="true">
+            <span className="brand-mark" />
+            Slate
+          </span>
+        )}
+        <button
+          type="button"
+          className="icon-button"
+          aria-label={collapsed ? "Expand sidebar" : "Collapse sidebar"}
+          onClick={onToggleCollapsed}
+        >
+          <Icon name={collapsed ? "chevronsRight" : "chevronsLeft"} />
+        </button>
+      </div>
       <button
         type="button"
-        className="sidebar-action"
-        aria-label={collapsed ? "Expand sidebar" : "Collapse sidebar"}
-        onClick={onToggleCollapsed}
+        className="sidebar-action new-tab"
+        aria-label="New tab"
+        onClick={() => void browserApi.open()}
       >
-        <span aria-hidden="true">{collapsed ? "»" : "«"}</span>
+        <Icon name="plus" />
+        {!collapsed && (
+          <span aria-hidden="true" className="sidebar-action-text">
+            New tab
+          </span>
+        )}
+        {!collapsed && (
+          <kbd aria-hidden="true">Ctrl T</kbd>
+        )}
       </button>
+      {!collapsed && tabs.length > 0 && (
+        <div className="sidebar-label" aria-hidden="true">
+          Tabs
+        </div>
+      )}
       <nav aria-label="Tabs" className="tab-list">
         {tabs.map((tab) => (
           <div key={tab.id} className={tab.id === active ? "tab active" : "tab"}>
@@ -48,10 +83,14 @@ export default function Sidebar({
               title={tab.title}
               onClick={() => void browserApi.activate(tab.id)}
             >
-              <span aria-hidden="true">
-                {tab.audible ? "♪ " : ""}
-                {collapsed ? (tab.title || "•").slice(0, 1).toUpperCase() : tab.title || tab.url}
+              <span aria-hidden="true" className={tab.loading ? "tab-icon loading" : "tab-icon"}>
+                {tab.audible ? <Icon name="volume" size={13} /> : (tab.title || tab.site || "•").slice(0, 1).toUpperCase()}
               </span>
+              {!collapsed && (
+                <span aria-hidden="true" className="tab-text">
+                  {tab.title || tab.url || "New tab"}
+                </span>
+              )}
             </button>
             {!collapsed && (
               <button
@@ -60,24 +99,16 @@ export default function Sidebar({
                 aria-label={`Close ${tab.title || "tab"}`}
                 onClick={() => void browserApi.close(tab.id)}
               >
-                <span aria-hidden="true">×</span>
+                <Icon name="close" size={13} />
               </button>
             )}
           </div>
         ))}
       </nav>
-      <button
-        type="button"
-        className="sidebar-action"
-        aria-label="New tab"
-        onClick={() => void browserApi.open()}
-      >
-        <span aria-hidden="true">{collapsed ? "+" : "+ New tab"}</span>
-      </button>
       {held.length > 0 && (
         <button
           type="button"
-          className="sidebar-action"
+          className="sidebar-action held"
           aria-label={heldLabel}
           aria-expanded={showHeld && !collapsed}
           onClick={() => {
@@ -89,7 +120,17 @@ export default function Sidebar({
             }
           }}
         >
-          <span aria-hidden="true">{collapsed ? held.length : heldLabel}</span>
+          <Icon name="popup" />
+          {!collapsed && (
+            <span aria-hidden="true" className="sidebar-action-text">
+              {heldLabel}
+            </span>
+          )}
+          {collapsed && (
+            <span aria-hidden="true" className="badge">
+              {held.length}
+            </span>
+          )}
         </button>
       )}
       {held.length > 0 && showHeld && !collapsed && (
@@ -108,18 +149,35 @@ export default function Sidebar({
             </li>
           ))}
           <li>
-            <button type="button" aria-label="Clear held popups" onClick={() => void browserApi.clearHeld()}>
-              <span aria-hidden="true">Clear</span>
+            <button type="button" className="held-clear" aria-label="Clear held popups" onClick={() => void browserApi.clearHeld()}>
+              <span aria-hidden="true">Clear all</span>
             </button>
           </li>
         </ul>
       )}
       <div className="sidebar-spacer" />
+      {!collapsed && profileName && (
+        <div className="profile-chip" aria-hidden="true">
+          <span className={ephemeral ? "profile-dot ephemeral" : "profile-dot"} />
+          <span className="profile-name">{profileName}</span>
+          {ephemeral && <span className="profile-tag">Ephemeral</span>}
+        </div>
+      )}
       <button type="button" className="sidebar-action" aria-label="Settings" onClick={onSettings}>
-        <span aria-hidden="true">{collapsed ? "⚙" : "Settings"}</span>
+        <Icon name="settings" />
+        {!collapsed && (
+          <span aria-hidden="true" className="sidebar-action-text">
+            Settings
+          </span>
+        )}
       </button>
       <button type="button" className="sidebar-action" aria-label="Lock" onClick={onLock}>
-        <span aria-hidden="true">{collapsed ? "🔒" : "Lock"}</span>
+        <Icon name="lock" />
+        {!collapsed && (
+          <span aria-hidden="true" className="sidebar-action-text">
+            Lock
+          </span>
+        )}
       </button>
     </aside>
   );

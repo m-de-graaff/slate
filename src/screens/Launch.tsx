@@ -47,8 +47,10 @@ export default function Launch({ onUnlocked }: Props) {
   }
 
   return (
-    <main>
+    <main className="launch">
+      <div className="launch-mark" aria-hidden="true" />
       <h1>Slate</h1>
+      <p className="launch-sub">Enter a passcode to open its profile.</p>
       <form onSubmit={submit}>
         <label htmlFor="passcode">Passcode</label>
         <input
@@ -63,7 +65,7 @@ export default function Launch({ onUnlocked }: Props) {
           <button className="primary" type="submit" disabled={busy || passcode.length === 0}>
             Unlock
           </button>
-          <button type="button" disabled={busy} onClick={() => void run(api.startEphemeral)}>
+          <button type="button" className="ghost" disabled={busy} onClick={() => void run(api.startEphemeral)}>
             Ephemeral session
           </button>
         </div>
@@ -72,7 +74,7 @@ export default function Launch({ onUnlocked }: Props) {
       {notice && <p className="note">{notice}</p>}
 
       {!resetOpen && (
-        <button type="button" className="danger" onClick={() => setResetOpen(true)}>
+        <button type="button" className="link danger" onClick={() => setResetOpen(true)}>
           Reset everything…
         </button>
       )}

@@ -8,6 +8,7 @@ import Sidebar from "../browser/Sidebar";
 import StartPage from "../browser/StartPage";
 import Toolbar from "../browser/Toolbar";
 import Home from "./Home";
+import Icon from "../Icon";
 
 type Props = {
   profile: ProfileInfo;
@@ -159,6 +160,8 @@ export default function Browser({ profile, onProfileChange, onLocked }: Props) {
         active={snapshot.active}
         collapsed={collapsed}
         held={snapshot.held}
+        profileName={profile.name}
+        ephemeral={profile.ephemeral}
         onToggleCollapsed={() => setCollapsed((value) => !value)}
         onSettings={() => setView("settings")}
         onLock={() => void lock()}
@@ -175,7 +178,8 @@ export default function Browser({ profile, onProfileChange, onLocked }: Props) {
         <div className="page-area" ref={pageRef}>
           {view === "settings" && (
             <div className="settings-view">
-              <button type="button" onClick={() => setView("page")}>
+              <button type="button" className="ghost back-link" onClick={() => setView("page")}>
+                <Icon name="back" size={14} />
                 Back to browsing
               </button>
               <Home profile={profile} onProfileChange={onProfileChange} onLocked={onLocked} />

@@ -1,3 +1,4 @@
+import Icon from "../Icon";
 import type { Bookmark } from "./api";
 
 type Props = {
@@ -17,6 +18,7 @@ function hostOf(url: string): string {
 export default function StartPage({ bookmarks, onOpen, onRemove }: Props) {
   return (
     <div className="start-page">
+      <div className="start-mark" aria-hidden="true" />
       <p>Type an address or a search above.</p>
       {bookmarks.length > 0 && (
         <ul className="bookmark-grid" aria-label="Bookmarks">
@@ -47,7 +49,7 @@ export default function StartPage({ bookmarks, onOpen, onRemove }: Props) {
                   aria-label={`Remove bookmark ${bookmark.title}`}
                   onClick={() => onRemove(bookmark.url)}
                 >
-                  <span aria-hidden="true">×</span>
+                  <Icon name="close" size={12} />
                 </button>
               </li>
             );
