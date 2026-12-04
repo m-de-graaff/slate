@@ -287,6 +287,8 @@ pub(super) fn defer(app: &AppHandle, f: impl FnOnce(&AppHandle) + Send + 'static
     });
 }
 
+/// The tab engine's working folder, if it made one. For the self-test only.
+#[cfg(debug_assertions)]
 pub(super) fn work_dir() -> Option<PathBuf> {
     engine(|e| e.work_dir.clone())
 }
