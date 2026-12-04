@@ -160,11 +160,9 @@ pub fn set_settings(
     let current = state.settings();
     let settings = Settings { dns: current.dns, search: current.search, ..settings };
     let old_hotkey = state.settings().panic_hotkey;
-    if settings.panic_hotkey != old_hotkey {
-        if crate::hotkey::apply(&app, &settings.panic_hotkey).is_err() {
-            let _ = crate::hotkey::apply(&app, &old_hotkey);
-            return Err(AppError::BadHotkey);
-        }
+    if settings.panic_hotkey != old_hotkey && crate::hotkey::apply(&app, &settings.panic_hotkey).is_err() {
+        let _ = crate::hotkey::apply(&app, &old_hotkey);
+        return Err(AppError::BadHotkey);
     }
     state.update_settings(settings)
 }

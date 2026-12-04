@@ -109,7 +109,7 @@ pub fn spawn(app: AppHandle) {
                 lock_app(&app, false);
             }
             ticks = ticks.wrapping_add(1);
-            if ticks % SAVE_EVERY_TICKS == 0 {
+            if ticks.is_multiple_of(SAVE_EVERY_TICKS) {
                 crate::browser::save_session(&app, true);
             }
         }

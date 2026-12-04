@@ -1321,7 +1321,7 @@ pub fn run(app: AppHandle) {
             });
             let shown = browser.snapshot().tabs.iter().find(|t| t.id == tab).map(|t| (t.url.clone(), t.title.clone()));
             report.check(&format!("a search with {engine} loads through the proxy"), went && done, format!("{shown:?}"));
-            let _ = browser::close_tab(&app, tab);
+            browser::close_tab(&app, tab);
         }
         let _ = state.update_settings(before);
         let updated = browser::update_lists(&app);
