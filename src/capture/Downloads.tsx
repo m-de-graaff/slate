@@ -29,6 +29,21 @@ function hostOf(url: string): string {
   }
 }
 
+/** What a candidate is, in words: a stream is saved at its best quality. */
+function kindText(kind: string): string {
+  return kind === "hls" ? "Streamed video, best quality" : "Video file";
+}
+
+/** The badge at the start of a download: what state it is in, at a glance. */
+function JobBadge({ state }: { state: JobInfo["state"] }) {
+  const icon = state === "done" ? "check" : state === "failed" ? "alert" : state === "queued" ? "clock" : state === "cancelled" ? "close" : null;
+  return (
+    <span className={`job-badge ${state}`} aria-hidden="true">
+      {icon ? <Icon name={icon} size={14} /> : <span className="job-spinner" />}
+    </span>
+  );
+}
+
 function stateText(job: JobInfo): string {
   switch (job.state) {
     case "queued":
@@ -81,10 +96,14 @@ export default function Downloads({ tab, jobs, tools }: Props) {
           <ul className="media-list">
             {[...media].reverse().map((candidate) => (
               <li key={candidate.url} className="media-row">
-                <span className="media-kind">{candidate.kind === "hls" ? "Stream" : "File"}</span>
+                <span className={`media-icon ${candidate.kind}`} aria-hidden="true">
+                  <Icon name="film" size={16} />
+                </span>
                 <span className="media-name" title={candidate.url}>
-                  {fileName(candidate.url)}
-                  <span className="media-host">{hostOf(candidate.url)}</span>
+                  {kindText(candidate.kind)}
+                  <span className="media-host">
+                    {hostOf(candidate.url)} · {fileName(candidate.url)}
+                  </span>
                 </span>
                 <button
                   type="button"
@@ -125,6 +144,7 @@ export default function Downloads({ tab, jobs, tools }: Props) {
           <ul className="job-list">
             {[...jobs].reverse().map((job) => (
               <li key={job.id} className={`job ${job.state}`}>
+                <JobBadge state={job.state} />
                 <div className="job-text">
                   <span className="job-title">{job.title || job.site}</span>
                   <span className="job-state">

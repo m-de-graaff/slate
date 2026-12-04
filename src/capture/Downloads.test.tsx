@@ -42,8 +42,10 @@ test("lists what the page loaded, newest first, and saves the one chosen", async
   mocked.save.mockResolvedValue(1);
   render(<Downloads tab={tab} jobs={[]} tools={found} />);
   const rows = within(screen.getByRole("region", { name: "On this page" })).getAllByRole("listitem");
-  expect(rows[0]).toHaveTextContent("Streammaster.m3u8cdn.example");
-  expect(rows[1]).toHaveTextContent("Fileclip.mp4cdn.example");
+  expect(rows[0]).toHaveTextContent("Streamed video, best quality");
+  expect(rows[0]).toHaveTextContent("cdn.example · master.m3u8");
+  expect(rows[1]).toHaveTextContent("Video file");
+  expect(rows[1]).toHaveTextContent("cdn.example · clip.mp4");
   await userEvent.click(screen.getByRole("button", { name: "Save clip.mp4" }));
   expect(mocked.save).toHaveBeenCalledWith(3, "https://cdn.example/v/clip.mp4");
   expect(screen.queryByRole("button", { name: /yt-dlp/ })).not.toBeInTheDocument();

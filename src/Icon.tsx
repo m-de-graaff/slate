@@ -39,6 +39,13 @@ const PATHS = {
   ),
   popup: <path d="M14 4h6v6M20 4l-9 9M18 13v6H5V6h6" />,
   download: <path d="M12 4v11M7 10l5 5 5-5M5 20h14" />,
+  check: <path d="m5 12.5 4.5 4.5L19 7.5" />,
+  alert: (
+    <>
+      <circle cx="12" cy="12" r="9" />
+      <path d="M12 7.5v5.5M12 16.5v.01" />
+    </>
+  ),
   film: (
     <>
       <rect x="3" y="5" width="18" height="14" rx="2" />
