@@ -20,7 +20,8 @@ const EVERY: Duration = Duration::from_millis(2500);
 
 /// Finds links with a picture in them (video thumbnails) not seen before, numbers them, and
 /// returns each number with the words around it: the link's title, the picture's alt text, or
-/// the text of the card it sits in.
+/// the text of the card it sits in. Links not shown (in a closed menu, say) are left for later:
+/// a match there would be invisible, and narrowing to it would hide everything.
 pub const SCAN: &str = "(() => {
   const out = [];
   let next = window.__slateMarkNext || 0;
@@ -28,7 +29,7 @@ pub const SCAN: &str = "(() => {
     if (out.length >= 300) break;
     if (a.dataset.slateSeen !== undefined) continue;
     const pic = a.querySelector('img, video, picture');
-    if (!pic) continue;
+    if (!pic || a.getClientRects().length === 0) continue;
     a.dataset.slateSeen = String(next);
     const card = a.closest('li, article') || a.parentElement || a;
     const text = [a.getAttribute('title'), a.getAttribute('aria-label'), pic.getAttribute('alt'), (card.innerText || '').slice(0, 200)]
@@ -41,8 +42,9 @@ pub const SCAN: &str = "(() => {
 })()";
 
 /// The script that badges links `ids` (a script in the folder) and `online` (one on the site
-/// named with it) and narrows the page to them while `only` is on. Returns how many links are
-/// marked.
+/// named with it) and narrows the page to them while `only` is on. Narrowing hides only cards
+/// in lists of videos (three cards or more side by side), never a lone picture link like the
+/// site's logo, nor a card holding a marked one. Returns how many links are marked.
 pub fn mark_script(ids: &[u32], online: &[(u32, &'static str)], only: bool) -> String {
     let ids = serde_json::to_string(ids).unwrap_or_else(|_| "[]".into());
     let online = serde_json::to_string(online).unwrap_or_else(|_| "[]".into());
@@ -51,7 +53,7 @@ pub fn mark_script(ids: &[u32], online: &[(u32, &'static str)], only: bool) -> S
   if (!document.getElementById('slate-marks')) {{
     const s = document.createElement('style');
     s.id = 'slate-marks';
-    s.textContent = '.slate-mark{{position:absolute;top:6px;left:6px;z-index:2147483646;padding:1px 7px;border-radius:5px;background:rgba(10,10,12,.85);color:#9aa2f5;font:600 11px/17px system-ui,sans-serif;letter-spacing:.01em;pointer-events:none}}html.slate-only [data-slate-card]:not([data-slate-match]){{display:none!important}}';
+    s.textContent = '.slate-mark{{position:absolute;top:6px;left:6px;z-index:2147483646;padding:1px 7px;border-radius:5px;background:rgba(10,10,12,.85);color:#9aa2f5;font:600 11px/17px system-ui,sans-serif;letter-spacing:.01em;pointer-events:none}}html.slate-only [data-slate-card]:not([data-slate-match]):not(:has([data-slate-match])){{display:none!important}}';
     (document.head || document.documentElement).append(s);
   }}
   const cardOf = (a) => a.closest('li, article') || a.parentElement || a;
@@ -70,7 +72,15 @@ pub fn mark_script(ids: &[u32], online: &[(u32, &'static str)], only: bool) -> S
   }};
   for (const id of ids) badge(id, 'Script');
   for (const [id, site] of online) badge(id, site);
-  for (const a of document.querySelectorAll('a[data-slate-seen]')) cardOf(a).dataset.slateCard = '1';
+  const lists = new Map();
+  for (const a of document.querySelectorAll('a[data-slate-seen]')) {{
+    const card = cardOf(a);
+    const list = card.parentElement;
+    if (!list) continue;
+    if (!lists.has(list)) lists.set(list, new Set());
+    lists.get(list).add(card);
+  }}
+  for (const cards of lists.values()) if (cards.size >= 3) for (const card of cards) card.dataset.slateCard = '1';
   document.documentElement.classList.toggle('slate-only', only);
   return document.querySelectorAll('[data-slate-match]').length;
 }})({ids}, {online}, {only})"
