@@ -104,6 +104,10 @@ const answers: Record<string, unknown> = {
   script_lookup: params.has("nosync") ? [] : [{ site: "FapTap", title: "Short clip, the full scene", url: "https://faptap.net/v/1", actions: 640, duration_ms: 42_000, score: 0.8 }],
   script_suggest: null,
   scripts_list: [{ video: 1, name: "evening-walk.funscript", actions: 1240, duration_ms: 750_000 }],
+  scripts_kept: [
+    { id: 1, name: "BrattySis Lana Rhoades - Pornhubcom.funscript", page: "https://www.pornhub.com/view_video.php?viewkey=ph5b6387e0249c7", actions: 1834, duration_ms: 1_920_000, added_at: 2 },
+    { id: 2, name: "evening-walk.funscript", page: null, actions: 1240, duration_ms: 750_000, added_at: 1 },
+  ],
   sharing_status: {
     on: true,
     address: "192.168.1.20:51234",

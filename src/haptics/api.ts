@@ -28,6 +28,9 @@ export type Suggestion = { path: string; name: string; score: number };
 export type Attached = { video: number; name: string; actions: number; duration_ms: number };
 
 /** A script remembered for a web page. */
+/** A script kept in the vault's own collection of scripts. */
+export type KeptScript = { id: number; name: string; page: string | null; actions: number; duration_ms: number; added_at: number };
+
 export type PageScript = { page: string; name: string; actions: number; duration_ms: number };
 
 /** Part of a video frame, as shares of its width and height. */
@@ -105,6 +108,11 @@ export const hapticsApi = {
   onlineStatus: () => invoke<OnlineStatus>("script_online_status"),
   /** Saves the page's script as a file in the Downloads folder; its path, or null if none. */
   exportScript: (tab: number) => invoke<string | null>("script_export", { tab }),
+  keepScript: (tab: number) => invoke<KeptScript | null>("script_keep_page", { tab }),
+  kept: () => invoke<KeptScript[]>("scripts_kept"),
+  deleteKept: (id: number) => invoke<void>("script_kept_delete", { id }),
+  attachKept: (id: number, video: number) => invoke<boolean>("script_kept_attach", { id, video }),
+  exportKept: (id: number) => invoke<string | null>("script_kept_export", { id }),
   /** Fetches an EroScripts match's script with the user's sign-in and attaches it. False if it
    * could not (then `openFound` shows the topic instead). */
   applyFound: (url: string, target: { video: number } | { tab: number }) =>

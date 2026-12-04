@@ -73,11 +73,13 @@ export default function Downloads({ tab, jobs, tools }: Props) {
   const [script, setScript] = useState<PageScript | null>(null);
   const [withScript, setWithScript] = useState(true);
   const [exported, setExported] = useState("");
+  const [kept, setKept] = useState(false);
   const tabId = tab?.id;
 
   useEffect(() => {
     setScript(null);
     setExported("");
+    setKept(false);
     if (tabId === undefined || !onPage) return;
     let cancelled = false;
     void hapticsApi
@@ -88,6 +90,16 @@ export default function Downloads({ tab, jobs, tools }: Props) {
       cancelled = true;
     };
   }, [tabId, pageUrl, onPage]);
+
+  async function keepScript() {
+    if (!tab) return;
+    setError("");
+    try {
+      setKept((await hapticsApi.keepScript(tab.id)) !== null);
+    } catch (e) {
+      setError(errorMessage(e));
+    }
+  }
 
   async function exportScript() {
     if (!tab) return;
@@ -137,10 +149,18 @@ export default function Downloads({ tab, jobs, tools }: Props) {
               <input type="checkbox" checked={withScript} onChange={(e) => setWithScript(e.target.checked)} />
               Save with the video
             </label>
-            <button type="button" className="small" onClick={() => void exportScript()}>
-              Save script file
+            <button type="button" className="small" onClick={() => void keepScript()} disabled={kept}>
+              {kept ? "Kept in vault" : "Keep in vault"}
+            </button>
+            <button type="button" className="ghost small" onClick={() => void exportScript()}>
+              Export file
             </button>
           </div>
+        )}
+        {kept && (
+          <p className="note" role="status">
+            Kept in the vault. It is under Scripts in the Library.
+          </p>
         )}
         {exported && (
           <p className="note" role="status">

@@ -5,7 +5,7 @@ import Library from "./Library";
 import { libraryApi, type Playlist, type Video } from "./api";
 import { hapticsApi } from "../haptics/api";
 
-vi.mock("../haptics/api", () => ({ hapticsApi: { scripts: vi.fn() } }));
+vi.mock("../haptics/api", () => ({ hapticsApi: { scripts: vi.fn(), kept: vi.fn(), attachKept: vi.fn(), exportKept: vi.fn(), deleteKept: vi.fn() } }));
 
 vi.mock("./api", async () => {
   const actual = await vi.importActual<typeof import("./api")>("./api");
@@ -160,4 +160,30 @@ test("videos with a script are marked, and can be the only ones shown", async ()
   expect(within(screen.getByRole("button", { name: "Play Rain" })).queryByText("Script")).not.toBeInTheDocument();
   await userEvent.click(screen.getByRole("button", { name: "With scripts" }));
   expect(screen.getAllByRole("button", { name: /^Play / }).map((b) => b.getAttribute("aria-label"))).toEqual(["Play River walk"]);
+});
+
+test("scripts kept in the vault are listed, attached to a video, exported and deleted", async () => {
+  const haptics = vi.mocked(hapticsApi);
+  mocked.videos.mockResolvedValue([video(1, "Morning swim")]);
+  mocked.playlists.mockResolvedValue([]);
+  haptics.scripts.mockResolvedValue([]);
+  haptics.kept.mockResolvedValue([
+    { id: 7, name: "BrattySis Lana Rhoades.funscript", page: "https://www.pornhub.com/view_video.php?viewkey=x", actions: 900, duration_ms: 600_000, added_at: 1 },
+  ]);
+  haptics.attachKept.mockResolvedValue(true);
+  haptics.exportKept.mockResolvedValue(String.raw`C:\Users\you\Downloads\BrattySis Lana Rhoades.funscript`);
+  haptics.deleteKept.mockResolvedValue();
+  render(<Library onPlay={() => {}} />);
+  await userEvent.click(await screen.findByRole("button", { name: "Scripts" }));
+  const list = await screen.findByRole("list", { name: "Kept scripts" });
+  expect(within(list).getByText(/900 moves/)).toHaveTextContent("pornhub.com");
+  await userEvent.selectOptions(screen.getByRole("combobox", { name: /Attach BrattySis/ }), "1");
+  expect(haptics.attachKept).toHaveBeenCalledWith(7, 1);
+  expect(await screen.findByText("Attached to Morning swim.")).toBeInTheDocument();
+  await userEvent.click(screen.getByRole("button", { name: "Export file" }));
+  expect(await screen.findByText(/outside Slate's vault/)).toBeInTheDocument();
+  await userEvent.click(screen.getByRole("button", { name: /Delete BrattySis/ }));
+  await userEvent.click(screen.getByRole("button", { name: "Delete for good" }));
+  expect(haptics.deleteKept).toHaveBeenCalledWith(7);
+  expect(await screen.findByText(/Scripts you keep appear here/)).toBeInTheDocument();
 });

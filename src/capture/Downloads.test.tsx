@@ -10,7 +10,7 @@ vi.mock("./api", async () => {
   const actual = await vi.importActual<typeof import("./api")>("./api");
   return { ...actual, captureApi: { save: vi.fn(), cancel: vi.fn(), clearFinished: vi.fn() } };
 });
-vi.mock("../haptics/api", () => ({ hapticsApi: { tab: vi.fn(), exportScript: vi.fn() } }));
+vi.mock("../haptics/api", () => ({ hapticsApi: { tab: vi.fn(), exportScript: vi.fn(), keepScript: vi.fn() } }));
 
 const mocked = vi.mocked(captureApi);
 const found = { ffmpeg: true, ytdlp: false, folder: "C:\\Slate\\tools" };
@@ -121,7 +121,17 @@ test("a page with a script saves it with the video, unless told not to, or on it
   await userEvent.click(keep);
   await userEvent.click(screen.getByRole("button", { name: "Save clip.mp4" }));
   expect(mocked.save).toHaveBeenLastCalledWith(3, "https://cdn.example/v/clip.mp4", false);
-  await userEvent.click(screen.getByRole("button", { name: "Save script file" }));
+  await userEvent.click(screen.getByRole("button", { name: "Export file" }));
   expect(haptics.exportScript).toHaveBeenCalledWith(3);
   expect(await screen.findByText(/outside Slate's vault/)).toBeInTheDocument();
+});
+
+test("a page's script can be kept in the vault", async () => {
+  haptics.tab.mockResolvedValue({ ...noScript, script: { page: tab.url, name: "scene.funscript", actions: 640, duration_ms: 60_000 } });
+  haptics.keepScript.mockResolvedValue({ id: 1, name: "scene.funscript", page: tab.url, actions: 640, duration_ms: 60_000, added_at: 1 });
+  render(<Downloads tab={tab} jobs={[]} tools={found} />);
+  await userEvent.click(await screen.findByRole("button", { name: "Keep in vault" }));
+  expect(haptics.keepScript).toHaveBeenCalledWith(3);
+  expect(await screen.findByText(/under Scripts in the Library/)).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Kept in vault" })).toBeDisabled();
 });

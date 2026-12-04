@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use slate_core::motion::{Region, Tuning};
+use slate_core::kept;
 use slate_core::scripts::{self, Attached, PageScript, Script};
 use tauri::{AppHandle, Emitter, Manager, State};
 
@@ -783,7 +784,15 @@ pub async fn script_apply_found(app: AppHandle, url: String, video: Option<i64>,
         let haptics = app.state::<Haptics>();
         let online = &haptics.online;
         match online.fetch_eroscripts(&proxy_url, &session, &url, &title) {
-            Ok((name, text)) => attach_to(&app, &target, &name, &text),
+            Ok((name, text)) => {
+                // Kept in the vault's scripts too, so it outlives the page it was found for.
+                let page = match &target {
+                    Target::Page { url, .. } => Some(url.clone()),
+                    Target::Video(_) => None,
+                };
+                keep_quietly(&app, &name, page.as_deref(), &text);
+                attach_to(&app, &target, &name, &text)
+            }
             Err(e) => {
                 online.note_eroscripts(format!("could not fetch the script ({e})"));
                 false
@@ -865,8 +874,64 @@ pub fn script_export(app: AppHandle, tab: u32) -> CmdResult<Option<String>> {
         Ok(scripts::page_text(session.db(), &url)?)
     })?;
     let Some((name, text)) = found else { return Ok(None) };
+    write_download(&app, &name, &text).map(Some)
+}
+
+/// Keeps `text` in the vault's scripts, unless the session is ephemeral; failures are let go.
+fn keep_quietly(app: &AppHandle, name: &str, page: Option<&str>, text: &str) {
+    let _ = app.state::<AppState>().with_session(|session| {
+        if !session.is_ephemeral() {
+            kept::keep(session.db(), name, page, text, crate::browser::unix_now())?;
+        }
+        Ok(())
+    });
+}
+
+/// Keeps the script of the page in tab `tab` in the vault's scripts. None if the page has none.
+#[tauri::command(async)]
+pub fn script_keep_page(app: AppHandle, tab: u32) -> CmdResult<Option<kept::Kept>> {
+    let url = web_page(&app, tab).ok_or(AppError::NoSuchTab)?;
+    app.state::<AppState>().with_session(|session| {
+        if session.is_ephemeral() {
+            return Err(AppError::Ephemeral);
+        }
+        let Some((name, text)) = scripts::page_text(session.db(), &url)? else { return Ok(None) };
+        Ok(kept::keep(session.db(), &name, Some(&url), &text, crate::browser::unix_now())?)
+    })
+}
+
+/// The scripts kept in the vault, newest first.
+#[tauri::command]
+pub fn scripts_kept(state: State<'_, AppState>) -> CmdResult<Vec<kept::Kept>> {
+    state.with_session(|session| Ok(kept::list(session.db())?))
+}
+
+#[tauri::command]
+pub fn script_kept_delete(state: State<'_, AppState>, id: i64) -> CmdResult<()> {
+    state.with_session(|session| Ok(kept::delete(session.db(), id)?))
+}
+
+/// Attaches kept script `id` to library video `video`.
+#[tauri::command(async)]
+pub fn script_kept_attach(app: AppHandle, id: i64, video: i64) -> CmdResult<bool> {
+    let found = app.state::<AppState>().with_session(|session| Ok(kept::text(session.db(), id)?))?;
+    let Some((name, text)) = found else { return Ok(false) };
+    Ok(attach_to(&app, &Target::Video(video), &name, &text))
+}
+
+/// Writes kept script `id` to the Downloads folder, outside the vault. Its path.
+#[tauri::command(async)]
+pub fn script_kept_export(app: AppHandle, id: i64) -> CmdResult<Option<String>> {
+    let found = app.state::<AppState>().with_session(|session| Ok(kept::text(session.db(), id)?))?;
+    let Some((name, text)) = found else { return Ok(None) };
+    write_download(&app, &name, &text).map(Some)
+}
+
+/// Writes a script to the Downloads folder, next to any file of the same name rather than over
+/// it. Its path.
+fn write_download(app: &AppHandle, name: &str, text: &str) -> CmdResult<String> {
     let folder = app.path().download_dir().map_err(|e| AppError::Internal(e.to_string()))?;
-    let wanted = file_name(&name);
+    let wanted = file_name(name);
     let stem = wanted.trim_end_matches(".funscript").to_string();
     let mut path = folder.join(&wanted);
     let mut n = 1;
@@ -875,7 +940,7 @@ pub fn script_export(app: AppHandle, tab: u32) -> CmdResult<Option<String>> {
         path = folder.join(format!("{stem} ({n}).funscript"));
     }
     std::fs::write(&path, text).map_err(|e| AppError::Internal(e.to_string()))?;
-    Ok(Some(path.to_string_lossy().into_owned()))
+    Ok(path.to_string_lossy().into_owned())
 }
 
 /// For the developer's control channel: what the sync bar would show for tab `tab`, and how

@@ -106,7 +106,16 @@ const VIDEO_CLOCK: &str = "(() => {
   const size = (v) => { const r = v.getBoundingClientRect(); return r.width * r.height; };
   const playing = (v) => !v.paused && !v.ended;
   const pick = (list) => list.sort((a, b) => size(b) - size(a))[0];
-  const video = pick(found.filter(playing)) || pick(found.filter((v) => v.currentTime > 0)) || pick(found.filter((v) => size(v) > 0));
+  // Previews that loop on a pause screen or under thumbnails are never the video.
+  const preview = (v) => v.loop || (v.duration > 0 && v.duration < 30);
+  const real = found.filter((v) => !preview(v));
+  // The video once chosen stays chosen while it is on the page: pausing it must not hand the
+  // clock to another one that starts playing.
+  let video = window.__slateClockVideo;
+  if (!video || !video.isConnected || !found.includes(video) || preview(video)) {
+    video = pick(real.filter(playing)) || pick(real.filter((v) => v.currentTime > 0)) || pick(real.filter((v) => size(v) > 0));
+    try { window.__slateClockVideo = video || null; } catch (e) {}
+  }
   if (!video) return null;
   return { time_ms: video.currentTime * 1000, playing: playing(video) && video.readyState > 2, rate: video.playbackRate };
 })()";
