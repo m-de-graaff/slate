@@ -19,3 +19,10 @@
 # If you keep the line number information, uncomment this to
 # hide the original source file name.
 #-renamesourcefileattribute SourceFile
+
+# ML Kit, behind the barcode scanner, names its component registrars in the manifest and makes
+# each through its no-argument constructor by reflection. Without this R8 removes those
+# constructors: no registrar loads, and the scanner crashes on the camera's first frame.
+-keep class * implements com.google.firebase.components.ComponentRegistrar {
+    <init>();
+}
