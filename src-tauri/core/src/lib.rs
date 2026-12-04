@@ -6,6 +6,7 @@ pub mod copies;
 pub mod crypto;
 pub mod db;
 pub mod error;
+pub mod extensions;
 pub mod fmp4;
 pub mod kept;
 pub mod matching;

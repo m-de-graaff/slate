@@ -33,6 +33,20 @@ pub enum AppError {
     UpdateUnreachable,
     #[error("the update could not be installed")]
     UpdateNotInstalled,
+    #[error("not an extension package")]
+    BadExtension,
+    #[error("the extension is made for a newer version")]
+    ExtensionNewer,
+    #[error("the extension needs another one")]
+    ExtensionMissing,
+    #[error("another extension needs it")]
+    ExtensionNeeded,
+    #[error("the extension is not installed")]
+    NoSuchExtension,
+    #[error("the extension is not allowed to")]
+    NotAllowed,
+    #[error("the extension's storage is full")]
+    StorageFull,
     #[error("internal error: {0}")]
     Internal(String),
 }
@@ -55,6 +69,13 @@ impl AppError {
             AppError::UpdatesOff => "updates_off",
             AppError::UpdateUnreachable => "update_unreachable",
             AppError::UpdateNotInstalled => "update_not_installed",
+            AppError::BadExtension => "bad_extension",
+            AppError::ExtensionNewer => "extension_newer",
+            AppError::ExtensionMissing => "extension_missing",
+            AppError::ExtensionNeeded => "extension_needed",
+            AppError::NoSuchExtension => "no_such_extension",
+            AppError::NotAllowed => "not_allowed",
+            AppError::StorageFull => "storage_full",
             AppError::Internal(_) => "internal",
         }
     }
@@ -84,6 +105,22 @@ impl From<SessionError> for AppError {
             SessionError::InvalidName => AppError::InvalidName,
             SessionError::Db(e) => AppError::Internal(e.to_string()),
             SessionError::Io(e) => AppError::Internal(e.to_string()),
+        }
+    }
+}
+
+impl From<crate::extensions::ExtError> for AppError {
+    fn from(e: crate::extensions::ExtError) -> Self {
+        use crate::extensions::ExtError;
+        match e {
+            ExtError::NotAPackage | ExtError::TooLarge | ExtError::BadManifest(_) => AppError::BadExtension,
+            ExtError::Newer => AppError::ExtensionNewer,
+            ExtError::Missing(_) => AppError::ExtensionMissing,
+            ExtError::Needed(_) => AppError::ExtensionNeeded,
+            ExtError::NotInstalled => AppError::NoSuchExtension,
+            ExtError::NotAllowed(_) => AppError::NotAllowed,
+            ExtError::Full => AppError::StorageFull,
+            ExtError::Db(e) => AppError::Internal(e.to_string()),
         }
     }
 }
