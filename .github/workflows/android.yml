@@ -5,6 +5,7 @@ name: Android
 on:
   push:
     branches: [capture]
+    paths-ignore: ["docs/**", "**/*.md"]
   workflow_dispatch:
 
 concurrency:
