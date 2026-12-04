@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState, type ChangeEvent, type FormEvent } from "react";
 import { errorMessage } from "../api";
 import { formatBytes } from "../capture/api";
-import { hapticsApi, type Attached, type Found, type MakeStatus, type Suggestion } from "../haptics/api";
+import { hapticsApi, type Area, type Attached, type Found, type MakeStatus, type Suggestion } from "../haptics/api";
 import Icon from "../Icon";
 import { formatDuration, libraryApi, posterUrl, videoUrl, type Video } from "./api";
+import MakeStrip from "./MakeStrip";
 
 type Props = {
   /** Ids of the videos to play, in order. */
@@ -163,15 +164,26 @@ export default function Player({ queue, index, onIndex, onClose, onOpenPage, onS
     return () => window.clearInterval(timer);
   }, [makingVideo, queue, index]);
 
-  async function makeScript() {
+  // The strip for making a script: open from "Make one" until closed or the video changes.
+  const [makeOpen, setMakeOpen] = useState(false);
+  useEffect(() => setMakeOpen(false), [currentId]);
+
+  async function makeScript(area: Area) {
     const id = queue[index];
     if (id === undefined) return;
     setError("");
     try {
-      setMaking(await hapticsApi.make(id));
+      setMaking(await hapticsApi.make(id, area));
     } catch (e) {
       setError(errorMessage(e));
     }
+  }
+
+  async function madeKept() {
+    if (currentId === undefined) return;
+    await hapticsApi.load(currentId);
+    setScript((await hapticsApi.scripts()).find((s) => s.video === currentId) ?? null);
+    setMakeOpen(false);
   }
 
   /** Tells the device where the video is. */
@@ -334,7 +346,7 @@ export default function Player({ queue, index, onIndex, onClose, onOpenPage, onS
                 </button>
               </>
             ) : (
-              making?.state === "running" && making.video === current.id ? (
+              making?.state === "running" && making.video === current.id && !makeOpen ? (
                 <>
                   <span className="sync-text">
                     Making a script from the video's motion…
@@ -369,9 +381,11 @@ export default function Player({ queue, index, onIndex, onClose, onOpenPage, onS
                       {fetching ? "Open again" : "Open"}
                     </button>
                   )}
-                  <button type="button" className="ghost small" onClick={() => void makeScript()}>
-                    Make one
-                  </button>
+                  {!makeOpen && (
+                    <button type="button" className="ghost small" onClick={() => setMakeOpen(true)}>
+                      Make one
+                    </button>
+                  )}
                   <button type="button" className="ghost small" onClick={() => fileRef.current?.click()}>
                     Add a script…
                   </button>
@@ -380,7 +394,19 @@ export default function Player({ queue, index, onIndex, onClose, onOpenPage, onS
             )}
             <input ref={fileRef} type="file" accept=".funscript,.json" hidden aria-label="Script file" onChange={(e) => void addScript(e)} />
           </div>
-          {making?.state === "failed" && making.video === current.id && (
+          {makeOpen && (
+            <MakeStrip
+              video={current.id}
+              hasThumb={current.has_thumb}
+              videoRef={videoRef}
+              making={making?.video === current.id ? making : null}
+              onMake={(area) => void makeScript(area)}
+              onCancel={() => void hapticsApi.makeCancel()}
+              onKept={() => void madeKept()}
+              onClose={() => setMakeOpen(false)}
+            />
+          )}
+          {making?.state === "failed" && making.video === current.id && !makeOpen && (
             <p className="error" role="alert">
               {making.error}
             </p>

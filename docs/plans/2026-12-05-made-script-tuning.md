@@ -1,6 +1,6 @@
 # Tuning a made script: design
 
-Status: steps 1 and 2 written, unbuilt: region and tuning in `motion`; `script_make(video, area)`, `script_shape`, `script_keep`, with unit and self-test checks. "Feel it" and the player strip are next. Completes phase 3 of `2026-12-04-device-sync.md`, which
+Status: all steps written, unbuilt and unseen: region and tuning in `motion`; `script_make(video, area)`, `script_shape`, `script_keep`, with unit and self-test checks. `script_feel`, and the player strip (`src/library/MakeStrip.tsx`). Closing the strip keeps the script made first: the job attaches it as it always has. Completes phase 3 of `2026-12-04-device-sync.md`, which
 promised a region the user marks and a preview to adjust. Today "Make one" tracks the whole
 frame and attaches the result straight away.
 

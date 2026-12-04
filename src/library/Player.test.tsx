@@ -11,6 +11,7 @@ vi.mock("./api", async () => {
 });
 
 vi.mock("../haptics/api", () => ({
+  DEFAULT_TUNING: { strength: 1, detail: 0.3, smoothness: 1 / 12 },
   hapticsApi: {
     load: vi.fn(),
     scripts: vi.fn(),
@@ -25,6 +26,9 @@ vi.mock("../haptics/api", () => ({
     lookup: vi.fn(),
     openFound: vi.fn(),
     onCaught: vi.fn(),
+    shape: vi.fn(),
+    feel: vi.fn(),
+    keep: vi.fn(),
   },
 }));
 
@@ -55,6 +59,8 @@ beforeEach(() => {
   haptics.suggest.mockResolvedValue(null);
   haptics.lookup.mockResolvedValue([]);
   haptics.onCaught.mockResolvedValue(() => {});
+  haptics.shape.mockResolvedValue({ video: 1, actions: 80, graph: [0, 100, 0, 100] });
+  haptics.feel.mockResolvedValue(true);
 });
 
 test("plays the video from the app's media scheme and describes it", async () => {
@@ -148,7 +154,8 @@ test("a script is made from the video, with progress, and then plays", async () 
   haptics.make.mockResolvedValue({ video: 1, state: "running", progress: 0.1, error: null, actions: 0 });
   render(<Player queue={[1]} index={0} onIndex={() => {}} onClose={() => {}} onOpenPage={() => {}} />);
   await userEvent.click(await screen.findByRole("button", { name: "Make one" }));
-  expect(haptics.make).toHaveBeenCalledWith(1);
+  await userEvent.click(screen.getByRole("button", { name: "Make" }));
+  expect(haptics.make).toHaveBeenCalledWith(1, { x: 0, y: 0, width: 1, height: 1 });
   expect(await screen.findByText("10%")).toBeInTheDocument();
   haptics.makeStatus.mockResolvedValue({ video: 1, state: "done", progress: 1, error: null, actions: 80 });
   haptics.load.mockResolvedValue(true);
@@ -167,6 +174,7 @@ test("a script that could not be made says why", async () => {
   });
   render(<Player queue={[1]} index={0} onIndex={() => {}} onClose={() => {}} onOpenPage={() => {}} />);
   await userEvent.click(await screen.findByRole("button", { name: "Make one" }));
+  await userEvent.click(screen.getByRole("button", { name: "Make" }));
   expect(await screen.findByText("No clear up-and-down movement was found in this video.", {}, { timeout: 3000 })).toBeInTheDocument();
 });
 
@@ -212,4 +220,31 @@ test("nothing is looked up online while a folder script fits", async () => {
   render(<Player queue={[1]} index={0} onIndex={() => {}} onClose={() => {}} onOpenPage={() => {}} />);
   expect(await screen.findByText("first.funscript")).toBeInTheDocument();
   expect(haptics.lookup).not.toHaveBeenCalled();
+});
+
+test("a made script is shaped, felt and kept before the strip closes", async () => {
+  haptics.make.mockResolvedValue({ video: 1, state: "done", progress: 1, error: null, actions: 80 });
+  haptics.keep.mockResolvedValue(60);
+  render(<Player queue={[1]} index={0} onIndex={() => {}} onClose={() => {}} onOpenPage={() => {}} />);
+  await userEvent.click(await screen.findByRole("button", { name: "Make one" }));
+  await userEvent.click(screen.getByRole("button", { name: "Make" }));
+  expect(await screen.findByText("80 moves")).toBeInTheDocument();
+  fireEvent.change(screen.getByLabelText("Strength"), { target: { value: "50" } });
+  expect(haptics.shape).toHaveBeenLastCalledWith({ strength: 0.5, detail: 0.3, smoothness: 1 / 12 });
+  await userEvent.click(screen.getByRole("button", { name: "Feel it" }));
+  expect(haptics.feel).toHaveBeenLastCalledWith({ strength: 0.5, detail: 0.3, smoothness: 1 / 12 });
+  await userEvent.click(screen.getByRole("button", { name: "Use it" }));
+  expect(haptics.keep).toHaveBeenCalledWith({ strength: 0.5, detail: 0.3, smoothness: 1 / 12 });
+  expect(screen.queryByRole("region", { name: "Make a script" })).not.toBeInTheDocument();
+});
+
+test("trying another area goes back to marking, and cancel closes the strip", async () => {
+  haptics.make.mockResolvedValue({ video: 1, state: "done", progress: 1, error: null, actions: 80 });
+  render(<Player queue={[1]} index={0} onIndex={() => {}} onClose={() => {}} onOpenPage={() => {}} />);
+  await userEvent.click(await screen.findByRole("button", { name: "Make one" }));
+  await userEvent.click(screen.getByRole("button", { name: "Make" }));
+  await userEvent.click(await screen.findByRole("button", { name: "Try another area" }));
+  expect(screen.getByRole("button", { name: "Make" })).toBeInTheDocument();
+  await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  expect(screen.queryByRole("region", { name: "Make a script" })).not.toBeInTheDocument();
 });
