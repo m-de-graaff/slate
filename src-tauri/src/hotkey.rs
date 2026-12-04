@@ -46,9 +46,13 @@ pub fn parse_mouse(spec: &str) -> Option<MouseCombo> {
 static MOUSE_TARGET: Mutex<Option<MouseCombo>> = Mutex::new(None);
 static PAUSED: AtomicBool = AtomicBool::new(false);
 
+/// The panic key asked for cannot be used: the system refused it, or it is not a key at all.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Unusable;
+
 /// Makes `spec` the panic key, replacing whatever was before. `Err` if it cannot be used, in
 /// which case nothing is listening any more: the caller puts the old one back.
-pub fn apply(app: &AppHandle, spec: &str) -> Result<(), ()> {
+pub fn apply(app: &AppHandle, spec: &str) -> Result<(), Unusable> {
     let shortcuts = app.global_shortcut();
     let _ = shortcuts.unregister_all();
     if let Some(combo) = parse_mouse(spec) {
@@ -56,7 +60,7 @@ pub fn apply(app: &AppHandle, spec: &str) -> Result<(), ()> {
         return mouse::install(app.clone());
     }
     *MOUSE_TARGET.lock().unwrap() = None;
-    shortcuts.register(spec).map_err(|_| ())
+    shortcuts.register(spec).map_err(|_| Unusable)
 }
 
 /// While the panic key is being chosen it must not fire: the new key may be the old one.
@@ -200,7 +204,7 @@ mod mouse {
 
     /// Installs the hooks once, on a thread of their own that pumps messages for them. They stay
     /// for the life of the app.
-    pub fn install(app: AppHandle) -> Result<(), ()> {
+    pub fn install(app: AppHandle) -> Result<(), super::Unusable> {
         let _ = APP.set(app);
         if INSTALLED.swap(true, Ordering::SeqCst) {
             return Ok(());
@@ -222,15 +226,15 @@ mod mouse {
             Ok(())
         } else {
             INSTALLED.store(false, Ordering::SeqCst);
-            Err(())
+            Err(super::Unusable)
         }
     }
 }
 
 #[cfg(not(windows))]
 mod mouse {
-    pub fn install(_app: tauri::AppHandle) -> Result<(), ()> {
-        Err(())
+    pub fn install(_app: tauri::AppHandle) -> Result<(), super::Unusable> {
+        Err(super::Unusable)
     }
 
     pub fn pressed_recently() -> bool {
