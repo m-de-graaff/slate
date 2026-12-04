@@ -27,6 +27,12 @@ pub enum AppError {
     NoSuchTab,
     #[error("filter lists could not be updated")]
     UpdateFailed,
+    #[error("updates are off")]
+    UpdatesOff,
+    #[error("updates could not be reached")]
+    UpdateUnreachable,
+    #[error("the update could not be installed")]
+    UpdateNotInstalled,
     #[error("internal error: {0}")]
     Internal(String),
 }
@@ -46,6 +52,9 @@ impl AppError {
             AppError::InvalidAddress => "invalid_address",
             AppError::NoSuchTab => "no_such_tab",
             AppError::UpdateFailed => "update_failed",
+            AppError::UpdatesOff => "updates_off",
+            AppError::UpdateUnreachable => "update_unreachable",
+            AppError::UpdateNotInstalled => "update_not_installed",
             AppError::Internal(_) => "internal",
         }
     }

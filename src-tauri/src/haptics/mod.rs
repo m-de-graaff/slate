@@ -1,7 +1,9 @@
-//! Devices that follow a video: a funscript played on whatever Intiface has connected, in step
+//! Devices that follow a video: a funscript played on the devices Slate drives over Bluetooth
+//! itself (The Handy, the Svakom Sam Neo 2), and on whatever Intiface has connected, in step
 //! with the video's clock. The app's own player reports its clock; see
 //! `docs/plans/2026-12-04-device-sync.md`.
 
+pub mod bluetooth;
 pub mod buttplug;
 pub mod folder;
 pub mod make;
@@ -22,6 +24,7 @@ use tauri::{AppHandle, Emitter, Manager, State};
 use crate::browser::VideoClock;
 use crate::error::AppError;
 use crate::state::AppState;
+use bluetooth::{Bluetooth, BluetoothStatus};
 use buttplug::{Client, Command, Device, Status};
 
 type CmdResult<T> = Result<T, AppError>;
@@ -43,11 +46,13 @@ pub struct Prefs {
     pub mark_pages: bool,
     /// Look for scripts online by the video's title. Off unless the user turns it on.
     pub online: bool,
+    /// Find and drive devices over Bluetooth, Slate's own way, from unlock on.
+    pub bluetooth: bool,
 }
 
 impl Default for Prefs {
     fn default() -> Self {
-        Self { address: "ws://127.0.0.1:12345".to_string(), offset_ms: 0, low: 0, high: 100, folder: String::new(), mark_pages: false, online: false }
+        Self { address: "ws://127.0.0.1:12345".to_string(), offset_ms: 0, low: 0, high: 100, folder: String::new(), mark_pages: false, online: false, bluetooth: false }
     }
 }
 
@@ -92,6 +97,7 @@ const TAB_POLL_MS: u64 = 100;
 
 pub struct Haptics {
     client: Mutex<Option<Client>>,
+    bluetooth: Mutex<Option<Bluetooth>>,
     script: Mutex<Option<Arc<Script>>>,
     clock: Mutex<Clock>,
     prefs: Mutex<Prefs>,
@@ -126,6 +132,7 @@ impl Default for Haptics {
     fn default() -> Self {
         Self {
             client: Mutex::new(None),
+            bluetooth: Mutex::new(None),
             script: Mutex::new(None),
             clock: Mutex::new(Clock { video_ms: 0.0, at: Instant::now(), playing: false, rate: 1.0, jumps: 0 }),
             prefs: Mutex::new(Prefs::default()),
@@ -143,18 +150,62 @@ impl Default for Haptics {
 }
 
 impl Haptics {
+    /// Sends `command` to whichever connection has the device it names: Slate's own Bluetooth
+    /// for numbers from `bluetooth::FIRST_INDEX` on, Intiface below. Stopping goes to both.
     fn send(&self, command: Command) {
-        if let Some(client) = lock(&self.client).as_ref() {
-            client.send(command);
+        let ours = match command {
+            Command::Linear { device, .. } | Command::Scalar { device, .. } => Some(device >= bluetooth::FIRST_INDEX),
+            Command::Scan | Command::StopAll => None,
+        };
+        if ours != Some(true) {
+            if let Some(client) = lock(&self.client).as_ref() {
+                client.send(command.clone());
+            }
+        }
+        if ours != Some(false) {
+            if let Some(bluetooth) = lock(&self.bluetooth).as_ref() {
+                match command {
+                    Command::Scan => bluetooth.search(),
+                    command => bluetooth.send(command),
+                }
+            }
         }
     }
 
+    /// Every device there is to drive, Slate's own and Intiface's.
     fn devices(&self) -> Vec<Device> {
-        lock(&self.client).as_ref().map(Client::devices).unwrap_or_default()
+        let mut devices = lock(&self.bluetooth).as_ref().map(Bluetooth::devices).unwrap_or_default();
+        devices.extend(lock(&self.client).as_ref().map(Client::devices).unwrap_or_default());
+        devices
     }
 
+    /// The connection to Intiface.
     pub fn status(&self) -> Status {
         lock(&self.client).as_ref().map(Client::status).unwrap_or_default()
+    }
+
+    pub fn bluetooth_status(&self) -> BluetoothStatus {
+        lock(&self.bluetooth).as_ref().map(Bluetooth::status).unwrap_or_default()
+    }
+
+    /// Turns Slate's own Bluetooth on or off. Off stops its devices and lets them go.
+    fn set_bluetooth(app: &AppHandle, on: bool) {
+        let haptics = app.state::<Haptics>();
+        let mut bluetooth = lock(&haptics.bluetooth);
+        match (on, bluetooth.is_some()) {
+            (true, false) => {
+                *bluetooth = Some(Bluetooth::start());
+                drop(bluetooth);
+                Haptics::drive(app);
+            }
+            (false, true) => *bluetooth = None,
+            _ => {}
+        }
+    }
+
+    /// A device can be driven, or Intiface is there to offer one.
+    fn connected(&self) -> bool {
+        self.status().connected || !self.devices().is_empty()
     }
 
     /// Stops every device and forgets the script and the connection. On lock and panic.
@@ -171,6 +222,8 @@ impl Haptics {
         if let Some(client) = lock(&self.client).take() {
             client.send(Command::StopAll);
         }
+        // Dropping it stops its devices and disconnects them.
+        lock(&self.bluetooth).take();
         *lock(&self.prefs) = Prefs::default();
     }
 
@@ -362,6 +415,7 @@ fn load_prefs(state: &AppState) -> Prefs {
 #[derive(Serialize)]
 pub struct Overview {
     pub status: Status,
+    pub bluetooth: BluetoothStatus,
     pub prefs: Prefs,
 }
 
@@ -370,6 +424,9 @@ pub struct Overview {
 pub fn opened(app: &AppHandle) {
     let prefs = load_prefs(&app.state::<AppState>());
     *lock(&app.state::<Haptics>().prefs) = prefs.clone();
+    if prefs.bluetooth {
+        Haptics::set_bluetooth(app, true);
+    }
     if prefs.mark_pages && (prefs.online || !prefs.folder.trim().is_empty()) {
         marks::Marks::start(app);
     }
@@ -383,7 +440,20 @@ pub fn haptics_status(app: AppHandle, haptics: State<'_, Haptics>, state: State<
     if prefs.mark_pages && (prefs.online || !prefs.folder.trim().is_empty()) {
         marks::Marks::start(&app);
     }
-    Ok(Overview { status: haptics.status(), prefs })
+    Ok(Overview { status: haptics.status(), bluetooth: haptics.bluetooth_status(), prefs })
+}
+
+/// Turns Slate's own Bluetooth on (finding and connecting The Handy and the Sam Neo 2) or off,
+/// and remembers the choice for the next unlock.
+#[tauri::command]
+pub fn haptics_bluetooth(app: AppHandle, state: State<'_, AppState>, on: bool) -> CmdResult<BluetoothStatus> {
+    let mut prefs = load_prefs(&state);
+    prefs.bluetooth = on;
+    save_prefs(&state, &prefs)?;
+    let haptics = app.state::<Haptics>();
+    lock(&haptics.prefs).bluetooth = on;
+    Haptics::set_bluetooth(&app, on);
+    Ok(haptics.bluetooth_status())
 }
 
 #[tauri::command]
@@ -432,6 +502,8 @@ fn save_prefs(state: &AppState, prefs: &Prefs) -> CmdResult<()> {
 #[tauri::command]
 pub fn haptics_set_prefs(app: AppHandle, haptics: State<'_, Haptics>, state: State<'_, AppState>, prefs: Prefs) -> CmdResult<Prefs> {
     let prefs = Prefs {
+        // Turned on and off by `haptics_bluetooth` alone.
+        bluetooth: load_prefs(&state).bluetooth,
         offset_ms: prefs.offset_ms.clamp(-1000, 1000),
         low: prefs.low.min(100),
         high: prefs.high.min(100),
@@ -1039,7 +1111,7 @@ fn tab_sync(app: &AppHandle, id: u32, script: Option<PageScript>) -> TabSync {
         script,
         following,
         video: if following { *lock(&haptics.tab_clock) } else { None },
-        connected: haptics.status().connected,
+        connected: haptics.connected(),
     }
 }
 

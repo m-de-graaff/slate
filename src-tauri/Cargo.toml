@@ -31,12 +31,19 @@ rusqlite = { version = "0.32", features = ["bundled-sqlcipher-vendored-openssl"]
 # The desktop app only: the browser, blocking, capture, hotkeys and the phone server's QR code.
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
 tauri-plugin-global-shortcut = "2"
+# Updates, signed with Slate's own key; see docs/plans/2026-12-04-auto-updates.md.
+tauri-plugin-updater = "2"
 webview2-com = "0.39"
 adblock = "0.13"
 psl = "2"
 url = "2"
 ureq = "3"
 tungstenite = "0.26"
+# Bluetooth for the devices Slate drives itself: The Handy and the Svakom Sam Neo 2.
+btleplug = "0.13"
+tokio = { version = "1", features = ["rt", "sync", "time", "macros"] }
+futures = "0.3"
+uuid = "1"
 qrcode = { version = "0.14", default-features = false, features = ["svg"] }
 
 # The phone app only: the camera reads the desktop's pairing code.

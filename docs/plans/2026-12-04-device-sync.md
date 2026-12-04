@@ -16,6 +16,9 @@ Decided with the user (2026-12-04):
 - Devices are reached through **Intiface Central**, which the user runs. Slate speaks the
   Buttplug protocol to it over a local WebSocket. Intiface handles Bluetooth and USB pairing
   and the per-brand details.
+  *Changed 2026-12-04:* the user's own devices (The Handy, Svakom Sam Neo 2 Pro) are now
+  driven by Slate itself over Bluetooth (`src-tauri/src/haptics/bluetooth/`, protocols from
+  Buttplug's device config), switched on in Settings → Sync. Intiface stays for other devices.
 - Scripts come from **online script sites** and from **local generation**.
 - Websites get **badges plus a filter**.
 

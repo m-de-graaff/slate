@@ -9,9 +9,10 @@ import ToolsSettings from "../capture/ToolsSettings";
 import Icon, { type IconName } from "../Icon";
 import HapticsSettings from "../haptics/HapticsSettings";
 import PhoneSettings from "../sync/PhoneSettings";
+import UpdateSettings from "../updates/UpdateSettings";
 import { ChangePasscode, CreateProfile, DeleteProfile, RenameProfile, SettingsForm } from "./Home";
 
-export type SettingsPage = "profile" | "security" | "browsing" | "videos" | "sync" | "devices";
+export type SettingsPage = "profile" | "security" | "browsing" | "videos" | "sync" | "devices" | "about";
 
 type Props = {
   profile: ProfileInfo;
@@ -26,8 +27,9 @@ const PAGES: { id: SettingsPage; label: string; icon: IconName; description: str
   { id: "security", label: "Security", icon: "lock", description: "When the app locks itself, and the key that hides everything at once." },
   { id: "browsing", label: "Browsing", icon: "globe", description: "Search, what is remembered, what is blocked, and how site names are looked up." },
   { id: "videos", label: "Videos", icon: "film", description: "The tools that save what a page plays." },
-  { id: "sync", label: "Sync", icon: "pulse", description: "Devices that move in step with a video, through Intiface." },
+  { id: "sync", label: "Sync", icon: "pulse", description: "Devices that move in step with a video: The Handy and Sam Neo 2 over Bluetooth, others through Intiface." },
   { id: "devices", label: "Phones", icon: "phone", description: "Phones that can open this profile's videos." },
+  { id: "about", label: "About", icon: "info", description: "This version of Slate, and updates." },
 ];
 
 export default function Settings({ profile, onProfileChange, onLocked, tools, initial = "profile" }: Props) {
@@ -72,6 +74,9 @@ export default function Settings({ profile, onProfileChange, onLocked, tools, in
       break;
     case "devices":
       content = <PhoneSettings ephemeral={profile.ephemeral} />;
+      break;
+    case "about":
+      content = <UpdateSettings />;
       break;
   }
 

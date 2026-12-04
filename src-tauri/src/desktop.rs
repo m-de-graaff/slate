@@ -8,7 +8,7 @@ use crate::crypto::KdfParams;
 use crate::state::AppState;
 #[cfg(debug_assertions)]
 use crate::devcontrol;
-use crate::{browser, capture, commands, haptics, hotkey, library, lockwatch, net, sync};
+use crate::{browser, capture, commands, haptics, hotkey, library, lockwatch, net, sync, updates};
 
 pub fn run() {
     let app = tauri::Builder::default()
@@ -33,6 +33,7 @@ pub fn run() {
                 })
                 .build(),
         )
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(|app| {
             browser::init_main_thread();
             let data_root = app.path().app_local_data_dir()?;
@@ -110,6 +111,9 @@ pub fn run() {
             _ => {}
         })
         .invoke_handler(tauri::generate_handler![
+            updates::update_status,
+            updates::update_check,
+            updates::update_install,
             commands::session_status,
             commands::unlock,
             commands::start_ephemeral,
@@ -129,6 +133,7 @@ pub fn run() {
             haptics::haptics_connect,
             haptics::haptics_disconnect,
             haptics::haptics_scan,
+            haptics::haptics_bluetooth,
             haptics::haptics_set_prefs,
             haptics::haptics_test,
             haptics::haptics_load,

@@ -1,0 +1,80 @@
+# Builds the Windows installer for a version tag (v0.2.0 and so on) and attaches it to that
+# tag's release, made as a draft to look over before publishing. With the repository secret
+# TAURI_SIGNING_PRIVATE_KEY, the installer is also signed for updates and latest.json, the file
+# installed apps read to find a newer version, is attached too. See
+# docs/plans/2026-12-04-auto-updates.md.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    env:
+      HAS_UPDATER_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY != '' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+          key: windows-release
+
+      - run: pnpm install --frozen-lockfile
+
+      # A tag that says one version and an app that says another would publish an update
+      # installed apps never see as newer.
+      - name: The tag names the app's version
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: bash
+        run: |
+          version=$(node -p "require('./src-tauri/tauri.conf.json').version")
+          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
+            echo "::error::The tag is $GITHUB_REF_NAME but tauri.conf.json says $version"
+            exit 1
+          fi
+
+      - name: Sign for updates
+        if: ${{ env.HAS_UPDATER_KEY == 'true' }}
+        shell: bash
+        run: |
+          node -e '
+            const fs = require("fs"), p = "src-tauri/tauri.conf.json";
+            const c = JSON.parse(fs.readFileSync(p, "utf8"));
+            c.bundle.createUpdaterArtifacts = true;
+            fs.writeFileSync(p, JSON.stringify(c, null, 2));'
+
+      - uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        with:
+          tagName: v__VERSION__
+          releaseName: Slate __VERSION__
+          releaseBody: Download the file ending in x64-setup.exe and run it. Installing over an older version keeps your profiles.
+          releaseDraft: true
+          prerelease: true
+          includeUpdaterJson: ${{ env.HAS_UPDATER_KEY == 'true' }}

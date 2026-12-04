@@ -78,8 +78,15 @@ const answers: Record<string, unknown> = {
         { index: 1, name: "Vibrating device", linear: 0, scalars: ["Vibrate", "Constrict"] },
       ],
     },
-    prefs: { address: "ws://127.0.0.1:12345", offset_ms: 60, low: 10, high: 90, folder: String.raw`D:\Scripts`, mark_pages: true, online: true },
+    bluetooth: {
+      on: true,
+      searching: false,
+      error: null,
+      devices: [{ index: 1_000_000, name: "The Handy 2 Pro", linear: 1, scalars: [] }],
+    },
+    prefs: { address: "ws://127.0.0.1:12345", offset_ms: 60, low: 10, high: 90, folder: String.raw`D:\Scripts`, mark_pages: true, online: true, bluetooth: true },
   },
+  haptics_bluetooth: { on: true, searching: true, error: null, devices: [] },
   haptics_load: true,
   // `?nosync`: a page of videos with nothing found, to see the sync bar say why.
   haptics_tab: {
@@ -105,6 +112,8 @@ const answers: Record<string, unknown> = {
   script_lookup: params.has("nosync") ? [] : [{ site: "FapTap", title: "Short clip, the full scene", url: "https://faptap.net/v/1", actions: 640, duration_ms: 42_000, score: 0.8, downloadable: true }],
   script_suggest: null,
   scripts_list: [{ video: 1, name: "evening-walk.funscript", actions: 1240, duration_ms: 750_000 }],
+  update_status: { version: "0.1.0", enabled: params.has("updates") },
+  update_check: { version: "0.2.0", notes: "Faster script lookups." },
   scripts_kept: [
     { id: 1, name: "BrattySis Lana Rhoades - Pornhubcom.funscript", page: "https://www.pornhub.com/view_video.php?viewkey=ph5b6387e0249c7", actions: 1834, duration_ms: 1_920_000, added_at: 2 },
     { id: 2, name: "evening-walk.funscript", page: null, actions: 1240, duration_ms: 750_000, added_at: 1 },

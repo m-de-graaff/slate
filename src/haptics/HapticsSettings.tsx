@@ -1,7 +1,7 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { errorMessage } from "../api";
 import { browserApi } from "../browser/api";
-import { hapticsApi, type HapticDevice, type HapticPrefs, type HapticStatus } from "./api";
+import { hapticsApi, type BluetoothStatus, type HapticDevice, type HapticPrefs, type HapticStatus } from "./api";
 
 function kindOf(device: HapticDevice): string {
   if (device.linear > 0) return "Strokes";
@@ -9,9 +9,10 @@ function kindOf(device: HapticDevice): string {
   return kinds.length ? kinds.join(", ") : "No features Slate can use";
 }
 
-/** Settings → Sync: the connection to Intiface, its devices, and how they follow a video. */
+/** Settings → Sync: devices over Slate's own Bluetooth or through Intiface, and how they follow a video. */
 export default function HapticsSettings() {
   const [status, setStatus] = useState<HapticStatus | null>(null);
+  const [bluetooth, setBluetooth] = useState<BluetoothStatus | null>(null);
   const [prefs, setPrefs] = useState<HapticPrefs | null>(null);
   const [address, setAddress] = useState("");
   const [busy, setBusy] = useState(false);
@@ -27,9 +28,10 @@ export default function HapticsSettings() {
     let cancelled = false;
     void hapticsApi
       .status()
-      .then(({ status, prefs }) => {
+      .then(({ status, bluetooth, prefs }) => {
         if (cancelled) return;
         setStatus(status);
+        setBluetooth(bluetooth);
         setPrefs(prefs);
         setAddress(prefs.address);
         setFolder(prefs.folder);
@@ -49,14 +51,30 @@ export default function HapticsSettings() {
     };
   }, []);
 
-  // While connected, the device list can change: Intiface finds or loses devices.
+  // While Bluetooth is on or Intiface connected, devices come and go.
+  const watching = Boolean(status?.connected || bluetooth?.on);
   useEffect(() => {
-    if (!status?.connected) return;
+    if (!watching) return;
     const timer = window.setInterval(() => {
-      void hapticsApi.status().then(({ status }) => setStatus(status));
+      void hapticsApi.status().then(({ status, bluetooth }) => {
+        setStatus(status);
+        setBluetooth(bluetooth);
+      });
     }, 2000);
     return () => window.clearInterval(timer);
-  }, [status?.connected]);
+  }, [watching]);
+
+  async function switchBluetooth(on: boolean) {
+    setBusy(true);
+    try {
+      setBluetooth(await hapticsApi.bluetooth(on));
+      setPrefs((p) => (p ? { ...p, bluetooth: on } : p));
+    } catch (e) {
+      setError(errorMessage(e));
+    } finally {
+      setBusy(false);
+    }
+  }
 
   async function connect(event: FormEvent) {
     event.preventDefault();
@@ -96,15 +114,70 @@ export default function HapticsSettings() {
     if (folder.trim()) setCount(await hapticsApi.folderCount());
   }
 
-  if (!status || !prefs) return error ? <p className="error">{error}</p> : null;
+  if (!status || !prefs || !bluetooth) return error ? <p className="error">{error}</p> : null;
+
+  const devices = [...bluetooth.devices, ...status.devices];
 
   return (
     <>
+      <section aria-labelledby="haptic-bluetooth">
+        <h2 id="haptic-bluetooth">Bluetooth</h2>
+        <label className="check">
+          <input type="checkbox" checked={bluetooth.on} disabled={busy} onChange={(e) => void switchBluetooth(e.target.checked)} />
+          Connect The Handy and Svakom Sam Neo 2 over Bluetooth
+        </label>
+        <p className="note">
+          Slate finds and drives these itself, with no other app. Turn the device on and keep it near this computer. If Intiface is
+          running, close it first: a device takes one connection at a time.
+        </p>
+        {bluetooth.on && (
+          <div className="haptics-connected">
+            <span className={bluetooth.devices.length ? "status-dot on" : "status-dot"} aria-hidden="true" />
+            <span aria-live="polite">
+              {bluetooth.searching
+                ? "Looking for devices…"
+                : bluetooth.devices.length
+                  ? `${bluetooth.devices.length} connected`
+                  : "No devices found."}
+            </span>
+            {!bluetooth.searching && (
+              <button type="button" className="ghost small" onClick={() => void hapticsApi.scan()}>
+                Look again
+              </button>
+            )}
+          </div>
+        )}
+        {bluetooth.error && (
+          <p className="error" role="alert">
+            {bluetooth.error}
+          </p>
+        )}
+      </section>
+
+      {devices.length > 0 && (
+        <section aria-labelledby="haptic-devices">
+          <h2 id="haptic-devices">Devices</h2>
+          <ul className="haptic-devices">
+            {devices.map((device) => (
+              <li key={device.index}>
+                <span className="haptic-name">
+                  {device.name}
+                  <span className="muted">{kindOf(device)}</span>
+                </span>
+                <button type="button" className="small" onClick={() => void hapticsApi.test(device.index)}>
+                  Test
+                </button>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+
       <section className="haptics-connection">
         <h2>Intiface</h2>
         <p className="note">
-          Devices are connected by <strong>Intiface Central</strong>, running on this computer with its server started.
-          Pair them there; Slate plays scripts on whatever it offers.
+          For other devices: <strong>Intiface Central</strong>, running on this computer with its server started. Pair them there;
+          Slate plays scripts on whatever it offers.
         </p>
         {status.connected ? (
           <div className="haptics-connected">
@@ -138,27 +211,8 @@ export default function HapticsSettings() {
         )}
       </section>
 
-      {status.connected && (
-        <section aria-labelledby="haptic-devices">
-          <h2 id="haptic-devices">Devices</h2>
-          {status.devices.length === 0 ? (
-            <p className="note">No devices yet. Turn one on and pair it in Intiface, or press Look for devices.</p>
-          ) : (
-            <ul className="haptic-devices">
-              {status.devices.map((device) => (
-                <li key={device.index}>
-                  <span className="haptic-name">
-                    {device.name}
-                    <span className="muted">{kindOf(device)}</span>
-                  </span>
-                  <button type="button" className="small" onClick={() => void hapticsApi.test(device.index)}>
-                    Test
-                  </button>
-                </li>
-              ))}
-            </ul>
-          )}
-        </section>
+      {status.connected && status.devices.length === 0 && (
+        <p className="note">No devices from Intiface yet. Turn one on and pair it there, or press Look for devices.</p>
       )}
 
       <section aria-labelledby="script-folder">

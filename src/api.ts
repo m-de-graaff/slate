@@ -47,6 +47,9 @@ const MESSAGES: Record<string, string> = {
   invalid_address: "Enter an address or a search.",
   no_such_tab: "That tab is no longer open.",
   update_failed: "The filter lists could not be updated.",
+  updates_off: "Updates are off in this version of Slate.",
+  update_unreachable: "Slate could not reach its updates. Check the connection and try again.",
+  update_not_installed: "The update could not be installed. Nothing was changed.",
   internal: "Something went wrong.",
 };
 

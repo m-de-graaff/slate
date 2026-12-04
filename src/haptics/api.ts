@@ -1,7 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 
-/** A device Intiface has connected. */
+/** A device Slate can drive: over its own Bluetooth, or one Intiface has connected. */
 export type HapticDevice = {
   index: number;
   name: string;
@@ -13,7 +13,10 @@ export type HapticDevice = {
 
 export type HapticStatus = { connected: boolean; server: string; devices: HapticDevice[]; error: string | null };
 
-export type HapticPrefs = { address: string; offset_ms: number; low: number; high: number; folder: string; mark_pages: boolean; online: boolean };
+/** Slate's own Bluetooth: The Handy and the Svakom Sam Neo 2, without Intiface. */
+export type BluetoothStatus = { on: boolean; searching: boolean; devices: HapticDevice[]; error: string | null };
+
+export type HapticPrefs = { address: string; offset_ms: number; low: number; high: number; folder: string; mark_pages: boolean; online: boolean; bluetooth: boolean };
 
 /** A video on a script site whose title fits; its script is downloaded there, signed in.
  * `actions` is 0 where the site does not say (EroScripts). */
@@ -72,7 +75,9 @@ export type TabSync = {
 };
 
 export const hapticsApi = {
-  status: () => invoke<{ status: HapticStatus; prefs: HapticPrefs }>("haptics_status"),
+  status: () => invoke<{ status: HapticStatus; bluetooth: BluetoothStatus; prefs: HapticPrefs }>("haptics_status"),
+  /** Turns Slate's own Bluetooth on or off; remembered for the next unlock. */
+  bluetooth: (on: boolean) => invoke<BluetoothStatus>("haptics_bluetooth", { on }),
   connect: (address: string) => invoke<HapticStatus>("haptics_connect", { address }),
   disconnect: () => invoke<void>("haptics_disconnect"),
   scan: () => invoke<void>("haptics_scan"),

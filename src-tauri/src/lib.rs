@@ -22,6 +22,8 @@ pub mod lockwatch;
 pub mod net;
 #[cfg(desktop)]
 pub mod sync;
+#[cfg(desktop)]
+pub mod updates;
 
 // The phone app: its own vault, a paired desktop, and copies kept on the phone. Built on the
 // desktop too, so that its checks and tests cover it; only the phone runs it.
