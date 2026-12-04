@@ -1,6 +1,7 @@
 pub mod browser;
 pub mod capture;
 pub mod commands;
+pub mod hotkey;
 pub mod library;
 pub mod lockwatch;
 pub mod net;
@@ -10,7 +11,7 @@ pub mod sync;
 pub use slate_core::{crypto, db, error, media, names, session, settings, state, vault};
 
 use tauri::{Manager, RunEvent, WindowEvent};
-use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
+use tauri_plugin_global_shortcut::ShortcutState;
 
 use crate::browser::Browser;
 use crate::crypto::KdfParams;
@@ -67,7 +68,7 @@ pub fn run() {
             app.state::<net::Net>().gate().set_relaxed(move || handle.state::<Browser>().blocking_off_in_a_tab());
             browser::start_blocker(app.handle());
             // A hotkey already taken by another program must not stop the app starting.
-            let _ = app.global_shortcut().register(hotkey.as_str());
+            let _ = hotkey::apply(app.handle(), &hotkey);
             lockwatch::spawn(app.handle().clone());
             #[cfg(debug_assertions)]
             if std::env::var_os("SLATE_SELFTEST").is_some() {
@@ -117,6 +118,7 @@ pub fn run() {
             commands::reset_everything,
             commands::get_settings,
             commands::set_settings,
+            commands::set_hotkey_paused,
             commands::set_search_engine,
             commands::network_status,
             commands::network_set_dns,

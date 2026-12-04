@@ -30,6 +30,8 @@ export const api = {
   resetEverything: () => invoke<void>("reset_everything"),
   getSettings: () => invoke<Settings>("get_settings"),
   setSettings: (settings: Settings) => invoke<void>("set_settings", { settings }),
+  /** Keeps the panic key from firing while a new one is being recorded. */
+  setHotkeyPaused: (paused: boolean) => invoke<void>("set_hotkey_paused", { paused }),
   setSearchEngine: (engine: string) => invoke<Settings>("set_search_engine", { engine }),
 };
 

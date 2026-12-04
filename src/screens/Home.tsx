@@ -1,5 +1,6 @@
 import { useEffect, useState, type FormEvent, type ReactNode } from "react";
 import { api, errorMessage, type ProfileInfo, type Settings } from "../api";
+import HotkeyField from "./HotkeyField";
 
 type Props = {
   profile: ProfileInfo;
@@ -220,12 +221,10 @@ export function SettingsForm() {
     <form onSubmit={submit}>
       <h2>Locking</h2>
       <label htmlFor="panic-hotkey">Panic key</label>
-      <input
+      <HotkeyField
         id="panic-hotkey"
-        type="text"
-        autoComplete="off"
         value={settings.panic_hotkey}
-        onChange={(e) => setSettings({ ...settings, panic_hotkey: e.target.value })}
+        onChange={(panic_hotkey) => setSettings((current) => (current ? { ...current, panic_hotkey } : current))}
       />
       <label htmlFor="idle-minutes">Lock after idle minutes (0 = never)</label>
       <input

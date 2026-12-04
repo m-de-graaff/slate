@@ -2,7 +2,7 @@ use std::thread;
 use std::time::Duration;
 
 use tauri::{AppHandle, State};
-use tauri_plugin_global_shortcut::GlobalShortcutExt;
+
 
 use crate::error::AppError;
 use crate::net::resolver::Dns;
@@ -144,6 +144,12 @@ pub fn set_search_engine(state: State<'_, AppState>, engine: String) -> CmdResul
     Ok(state.settings())
 }
 
+/// Stops the panic key firing while a new one is being chosen, and starts it again.
+#[tauri::command]
+pub fn set_hotkey_paused(app: AppHandle, paused: bool) {
+    crate::hotkey::set_paused(&app, paused);
+}
+
 #[tauri::command]
 pub fn set_settings(
     app: AppHandle,
@@ -155,12 +161,8 @@ pub fn set_settings(
     let settings = Settings { dns: current.dns, search: current.search, ..settings };
     let old_hotkey = state.settings().panic_hotkey;
     if settings.panic_hotkey != old_hotkey {
-        let shortcuts = app.global_shortcut();
-        shortcuts
-            .unregister_all()
-            .map_err(|e| AppError::Internal(e.to_string()))?;
-        if shortcuts.register(settings.panic_hotkey.as_str()).is_err() {
-            let _ = shortcuts.register(old_hotkey.as_str());
+        if crate::hotkey::apply(&app, &settings.panic_hotkey).is_err() {
+            let _ = crate::hotkey::apply(&app, &old_hotkey);
             return Err(AppError::BadHotkey);
         }
     }
