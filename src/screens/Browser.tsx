@@ -56,6 +56,11 @@ export default function Browser({ profile, onProfileChange, onLocked }: Props) {
     }
   })();
 
+  /** Opens an app section, or goes back to the page if it is already open. */
+  function toggle(section: "settings" | "downloads" | "library" | "history") {
+    setView((current) => (current === section || (section === "library" && current === "player") ? "page" : section));
+  }
+
   function focusAddress(tab: number | null = null) {
     setView("page");
     setFocusRequest({ tab });
@@ -196,12 +201,13 @@ export default function Browser({ profile, onProfileChange, onLocked }: Props) {
         profileName={profile.name}
         ephemeral={profile.ephemeral}
         onToggleCollapsed={() => setCollapsed((value) => !value)}
-        onSettings={() => setView("settings")}
+        onSettings={() => toggle("settings")}
         onLock={() => void lock()}
         downloading={downloading}
-        onDownloads={() => setView("downloads")}
-        onLibrary={() => setView("library")}
-        onHistory={() => setView("history")}
+        onDownloads={() => toggle("downloads")}
+        onLibrary={() => toggle("library")}
+        onHistory={() => toggle("history")}
+        onBrowse={() => setView("page")}
         section={view === "page" ? null : view === "player" ? "library" : view}
       />
       <div className="browser-main">
@@ -212,7 +218,8 @@ export default function Browser({ profile, onProfileChange, onLocked }: Props) {
           sitesOff={snapshot.sites_off}
           bookmarked={bookmarked}
           onToggleBookmark={() => void toggleBookmark()}
-          onSave={() => setView((current) => (current === "downloads" ? "page" : "downloads"))}
+          onSave={() => toggle("downloads")}
+          onBrowse={() => setView("page")}
         />
         <div className="page-area" ref={pageRef}>
           {view === "settings" && (

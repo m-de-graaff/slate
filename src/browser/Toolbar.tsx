@@ -11,9 +11,11 @@ type Props = {
   onToggleBookmark: () => void;
   /** Opens the downloads view. */
   onSave?: () => void;
+  /** The user went somewhere in the tab: the page should be in front again. */
+  onBrowse?: () => void;
 };
 
-export default function Toolbar({ tab, addressRef, sitesOff, bookmarked, onToggleBookmark, onSave }: Props) {
+export default function Toolbar({ tab, addressRef, sitesOff, bookmarked, onToggleBookmark, onSave, onBrowse }: Props) {
   // While the field has focus it shows what the user is typing; otherwise the tab's address.
   const [draft, setDraft] = useState<string | null>(null);
   const [error, setError] = useState("");
@@ -53,6 +55,7 @@ export default function Toolbar({ tab, addressRef, sitesOff, bookmarked, onToggl
     setError("");
     closeSuggestions();
     try {
+      onBrowse?.();
       await browserApi.navigate(tab.id, input);
       setDraft(null);
       addressRef.current?.blur();
@@ -101,7 +104,10 @@ export default function Toolbar({ tab, addressRef, sitesOff, bookmarked, onToggl
           type="button"
           aria-label="Back"
           disabled={!tab?.can_go_back}
-          onClick={() => tab && void browserApi.back(tab.id)}
+          onClick={() => {
+            onBrowse?.();
+            if (tab) void browserApi.back(tab.id);
+          }}
         >
           <Icon name="back" />
         </button>
@@ -109,7 +115,10 @@ export default function Toolbar({ tab, addressRef, sitesOff, bookmarked, onToggl
           type="button"
           aria-label="Forward"
           disabled={!tab?.can_go_forward}
-          onClick={() => tab && void browserApi.forward(tab.id)}
+          onClick={() => {
+            onBrowse?.();
+            if (tab) void browserApi.forward(tab.id);
+          }}
         >
           <Icon name="forward" />
         </button>
@@ -122,7 +131,10 @@ export default function Toolbar({ tab, addressRef, sitesOff, bookmarked, onToggl
             type="button"
             aria-label="Reload"
             disabled={!tab || tab.url === ""}
-            onClick={() => tab && void browserApi.reload(tab.id)}
+            onClick={() => {
+              onBrowse?.();
+              if (tab) void browserApi.reload(tab.id);
+            }}
           >
             <Icon name="reload" />
           </button>

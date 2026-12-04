@@ -20,6 +20,8 @@ type Props = {
   onHistory?: () => void;
   /** The app section shown instead of the page, marked as current. */
   section?: Section | null;
+  /** A tab was chosen or opened: the page should be in front again. */
+  onBrowse?: () => void;
 };
 
 export type Section = "library" | "history" | "downloads" | "settings";
@@ -48,6 +50,7 @@ export default function Sidebar({
   onLibrary,
   onHistory,
   section = null,
+  onBrowse,
 }: Props) {
   const [showHeld, setShowHeld] = useState(false);
   const heldLabel = held.length === 1 ? "1 popup held" : `${held.length} popups held`;
@@ -73,7 +76,10 @@ export default function Sidebar({
         type="button"
         className="sidebar-action new-tab"
         aria-label="New tab"
-        onClick={() => void browserApi.open()}
+        onClick={() => {
+          onBrowse?.();
+          void browserApi.open();
+        }}
       >
         <Icon name="plus" />
         {!collapsed && (
@@ -99,7 +105,10 @@ export default function Sidebar({
               aria-label={tabLabel(tab)}
               aria-current={tab.id === active ? "page" : undefined}
               title={tab.title}
-              onClick={() => void browserApi.activate(tab.id)}
+              onClick={() => {
+                onBrowse?.();
+                void browserApi.activate(tab.id);
+              }}
             >
               <span aria-hidden="true" className={tab.loading ? "tab-icon loading" : "tab-icon"}>
                 {tab.audible ? <Icon name="volume" size={13} /> : (tab.title || tab.site || "•").slice(0, 1).toUpperCase()}
@@ -160,7 +169,10 @@ export default function Sidebar({
                 className="held-open"
                 aria-label={`Open ${url}`}
                 title={url}
-                onClick={() => void browserApi.openHeld(url)}
+                onClick={() => {
+                  onBrowse?.();
+                  void browserApi.openHeld(url);
+                }}
               >
                 <span aria-hidden="true">{url}</span>
               </button>

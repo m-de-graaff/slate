@@ -186,6 +186,22 @@ test("settings hides the page and shows profile management; back restores it", a
   expect(screen.queryByRole("heading", { name: "Notes" })).not.toBeInTheDocument();
 });
 
+test("choosing a tab, or the open section again, brings the page back", async () => {
+  mockedBrowser.restore.mockResolvedValue(oneTab);
+  const user = userEvent.setup();
+  renderBrowser();
+  await screen.findByRole("button", { name: "Example" });
+  await user.click(screen.getByRole("button", { name: "Settings" }));
+  expect(mockedBrowser.setPageVisible).toHaveBeenLastCalledWith(false);
+  await user.click(screen.getByRole("button", { name: "Example" }));
+  expect(mockedBrowser.activate).toHaveBeenCalledWith(1);
+  expect(mockedBrowser.setPageVisible).toHaveBeenLastCalledWith(true);
+  await user.click(screen.getByRole("button", { name: "Settings" }));
+  expect(mockedBrowser.setPageVisible).toHaveBeenLastCalledWith(false);
+  await user.click(screen.getByRole("button", { name: "Settings" }));
+  expect(mockedBrowser.setPageVisible).toHaveBeenLastCalledWith(true);
+});
+
 test("lock asks the backend, then reports locked", async () => {
   mockedBrowser.restore.mockResolvedValue(oneTab);
   const { onLocked } = renderBrowser();
