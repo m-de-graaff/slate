@@ -40,6 +40,7 @@ const PATHS = {
   popup: <path d="M14 4h6v6M20 4l-9 9M18 13v6H5V6h6" />,
   download: <path d="M12 4v11M7 10l5 5 5-5M5 20h14" />,
   check: <path d="m5 12.5 4.5 4.5L19 7.5" />,
+  pulse: <path d="M3 12h4l2.5-6 5 12 2.5-6h4" />,
   alert: (
     <>
       <circle cx="12" cy="12" r="9" />

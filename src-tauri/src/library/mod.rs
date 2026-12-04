@@ -55,6 +55,7 @@ pub fn library_rename(state: State<'_, AppState>, id: i64, title: String) -> Cmd
 pub fn library_delete(state: State<'_, AppState>, id: i64) -> CmdResult<Vec<Video>> {
     state.with_session(|session| {
         playlists::forget_video(session.db(), id)?;
+        slate_core::scripts::detach(session.db(), id)?;
         if let Some(stored) = library::remove(session.db(), id)? {
             let _ = session.media().delete(&stored.blob);
             if let Some(thumb) = &stored.thumb {

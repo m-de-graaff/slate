@@ -1,0 +1,185 @@
+import { useEffect, useState, type FormEvent } from "react";
+import { errorMessage } from "../api";
+import { hapticsApi, type HapticDevice, type HapticPrefs, type HapticStatus } from "./api";
+
+function kindOf(device: HapticDevice): string {
+  if (device.linear > 0) return "Strokes";
+  const kinds = [...new Set(device.scalars)].map((k) => k.toLowerCase());
+  return kinds.length ? kinds.join(", ") : "No features Slate can use";
+}
+
+/** Settings → Sync: the connection to Intiface, its devices, and how they follow a video. */
+export default function HapticsSettings() {
+  const [status, setStatus] = useState<HapticStatus | null>(null);
+  const [prefs, setPrefs] = useState<HapticPrefs | null>(null);
+  const [address, setAddress] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [saved, setSaved] = useState("");
+
+  useEffect(() => {
+    let cancelled = false;
+    void hapticsApi
+      .status()
+      .then(({ status, prefs }) => {
+        if (cancelled) return;
+        setStatus(status);
+        setPrefs(prefs);
+        setAddress(prefs.address);
+      })
+      .catch((e) => !cancelled && setError(errorMessage(e)));
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  // While connected, the device list can change: Intiface finds or loses devices.
+  useEffect(() => {
+    if (!status?.connected) return;
+    const timer = window.setInterval(() => {
+      void hapticsApi.status().then(({ status }) => setStatus(status));
+    }, 2000);
+    return () => window.clearInterval(timer);
+  }, [status?.connected]);
+
+  async function connect(event: FormEvent) {
+    event.preventDefault();
+    setBusy(true);
+    setError("");
+    try {
+      const next = await hapticsApi.connect(address);
+      setStatus(next);
+      if (next.error) setError(next.error);
+    } catch (e) {
+      setError(errorMessage(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function disconnect() {
+    await hapticsApi.disconnect();
+    setStatus((s) => (s ? { ...s, connected: false, devices: [] } : s));
+  }
+
+  async function savePrefs(next: HapticPrefs) {
+    setPrefs(next);
+    try {
+      setPrefs(await hapticsApi.setPrefs(next));
+      setSaved("Saved.");
+    } catch (e) {
+      setError(errorMessage(e));
+    }
+  }
+
+  if (!status || !prefs) return error ? <p className="error">{error}</p> : null;
+
+  return (
+    <>
+      <section className="haptics-connection">
+        <h2>Intiface</h2>
+        <p className="note">
+          Devices are connected by <strong>Intiface Central</strong>, running on this computer with its server started.
+          Pair them there; Slate plays scripts on whatever it offers.
+        </p>
+        {status.connected ? (
+          <div className="haptics-connected">
+            <span className="status-dot on" aria-hidden="true" />
+            <span>
+              Connected to {status.server || "Intiface"}
+              <span className="muted"> · {address}</span>
+            </span>
+            <button type="button" className="ghost small" onClick={() => void hapticsApi.scan()}>
+              Look for devices
+            </button>
+            <button type="button" className="ghost small" onClick={() => void disconnect()}>
+              Disconnect
+            </button>
+          </div>
+        ) : (
+          <form className="haptics-connect" onSubmit={connect}>
+            <label htmlFor="intiface-address">Server address</label>
+            <div className="row">
+              <input id="intiface-address" type="text" spellCheck={false} value={address} onChange={(e) => setAddress(e.target.value)} />
+              <button type="submit" className="primary" disabled={busy || !address.trim()}>
+                {busy ? "Connecting…" : "Connect"}
+              </button>
+            </div>
+          </form>
+        )}
+        {error && (
+          <p className="error" role="alert">
+            {error}
+          </p>
+        )}
+      </section>
+
+      {status.connected && (
+        <section aria-labelledby="haptic-devices">
+          <h2 id="haptic-devices">Devices</h2>
+          {status.devices.length === 0 ? (
+            <p className="note">No devices yet. Turn one on and pair it in Intiface, or press Look for devices.</p>
+          ) : (
+            <ul className="haptic-devices">
+              {status.devices.map((device) => (
+                <li key={device.index}>
+                  <span className="haptic-name">
+                    {device.name}
+                    <span className="muted">{kindOf(device)}</span>
+                  </span>
+                  <button type="button" className="small" onClick={() => void hapticsApi.test(device.index)}>
+                    Test
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
+      )}
+
+      <section aria-labelledby="haptic-feel">
+        <h2 id="haptic-feel">Feel</h2>
+        <label htmlFor="haptic-offset">Timing: {prefs.offset_ms > 0 ? `${prefs.offset_ms} ms early` : prefs.offset_ms < 0 ? `${-prefs.offset_ms} ms late` : "in step"}</label>
+        <input
+          id="haptic-offset"
+          type="range"
+          min={-500}
+          max={500}
+          step={10}
+          value={prefs.offset_ms}
+          onChange={(e) => setPrefs({ ...prefs, offset_ms: Number(e.target.value) })}
+          onPointerUp={() => void savePrefs(prefs)}
+          onKeyUp={() => void savePrefs(prefs)}
+        />
+        <p className="note">Move it right if the device lags behind the picture.</p>
+        <label htmlFor="haptic-low">Range: {prefs.low}% to {prefs.high}%</label>
+        <div className="row range-pair">
+          <input
+            id="haptic-low"
+            aria-label="Lowest point"
+            type="range"
+            min={0}
+            max={100}
+            value={prefs.low}
+            onChange={(e) => setPrefs({ ...prefs, low: Math.min(Number(e.target.value), prefs.high) })}
+            onPointerUp={() => void savePrefs(prefs)}
+            onKeyUp={() => void savePrefs(prefs)}
+          />
+          <input
+            aria-label="Highest point"
+            type="range"
+            min={0}
+            max={100}
+            value={prefs.high}
+            onChange={(e) => setPrefs({ ...prefs, high: Math.max(Number(e.target.value), prefs.low) })}
+            onPointerUp={() => void savePrefs(prefs)}
+            onKeyUp={() => void savePrefs(prefs)}
+          />
+        </div>
+        <p className="note">
+          The part of the stroke used; for devices that buzz or squeeze instead, the strength. {saved}
+        </p>
+      </section>
+    </>
+  );
+}

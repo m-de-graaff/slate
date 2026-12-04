@@ -1,0 +1,46 @@
+import { render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { beforeEach, expect, test, vi } from "vitest";
+import HapticsSettings from "./HapticsSettings";
+import { hapticsApi, type HapticStatus } from "./api";
+
+vi.mock("./api", () => ({
+  hapticsApi: { status: vi.fn(), connect: vi.fn(), disconnect: vi.fn(), scan: vi.fn(), setPrefs: vi.fn(), test: vi.fn() },
+}));
+
+const api = vi.mocked(hapticsApi);
+const prefs = { address: "ws://127.0.0.1:12345", offset_ms: 0, low: 0, high: 100 };
+const off: HapticStatus = { connected: false, server: "", devices: [], error: null };
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  api.status.mockResolvedValue({ status: off, prefs });
+  api.test.mockResolvedValue();
+});
+
+test("a failed connection says why", async () => {
+  api.connect.mockResolvedValue({ ...off, error: "Intiface is not running at that address." });
+  render(<HapticsSettings />);
+  await userEvent.click(await screen.findByRole("button", { name: "Connect" }));
+  expect(api.connect).toHaveBeenCalledWith("ws://127.0.0.1:12345");
+  expect(await screen.findByRole("alert")).toHaveTextContent("Intiface is not running at that address.");
+});
+
+test("once connected, devices are listed with what they do and can be tested", async () => {
+  api.connect.mockResolvedValue({
+    connected: true,
+    server: "Intiface Server",
+    error: null,
+    devices: [
+      { index: 0, name: "The Handy", linear: 1, scalars: [] },
+      { index: 1, name: "Sam Neo", linear: 0, scalars: ["Vibrate", "Constrict"] },
+    ],
+  });
+  render(<HapticsSettings />);
+  await userEvent.click(await screen.findByRole("button", { name: "Connect" }));
+  expect(await screen.findByText("Connected to Intiface Server")).toBeInTheDocument();
+  expect(screen.getByText("Strokes")).toBeInTheDocument();
+  expect(screen.getByText("vibrate, constrict")).toBeInTheDocument();
+  await userEvent.click(screen.getAllByRole("button", { name: "Test" })[1]);
+  expect(api.test).toHaveBeenCalledWith(1);
+});

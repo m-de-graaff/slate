@@ -1,0 +1,435 @@
+//! Devices that follow a video: a funscript played on whatever Intiface has connected, in step
+//! with the video's clock. The app's own player reports its clock; see
+//! `docs/plans/2026-12-04-device-sync.md`.
+
+pub mod buttplug;
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use serde::{Deserialize, Serialize};
+use slate_core::scripts::{self, Attached, Script};
+use tauri::{AppHandle, Manager, State};
+
+use crate::error::AppError;
+use crate::state::AppState;
+use buttplug::{Client, Command, Device, Status};
+
+type CmdResult<T> = Result<T, AppError>;
+
+/// The user's choices, kept in the profile's encrypted database: they say what the app is
+/// used for, so they never go in the plain settings file.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Prefs {
+    pub address: String,
+    /// Milliseconds the device is sent ahead of the picture, to make up for its own delay.
+    pub offset_ms: i64,
+    /// The part of the full stroke (or intensity) used, 0 to 100.
+    pub low: u8,
+    pub high: u8,
+}
+
+impl Default for Prefs {
+    fn default() -> Self {
+        Self { address: "ws://127.0.0.1:12345".to_string(), offset_ms: 0, low: 0, high: 100 }
+    }
+}
+
+const PREFS_KEY: &str = "haptics";
+
+/// Where the video is: `video_ms` at `at`, moving at `rate` while playing.
+#[derive(Clone, Copy, Debug)]
+struct Clock {
+    video_ms: f64,
+    at: Instant,
+    playing: bool,
+    rate: f64,
+    /// Bumped on every jump, so moves are worked out afresh.
+    jumps: u64,
+}
+
+impl Clock {
+    fn now_ms(&self) -> f64 {
+        if self.playing {
+            self.video_ms + self.at.elapsed().as_secs_f64() * 1000.0 * self.rate
+        } else {
+            self.video_ms
+        }
+    }
+}
+
+/// How far the reported time may differ from where the clock thought it was before it counts
+/// as a jump (a seek) rather than drift.
+const JUMP_MS: f64 = 400.0;
+
+pub struct Haptics {
+    client: Mutex<Option<Client>>,
+    script: Mutex<Option<Arc<Script>>>,
+    clock: Mutex<Clock>,
+    prefs: Mutex<Prefs>,
+    driving: AtomicBool,
+}
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+impl Default for Haptics {
+    fn default() -> Self {
+        Self {
+            client: Mutex::new(None),
+            script: Mutex::new(None),
+            clock: Mutex::new(Clock { video_ms: 0.0, at: Instant::now(), playing: false, rate: 1.0, jumps: 0 }),
+            prefs: Mutex::new(Prefs::default()),
+            driving: AtomicBool::new(false),
+        }
+    }
+}
+
+impl Haptics {
+    fn send(&self, command: Command) {
+        if let Some(client) = lock(&self.client).as_ref() {
+            client.send(command);
+        }
+    }
+
+    fn devices(&self) -> Vec<Device> {
+        lock(&self.client).as_ref().map(Client::devices).unwrap_or_default()
+    }
+
+    pub fn status(&self) -> Status {
+        lock(&self.client).as_ref().map(Client::status).unwrap_or_default()
+    }
+
+    /// Stops every device and forgets the script and the connection. On lock and panic.
+    pub fn shut(&self) {
+        *lock(&self.script) = None;
+        lock(&self.clock).playing = false;
+        if let Some(client) = lock(&self.client).take() {
+            client.send(Command::StopAll);
+        }
+        *lock(&self.prefs) = Prefs::default();
+    }
+
+    fn set_clock(&self, video_ms: f64, playing: bool, rate: f64) {
+        let mut clock = lock(&self.clock);
+        let expected = clock.now_ms();
+        if (expected - video_ms).abs() > JUMP_MS || playing != clock.playing {
+            clock.jumps += 1;
+        }
+        *clock = Clock { video_ms, at: Instant::now(), playing, rate: if rate > 0.0 { rate } else { 1.0 }, jumps: clock.jumps };
+    }
+
+    /// Starts the thread that turns the script and the clock into device commands, once.
+    fn drive(app: &AppHandle) {
+        let haptics = app.state::<Haptics>();
+        if haptics.driving.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let app = app.clone();
+        thread::spawn(move || {
+            let haptics = app.state::<Haptics>();
+            let mut plan = Plan::default();
+            loop {
+                thread::sleep(Duration::from_millis(15));
+                let script = lock(&haptics.script).clone();
+                let clock = *lock(&haptics.clock);
+                let prefs = lock(&haptics.prefs).clone();
+                let devices = haptics.devices();
+                for command in plan.step(script.as_deref(), &clock, &prefs, &devices) {
+                    haptics.send(command);
+                }
+            }
+        });
+    }
+}
+
+/// What has been sent, so that each move goes out once.
+#[derive(Default)]
+struct Plan {
+    /// Per movable device: the time of the action it is moving to, and the jump count then.
+    targets: Vec<(u32, u64, u64)>,
+    /// Per intensity device: the value last sent.
+    levels: Vec<(u32, f64)>,
+    last_level_at: Option<Instant>,
+}
+
+impl Plan {
+    fn step(&mut self, script: Option<&Script>, clock: &Clock, prefs: &Prefs, devices: &[Device]) -> Vec<Command> {
+        let mut out = Vec::new();
+        let active = script.is_some() && clock.playing;
+        if !active {
+            // Movers stay where they are; buzzing stops.
+            for (device, level) in self.levels.iter_mut() {
+                if *level > 0.0 {
+                    out.push(Command::Scalar { device: *device, value: 0.0 });
+                    *level = 0.0;
+                }
+            }
+            self.targets.clear();
+            return out;
+        }
+        let script = script.unwrap();
+        let t = (clock.now_ms() + prefs.offset_ms as f64).max(0.0) as u64;
+        for device in devices {
+            if device.can_move() {
+                let Some(next) = script.next_after(t) else { continue };
+                let known = self.targets.iter().position(|(d, ..)| *d == device.index);
+                let fresh = known.is_none_or(|i| self.targets[i].1 != next.at || self.targets[i].2 != clock.jumps);
+                if fresh {
+                    let duration = ((next.at - t) as f64 / clock.rate.max(0.1)).round().max(1.0) as u32;
+                    out.push(Command::Linear {
+                        device: device.index,
+                        position: scripts::in_range(next.pos, prefs.low, prefs.high),
+                        duration_ms: duration,
+                    });
+                    match known {
+                        Some(i) => self.targets[i] = (device.index, next.at, clock.jumps),
+                        None => self.targets.push((device.index, next.at, clock.jumps)),
+                    }
+                }
+            } else if !device.scalars.is_empty() {
+                // Intensity follows how fast the script moves, at most ten times a second.
+                if self.last_level_at.is_some_and(|at| at.elapsed() < Duration::from_millis(100)) {
+                    continue;
+                }
+                let speed = script.speed_at(t);
+                let value = if speed < 0.02 { 0.0 } else { scripts::in_range((speed * 100.0).round() as u8, prefs.low, prefs.high) };
+                let known = self.levels.iter().position(|(d, _)| *d == device.index);
+                let last = known.map_or(-1.0, |i| self.levels[i].1);
+                if (value - last).abs() >= 0.03 {
+                    out.push(Command::Scalar { device: device.index, value });
+                    match known {
+                        Some(i) => self.levels[i].1 = value,
+                        None => self.levels.push((device.index, value)),
+                    }
+                }
+            }
+        }
+        if devices.iter().any(|d| !d.can_move() && !d.scalars.is_empty()) {
+            self.last_level_at = Some(Instant::now());
+        }
+        out
+    }
+}
+
+fn load_prefs(state: &AppState) -> Prefs {
+    state
+        .with_session(|session| Ok(slate_core::db::get_meta(session.db(), PREFS_KEY)?))
+        .ok()
+        .flatten()
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or_default()
+}
+
+/// Everything the Devices page shows.
+#[derive(Serialize)]
+pub struct Overview {
+    pub status: Status,
+    pub prefs: Prefs,
+}
+
+#[tauri::command]
+pub fn haptics_status(haptics: State<'_, Haptics>, state: State<'_, AppState>) -> CmdResult<Overview> {
+    state.with_session(|_| Ok(()))?;
+    let prefs = load_prefs(&state);
+    *lock(&haptics.prefs) = prefs.clone();
+    Ok(Overview { status: haptics.status(), prefs })
+}
+
+#[tauri::command]
+pub async fn haptics_connect(app: AppHandle, address: String) -> CmdResult<Status> {
+    let state = app.state::<AppState>();
+    state.with_session(|_| Ok(()))?;
+    let haptics = app.state::<Haptics>();
+    lock(&haptics.client).take();
+    let address = address.trim().to_string();
+    let joined = tauri::async_runtime::spawn_blocking(move || Client::connect(&address).map(|c| (c, address)))
+        .await
+        .map_err(|e| AppError::Internal(e.to_string()))?;
+    match joined {
+        Ok((client, address)) => {
+            *lock(&haptics.client) = Some(client);
+            let mut prefs = load_prefs(&state);
+            prefs.address = address;
+            save_prefs(&state, &prefs)?;
+            *lock(&haptics.prefs) = prefs;
+            Haptics::drive(&app);
+            // The device list arrives just after the handshake.
+            thread::sleep(Duration::from_millis(300));
+            Ok(haptics.status())
+        }
+        Err(reason) => Ok(Status { error: Some(reason), ..Status::default() }),
+    }
+}
+
+#[tauri::command]
+pub fn haptics_disconnect(haptics: State<'_, Haptics>) {
+    if let Some(client) = lock(&haptics.client).take() {
+        client.send(Command::StopAll);
+    }
+}
+
+#[tauri::command]
+pub fn haptics_scan(haptics: State<'_, Haptics>) {
+    haptics.send(Command::Scan);
+}
+
+fn save_prefs(state: &AppState, prefs: &Prefs) -> CmdResult<()> {
+    let text = serde_json::to_string(prefs).map_err(|e| AppError::Internal(e.to_string()))?;
+    state.with_session(|session| Ok(slate_core::db::set_meta(session.db(), PREFS_KEY, &text)?))
+}
+
+#[tauri::command]
+pub fn haptics_set_prefs(haptics: State<'_, Haptics>, state: State<'_, AppState>, prefs: Prefs) -> CmdResult<Prefs> {
+    let prefs = Prefs {
+        offset_ms: prefs.offset_ms.clamp(-1000, 1000),
+        low: prefs.low.min(100),
+        high: prefs.high.min(100),
+        ..prefs
+    };
+    save_prefs(&state, &prefs)?;
+    *lock(&haptics.prefs) = prefs.clone();
+    Ok(prefs)
+}
+
+/// A short stroke, or a second of buzzing, to check that a device answers.
+#[tauri::command]
+pub async fn haptics_test(app: AppHandle, device: u32) {
+    let haptics = app.state::<Haptics>();
+    let Some(found) = haptics.devices().into_iter().find(|d| d.index == device) else { return };
+    let prefs = lock(&haptics.prefs).clone();
+    let app = app.clone();
+    let _ = tauri::async_runtime::spawn_blocking(move || {
+        let haptics = app.state::<Haptics>();
+        if found.can_move() {
+            for pos in [100u8, 0, 100, 0] {
+                haptics.send(Command::Linear { device, position: scripts::in_range(pos, prefs.low, prefs.high), duration_ms: 500 });
+                thread::sleep(Duration::from_millis(550));
+            }
+        } else {
+            haptics.send(Command::Scalar { device, value: scripts::in_range(50, prefs.low, prefs.high) });
+            thread::sleep(Duration::from_millis(1000));
+            haptics.send(Command::Scalar { device, value: 0.0 });
+        }
+    })
+    .await;
+}
+
+#[tauri::command]
+pub fn scripts_list(state: State<'_, AppState>) -> CmdResult<Vec<Attached>> {
+    state.with_session(|session| Ok(scripts::list(session.db())?))
+}
+
+/// Attaches a funscript's text to a library video. `None` if it is not a funscript.
+#[tauri::command]
+pub fn script_attach(state: State<'_, AppState>, video: i64, name: String, text: String) -> CmdResult<Option<Attached>> {
+    if text.len() > 32 * 1024 * 1024 {
+        return Ok(None);
+    }
+    let name: String = name.trim().chars().take(200).collect();
+    state.with_session(|session| Ok(scripts::attach(session.db(), video, &name, &text)?))
+}
+
+#[tauri::command]
+pub fn script_detach(state: State<'_, AppState>, haptics: State<'_, Haptics>, video: i64) -> CmdResult<()> {
+    *lock(&haptics.script) = None;
+    state.with_session(|session| Ok(scripts::detach(session.db(), video)?))
+}
+
+/// The player opened `video`: follow its script, if it has one. True if it does.
+#[tauri::command]
+pub fn haptics_load(app: AppHandle, state: State<'_, AppState>, video: Option<i64>) -> CmdResult<bool> {
+    let haptics = app.state::<Haptics>();
+    let script = match video {
+        Some(video) => state.with_session(|session| Ok(scripts::get(session.db(), video)?))?.map(|(_, s)| Arc::new(s)),
+        None => None,
+    };
+    let found = script.is_some();
+    *lock(&haptics.script) = script;
+    haptics.set_clock(0.0, false, 1.0);
+    if found {
+        Haptics::drive(&app);
+    }
+    Ok(found)
+}
+
+/// The player's clock: where the video is, whether it plays, and how fast.
+#[tauri::command]
+pub fn haptics_clock(haptics: State<'_, Haptics>, time_ms: f64, playing: bool, rate: f64) {
+    haptics.set_clock(time_ms.max(0.0), playing, rate);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn script() -> Script {
+        scripts::parse(r#"{"actions":[{"at":0,"pos":0},{"at":500,"pos":100},{"at":1000,"pos":0},{"at":1150,"pos":100}]}"#).unwrap()
+    }
+
+    fn stroker() -> Device {
+        Device { index: 0, name: "Stroker".into(), linear: 1, scalars: vec![] }
+    }
+
+    fn vibrator() -> Device {
+        Device { index: 1, name: "Vibe".into(), linear: 0, scalars: vec!["Vibrate".into()] }
+    }
+
+    fn at(video_ms: f64, playing: bool, jumps: u64) -> Clock {
+        Clock { video_ms, at: Instant::now(), playing, rate: 1.0, jumps }
+    }
+
+    #[test]
+    fn a_stroker_is_sent_each_move_once_and_again_after_a_seek() {
+        let (script, prefs, devices) = (script(), Prefs::default(), vec![stroker()]);
+        let mut plan = Plan::default();
+        let first = plan.step(Some(&script), &at(100.0, true, 0), &prefs, &devices);
+        assert_eq!(first, [Command::Linear { device: 0, position: 1.0, duration_ms: 400 }]);
+        assert!(plan.step(Some(&script), &at(300.0, true, 0), &prefs, &devices).is_empty(), "same move: nothing new");
+        let next = plan.step(Some(&script), &at(600.0, true, 0), &prefs, &devices);
+        assert_eq!(next, [Command::Linear { device: 0, position: 0.0, duration_ms: 400 }]);
+        let seek = plan.step(Some(&script), &at(600.0, true, 1), &prefs, &devices);
+        assert_eq!(seek.len(), 1, "after a jump the move is sent again");
+    }
+
+    #[test]
+    fn the_offset_and_range_shape_the_moves() {
+        let prefs = Prefs { offset_ms: 200, low: 20, high: 80, ..Prefs::default() };
+        let mut plan = Plan::default();
+        let out = plan.step(Some(&script()), &at(100.0, true, 0), &prefs, &[stroker()]);
+        assert_eq!(out, [Command::Linear { device: 0, position: 0.8, duration_ms: 200 }]);
+    }
+
+    #[test]
+    fn a_vibrator_follows_speed_and_stops_on_pause() {
+        let (script, prefs, devices) = (script(), Prefs::default(), vec![vibrator()]);
+        let mut plan = Plan::default();
+        let out = plan.step(Some(&script), &at(1050.0, true, 0), &prefs, &devices);
+        assert_eq!(out, [Command::Scalar { device: 1, value: 1.0 }], "a full stroke in 150 ms is full power");
+        let paused = plan.step(Some(&script), &at(1050.0, false, 0), &prefs, &devices);
+        assert_eq!(paused, [Command::Scalar { device: 1, value: 0.0 }]);
+        assert!(plan.step(None, &at(0.0, false, 0), &prefs, &devices).is_empty(), "already still");
+    }
+
+    #[test]
+    fn nothing_moves_without_a_script_or_while_paused() {
+        let mut plan = Plan::default();
+        assert!(plan.step(None, &at(100.0, true, 0), &Prefs::default(), &[stroker()]).is_empty());
+        assert!(plan.step(Some(&script()), &at(100.0, false, 0), &Prefs::default(), &[stroker()]).is_empty());
+    }
+
+    #[test]
+    fn a_seek_or_pause_is_a_jump_and_drift_is_not() {
+        let haptics = Haptics::default();
+        haptics.set_clock(1000.0, true, 1.0);
+        let jumps = lock(&haptics.clock).jumps;
+        haptics.set_clock(1100.0, true, 1.0);
+        assert_eq!(lock(&haptics.clock).jumps, jumps, "a small correction");
+        haptics.set_clock(30_000.0, true, 1.0);
+        assert_eq!(lock(&haptics.clock).jumps, jumps + 1);
+    }
+}

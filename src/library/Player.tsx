@@ -1,6 +1,7 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type ChangeEvent, type FormEvent } from "react";
 import { errorMessage } from "../api";
 import { formatBytes } from "../capture/api";
+import { hapticsApi, type Attached } from "../haptics/api";
 import Icon from "../Icon";
 import { formatDuration, libraryApi, posterUrl, videoUrl, type Video } from "./api";
 
@@ -19,6 +20,9 @@ export default function Player({ queue, index, onIndex, onClose, onOpenPage }: P
   const [renaming, setRenaming] = useState<string | null>(null);
   const [error, setError] = useState("");
   const [failed, setFailed] = useState(false);
+  const [script, setScript] = useState<Attached | null>(null);
+  const videoRef = useRef<HTMLVideoElement>(null);
+  const fileRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -28,8 +32,67 @@ export default function Player({ queue, index, onIndex, onClose, onOpenPage }: P
     };
   }, []);
 
-  // Whatever happens, leaving the player is not watching any more.
-  useEffect(() => () => void libraryApi.setPlaying(false), []);
+  // Whatever happens, leaving the player is not watching any more, and no device follows it.
+  useEffect(
+    () => () => {
+      void libraryApi.setPlaying(false);
+      void hapticsApi.load(null).catch(() => {});
+    },
+    [],
+  );
+
+  // A device follows the video's script, if it has one.
+  useEffect(() => {
+    const id = queue[index];
+    if (id === undefined) return;
+    let cancelled = false;
+    setScript(null);
+    void hapticsApi
+      .load(id)
+      .then(async (found) => {
+        if (!found || cancelled) return;
+        const attached = (await hapticsApi.scripts()).find((s) => s.video === id) ?? null;
+        if (!cancelled) setScript(attached);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [queue, index]);
+
+  /** Tells the device where the video is. */
+  function report() {
+    const video = videoRef.current;
+    if (!video || !script) return;
+    void hapticsApi.clock(video.currentTime * 1000, !video.paused && !video.ended, video.playbackRate).catch(() => {});
+  }
+
+  async function addScript(event: ChangeEvent<HTMLInputElement>) {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    const id = queue[index];
+    if (!file || id === undefined) return;
+    setError("");
+    try {
+      const attached = await hapticsApi.attach(id, file.name, await file.text());
+      if (!attached) {
+        setError("That file is not a funscript.");
+        return;
+      }
+      await hapticsApi.load(id);
+      setScript(attached);
+      const video = videoRef.current;
+      if (video) void hapticsApi.clock(video.currentTime * 1000, !video.paused, video.playbackRate);
+    } catch (e) {
+      setError(errorMessage(e));
+    }
+  }
+
+  async function removeScript() {
+    if (!script) return;
+    await hapticsApi.detach(script.video);
+    setScript(null);
+  }
 
   useEffect(() => {
     setFailed(false);
@@ -69,16 +132,29 @@ export default function Player({ queue, index, onIndex, onClose, onOpenPage }: P
         {queue[index] !== undefined && (
           <video
             key={queue[index]}
+            ref={videoRef}
             className="player-video"
             src={videoUrl(queue[index])}
             poster={current?.has_thumb ? posterUrl(current.id) : undefined}
             controls
             autoPlay
             aria-label={current?.title ?? "Video"}
-            onPlay={() => void libraryApi.setPlaying(true)}
-            onPause={() => void libraryApi.setPlaying(false)}
+            onPlay={() => {
+              void libraryApi.setPlaying(true);
+              report();
+            }}
+            onPause={() => {
+              void libraryApi.setPlaying(false);
+              report();
+            }}
+            onSeeked={report}
+            onRateChange={report}
+            onTimeUpdate={report}
+            onWaiting={report}
+            onPlaying={report}
             onEnded={() => {
               void libraryApi.setPlaying(false);
+              report();
               if (hasNext) onIndex(index + 1);
             }}
             onError={() => setFailed(true)}
@@ -127,6 +203,31 @@ export default function Player({ queue, index, onIndex, onClose, onOpenPage }: P
                 Open the page it came from
               </button>
             )}
+          </div>
+          <div className="sync-row">
+            <Icon name="pulse" size={14} />
+            {script ? (
+              <>
+                <span className="sync-text">
+                  Synced to <strong>{script.name}</strong>
+                  <span className="muted"> · {script.actions} moves</span>
+                </span>
+                <button type="button" className="ghost small" onClick={() => fileRef.current?.click()}>
+                  Replace
+                </button>
+                <button type="button" className="ghost small" onClick={() => void removeScript()}>
+                  Remove
+                </button>
+              </>
+            ) : (
+              <>
+                <span className="sync-text muted">No script for this video.</span>
+                <button type="button" className="ghost small" onClick={() => fileRef.current?.click()}>
+                  Add a script…
+                </button>
+              </>
+            )}
+            <input ref={fileRef} type="file" accept=".funscript,.json" hidden aria-label="Script file" onChange={(e) => void addScript(e)} />
           </div>
           {error && (
             <p className="error" role="alert">

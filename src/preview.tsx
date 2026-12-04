@@ -68,6 +68,20 @@ const answers: Record<string, unknown> = {
     { url: "https://www.wikipedia.org/", title: "Wikipedia", last_visit: Math.floor(Date.now() / 1000) - 26 * 3600, count: 2 },
     { url: "https://example.net/v/2", title: "", last_visit: Math.floor(Date.now() / 1000) - 4 * 86400, count: 1 },
   ],
+  haptics_status: {
+    status: {
+      connected: true,
+      server: "Intiface Server",
+      error: null,
+      devices: [
+        { index: 0, name: "Stroker", linear: 1, scalars: [] },
+        { index: 1, name: "Vibrating device", linear: 0, scalars: ["Vibrate", "Constrict"] },
+      ],
+    },
+    prefs: { address: "ws://127.0.0.1:12345", offset_ms: 60, low: 10, high: 90 },
+  },
+  haptics_load: true,
+  scripts_list: [{ video: 1, name: "evening-walk.funscript", actions: 1240, duration_ms: 750_000 }],
   sharing_status: {
     on: true,
     address: "192.168.1.20:51234",

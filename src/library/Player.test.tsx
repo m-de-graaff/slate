@@ -3,13 +3,19 @@ import userEvent from "@testing-library/user-event";
 import { beforeEach, expect, test, vi } from "vitest";
 import Player from "./Player";
 import { libraryApi, type Video } from "./api";
+import { hapticsApi } from "../haptics/api";
 
 vi.mock("./api", async () => {
   const actual = await vi.importActual<typeof import("./api")>("./api");
   return { ...actual, libraryApi: { videos: vi.fn(), rename: vi.fn(), setPlaying: vi.fn() } };
 });
 
+vi.mock("../haptics/api", () => ({
+  hapticsApi: { load: vi.fn(), scripts: vi.fn(), attach: vi.fn(), detach: vi.fn(), clock: vi.fn() },
+}));
+
 const mocked = vi.mocked(libraryApi);
+const haptics = vi.mocked(hapticsApi);
 
 const video = (id: number, title: string): Video => ({
   id,
@@ -27,6 +33,10 @@ const video = (id: number, title: string): Video => ({
 beforeEach(() => {
   vi.clearAllMocks();
   mocked.videos.mockResolvedValue([video(1, "First"), video(2, "Second")]);
+  haptics.load.mockResolvedValue(false);
+  haptics.scripts.mockResolvedValue([]);
+  haptics.clock.mockResolvedValue();
+  haptics.detach.mockResolvedValue();
 });
 
 test("plays the video from the app's media scheme and describes it", async () => {
@@ -87,4 +97,30 @@ test("a video that cannot be played says so", async () => {
   render(<Player queue={[1]} index={0} onIndex={() => {}} onClose={() => {}} onOpenPage={() => {}} />);
   fireEvent.error(await screen.findByLabelText("First"));
   expect(screen.getByRole("alert")).toHaveTextContent("This video could not be played.");
+});
+
+test("a video with a script says so, and the device follows its clock", async () => {
+  haptics.load.mockResolvedValue(true);
+  haptics.scripts.mockResolvedValue([{ video: 1, name: "first.funscript", actions: 120, duration_ms: 60_000 }]);
+  render(<Player queue={[1, 2]} index={0} onIndex={() => {}} onClose={() => {}} onOpenPage={() => {}} />);
+  expect(await screen.findByText("first.funscript")).toBeInTheDocument();
+  expect(haptics.load).toHaveBeenCalledWith(1);
+  fireEvent.play(screen.getByLabelText("First"));
+  expect(haptics.clock).toHaveBeenCalled();
+  await userEvent.click(screen.getByRole("button", { name: "Remove" }));
+  expect(haptics.detach).toHaveBeenCalledWith(1);
+  expect(await screen.findByText("No script for this video.")).toBeInTheDocument();
+});
+
+test("a script file is attached to the video, and a file that is not one is refused", async () => {
+  haptics.attach.mockResolvedValueOnce(null).mockResolvedValueOnce({ video: 1, name: "good.funscript", actions: 2, duration_ms: 500 });
+  render(<Player queue={[1]} index={0} onIndex={() => {}} onClose={() => {}} onOpenPage={() => {}} />);
+  expect(await screen.findByText("No script for this video.")).toBeInTheDocument();
+  const input = screen.getByLabelText("Script file");
+  await userEvent.upload(input, new File(["nope"], "bad.json", { type: "application/json" }));
+  expect(await screen.findByRole("alert")).toHaveTextContent("That file is not a funscript.");
+  const script = JSON.stringify({ actions: [{ at: 0, pos: 0 }, { at: 500, pos: 100 }] });
+  await userEvent.upload(input, new File([script], "good.funscript"));
+  expect(await screen.findByText("good.funscript")).toBeInTheDocument();
+  expect(haptics.attach).toHaveBeenLastCalledWith(1, "good.funscript", script);
 });

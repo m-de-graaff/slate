@@ -10,6 +10,7 @@ pub mod media;
 pub mod names;
 pub mod places;
 pub mod playlists;
+pub mod scripts;
 pub mod session;
 pub mod settings;
 pub mod state;

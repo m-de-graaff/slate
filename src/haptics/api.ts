@@ -1,0 +1,32 @@
+import { invoke } from "@tauri-apps/api/core";
+
+/** A device Intiface has connected. */
+export type HapticDevice = {
+  index: number;
+  name: string;
+  /** Features that move to a place (strokers). */
+  linear: number;
+  /** Features set to an intensity, by kind: "Vibrate", "Constrict"... */
+  scalars: string[];
+};
+
+export type HapticStatus = { connected: boolean; server: string; devices: HapticDevice[]; error: string | null };
+
+export type HapticPrefs = { address: string; offset_ms: number; low: number; high: number };
+
+export type Attached = { video: number; name: string; actions: number; duration_ms: number };
+
+export const hapticsApi = {
+  status: () => invoke<{ status: HapticStatus; prefs: HapticPrefs }>("haptics_status"),
+  connect: (address: string) => invoke<HapticStatus>("haptics_connect", { address }),
+  disconnect: () => invoke<void>("haptics_disconnect"),
+  scan: () => invoke<void>("haptics_scan"),
+  setPrefs: (prefs: HapticPrefs) => invoke<HapticPrefs>("haptics_set_prefs", { prefs }),
+  test: (device: number) => invoke<void>("haptics_test", { device }),
+  scripts: () => invoke<Attached[]>("scripts_list"),
+  attach: (video: number, name: string, text: string) => invoke<Attached | null>("script_attach", { video, name, text }),
+  detach: (video: number) => invoke<void>("script_detach", { video }),
+  /** The player opened `video` (or closed with null). True if it has a script. */
+  load: (video: number | null) => invoke<boolean>("haptics_load", { video }),
+  clock: (timeMs: number, playing: boolean, rate: number) => invoke<void>("haptics_clock", { timeMs, playing, rate }),
+};

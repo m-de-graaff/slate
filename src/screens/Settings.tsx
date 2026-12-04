@@ -7,10 +7,11 @@ import SearchSettings from "../browser/SearchSettings";
 import type { ToolsStatus } from "../capture/api";
 import ToolsSettings from "../capture/ToolsSettings";
 import Icon, { type IconName } from "../Icon";
+import HapticsSettings from "../haptics/HapticsSettings";
 import PhoneSettings from "../sync/PhoneSettings";
 import { ChangePasscode, CreateProfile, DeleteProfile, RenameProfile, SettingsForm } from "./Home";
 
-export type SettingsPage = "profile" | "security" | "browsing" | "videos" | "devices";
+export type SettingsPage = "profile" | "security" | "browsing" | "videos" | "sync" | "devices";
 
 type Props = {
   profile: ProfileInfo;
@@ -26,7 +27,8 @@ const PAGES: { id: SettingsPage; label: string; icon: IconName; description: str
   { id: "security", label: "Security", icon: "lock", description: "When the app locks itself, and the key that hides everything at once." },
   { id: "browsing", label: "Browsing", icon: "globe", description: "Search, what is remembered, what is blocked, and how site names are looked up." },
   { id: "videos", label: "Videos", icon: "film", description: "The tools that save what a page plays." },
-  { id: "devices", label: "Devices", icon: "phone", description: "Phones that can open this profile's videos." },
+  { id: "sync", label: "Sync", icon: "pulse", description: "Devices that move in step with a video, through Intiface." },
+  { id: "devices", label: "Phones", icon: "phone", description: "Phones that can open this profile's videos." },
 ];
 
 export default function Settings({ profile, onProfileChange, onLocked, tools, onBack, initial = "profile" }: Props) {
@@ -65,6 +67,9 @@ export default function Settings({ profile, onProfileChange, onLocked, tools, on
       break;
     case "videos":
       content = <ToolsSettings tools={tools} />;
+      break;
+    case "sync":
+      content = <HapticsSettings />;
       break;
     case "devices":
       content = <PhoneSettings ephemeral={profile.ephemeral} />;

@@ -46,11 +46,13 @@ pub fn quiet_secs(input_idle_secs: u64, since_media_secs: Option<u64>) -> u64 {
     since_media_secs.map_or(input_idle_secs, |since| input_idle_secs.min(since))
 }
 
-/// The single path by which the app locks: hide (for the panic key), save what the profile
+/// The single path by which the app locks: stop any device, hide (for the panic key), save what the profile
 /// remembers, destroy every tab and its
 /// working folder, then close the session. A tab whose opening was already under way when the
 /// session closed is destroyed by the second sweep.
 pub fn lock_app(app: &AppHandle, hide: bool) {
+    // Devices stop first, whatever happens next.
+    app.state::<crate::haptics::Haptics>().shut();
     if hide {
         if let Some(window) = app.get_webview_window("main") {
             let _ = window.hide();

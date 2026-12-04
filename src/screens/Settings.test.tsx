@@ -51,9 +51,9 @@ test("the menu shows one page at a time", async () => {
   expect(await screen.findByRole("heading", { name: "Search" })).toBeInTheDocument();
   expect(screen.getByRole("heading", { name: "Network" })).toBeInTheDocument();
   expect(screen.queryByRole("heading", { name: "Passcode" })).not.toBeInTheDocument();
-  await user.click(screen.getByRole("button", { name: "Devices" }));
+  await user.click(screen.getByRole("button", { name: "Phones" }));
   expect(await screen.findByRole("heading", { name: "Phone" })).toBeInTheDocument();
-  expect(screen.getByRole("button", { name: "Devices" })).toHaveAttribute("aria-current", "page");
+  expect(screen.getByRole("button", { name: "Phones" })).toHaveAttribute("aria-current", "page");
 });
 
 test("back returns to browsing", async () => {

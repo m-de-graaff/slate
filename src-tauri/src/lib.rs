@@ -1,6 +1,7 @@
 pub mod browser;
 pub mod capture;
 pub mod commands;
+pub mod haptics;
 pub mod hotkey;
 pub mod library;
 pub mod lockwatch;
@@ -61,6 +62,7 @@ pub fn run() {
             app.manage(Browser::new(&data_root));
             app.manage(capture::Jobs::new(&data_root));
             app.manage(sync::Sharing::default());
+            app.manage(haptics::Haptics::default());
             // Every tab is pointed at this proxy. Without it nothing may load, so a proxy that
             // cannot start stops the app.
             app.manage(net::Net::start(dns)?);
@@ -120,6 +122,17 @@ pub fn run() {
             commands::get_settings,
             commands::set_settings,
             commands::set_hotkey_paused,
+            haptics::haptics_status,
+            haptics::haptics_connect,
+            haptics::haptics_disconnect,
+            haptics::haptics_scan,
+            haptics::haptics_set_prefs,
+            haptics::haptics_test,
+            haptics::haptics_load,
+            haptics::haptics_clock,
+            haptics::scripts_list,
+            haptics::script_attach,
+            haptics::script_detach,
             commands::set_search_engine,
             commands::network_status,
             commands::network_set_dns,
