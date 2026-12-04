@@ -167,17 +167,30 @@ pub struct ScriptCategories {
 /// keeps only what fits. `thorough` adds pairs of neighbouring words, which find a scene by
 /// its performer's name ("lana rhoades") when the title's other words are not in the topic.
 pub fn ero_queries(title: &str, thorough: bool) -> Vec<String> {
-    let all = matching::query(title, 6);
+    let all = matching::query(title, 10);
     let words: Vec<&str> = all.split(' ').filter(|w| !w.is_empty()).collect();
     if words.len() < 2 {
         return Vec::new();
     }
-    let mut queries = vec![words[..words.len().min(5)].join(" "), words[..words.len().min(3)].join(" ")];
-    if thorough {
-        queries.extend(words.windows(2).map(|pair| pair.join(" ")));
+    // The words that name the scene first ("piss lana rhoades" from "you got Piss all over my
+    // Ass! Lana Rhoades Tells Stepbro"), then the title as it starts.
+    let naming: Vec<&str> = words.iter().copied().filter(|w| matching::names(w)).collect();
+    let mut queries = Vec::new();
+    if naming.len() >= 2 {
+        queries.push(naming[..naming.len().min(4)].join(" "));
+        queries.push(naming[..naming.len().min(3)].join(" "));
     }
+    queries.push(words[..words.len().min(5)].join(" "));
+    queries.push(words[..words.len().min(3)].join(" "));
     let mut seen = HashSet::new();
     queries.retain(|q| seen.insert(q.clone()));
+    queries.truncate(2);
+    if thorough {
+        queries.extend(naming.windows(2).map(|pair| pair.join(" ")));
+        queries.push(words[..words.len().min(5)].join(" "));
+    }
+    let mut once = HashSet::new();
+    queries.retain(|q| once.insert(q.clone()));
     queries
 }
 
@@ -309,10 +322,33 @@ const POST_COVERS: f64 = 0.5;
 /// video, as a performer's name does, and its text has most of the title. Scored below a
 /// topic that fits by its own title, and never sure enough to skip asking.
 pub fn eroscripts_posts(json: &str, title: &str, categories: &HashSet<u64>) -> Vec<Found> {
+    let mut found: Vec<Found> = post_candidates(json, title, categories)
+        .into_iter()
+        .filter(|(_, covers)| *covers >= POST_COVERS)
+        .map(|(mut post, covers)| {
+            post.score = post_score(covers);
+            post
+        })
+        .collect();
+    found.sort_by(|a, b| b.score.total_cmp(&a.score));
+    found.truncate(3);
+    found
+}
+
+fn post_score(covers: f64) -> f64 {
+    0.6 + 0.2 * covers
+}
+
+/// Below this, a post whose heading names the video is not worth reading in full.
+const POST_MAYBE: f64 = 0.3;
+
+/// Posts whose heading names the video, with how much of the title their blurb has. The
+/// blurb is only the start of a post, so one that has some of it may have the rest further on.
+fn post_candidates(json: &str, title: &str, categories: &HashSet<u64>) -> Vec<(Found, f64)> {
     let Ok(search) = serde_json::from_str::<Search>(json) else { return Vec::new() };
     let wanted = matching::words(title);
     let topics: HashMap<u64, &Topic> = search.topics.iter().filter(|t| t.category_id.is_some_and(|c| categories.contains(&c))).map(|t| (t.id, t)).collect();
-    let mut found: Vec<Found> = search
+    let mut found: Vec<(Found, f64)> = search
         .posts
         .iter()
         .filter_map(|post| {
@@ -322,19 +358,25 @@ pub fn eroscripts_posts(json: &str, title: &str, categories: &HashSet<u64>) -> V
                 return None;
             }
             let covers = matching::covered(&wanted, &matching::words(&post.blurb));
-            (covers >= POST_COVERS).then(|| Found {
+            let post = Found {
                 site: "EroScripts",
                 url: format!("{}/{}", topic_url(topic), post.post_number),
                 title: post_heading(&post.blurb),
                 actions: 0,
                 duration_ms: 0,
-                score: 0.6 + 0.2 * covers,
-            })
+                score: 0.0,
+            };
+            (covers >= POST_MAYBE).then_some((post, covers))
         })
         .collect();
-    found.sort_by(|a, b| b.score.total_cmp(&a.score));
-    found.truncate(3);
+    found.sort_by(|a, b| b.1.total_cmp(&a.1));
     found
+}
+
+/// How much of `title` one post (its `posts/by_number/...json`) has, all of its text.
+fn post_covers(post_json: &str, title: &str) -> f64 {
+    let Ok(post) = serde_json::from_str::<Post>(post_json) else { return 0.0 };
+    matching::covered(&matching::words(title), &matching::words(&without_tags(&post.cooked)))
 }
 
 /// A post's heading, as far as the blurb shows it: up to its first sentence.
@@ -910,7 +952,20 @@ impl Online {
             self.remember(&items);
             merge(&mut found, fitting(items, title));
             // Posts inside collections, unless their topic already fits as a whole.
-            let posts = eroscripts_posts(&json, title, &categories.ids);
+            let mut posts = eroscripts_posts(&json, title, &categories.ids);
+            if posts.is_empty() && thorough {
+                // The blurb may stop short of the rest of the title: read the likeliest two.
+                for (mut post, _) in post_candidates(&json, title, &categories.ids).into_iter().take(2) {
+                    let Some((number, Some(n))) = eroscripts_place(&post.url) else { continue };
+                    let url = format!("{EROSCRIPTS}posts/by_number/{number}/{n}.json");
+                    let Ok(text) = self.ero_get(proxy_url, &url, "", session, "application/json", MAX_ANSWER) else { break };
+                    let covers = post_covers(&text, title);
+                    if covers >= POST_COVERS {
+                        post.score = post_score(covers);
+                        posts.push(post);
+                    }
+                }
+            }
             let posts: Vec<Found> = posts.into_iter().filter(|p| !found.iter().any(|f| p.url.starts_with(&format!("{}/", f.url)))).collect();
             merge(&mut found, posts);
             if !found.is_empty() {
@@ -1066,7 +1121,9 @@ mod tests {
         let title = "Step Sis - Lana Rhoades Big Ass Bouncing On My Cock S5:E2";
         let quick = ero_queries(title, false);
         assert_eq!(quick.len(), 2, "{quick:?}");
-        assert!(quick[0].split(' ').count() <= 5 && quick[1].split(' ').count() <= 3);
+        assert_eq!(quick[0], "lana rhoades bouncing", "the words that name the scene, not stepsis or S5:E2");
+        let piss = ero_queries("\"you got Piss all over my Ass!\" Lana Rhoades Tells Stepbro - S5:E2 - Pornhub.com", false);
+        assert_eq!(piss[0], "piss lana rhoades", "{piss:?}");
         let thorough = ero_queries(title, true);
         assert!(thorough.iter().any(|q| q == "lana rhoades"), "{thorough:?}");
         assert!(thorough.starts_with(&quick));

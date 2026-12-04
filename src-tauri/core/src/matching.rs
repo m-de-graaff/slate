@@ -28,6 +28,12 @@ const COMMON: &[&str] = &[
     "redhead", "latina", "ebony", "asian", "busty", "huge", "tiny", "perfect", "get", "give", "love", "ride", "pov", "booty",
     "naughty", "dirty", "wet", "deep", "rough", "first", "time", "she", "he", "me", "you", "your", "it", "so", "up", "out",
     "fucked", "fucking", "fucks", "gets", "gives", "loves", "rides", "riding", "tits", "boobs",
+    // Plain English, which says little of which scene it is.
+    "got", "all", "over", "tell", "tells", "after", "still", "let", "lets", "caught", "catch", "guy", "him", "them", "this",
+    "that", "what", "when", "while", "just", "can", "will", "they", "we", "us", "our", "its", "are", "was", "were", "be",
+    "been", "has", "have", "had", "do", "does", "did", "not", "no", "yes", "too", "very", "more", "most", "some", "any",
+    "from", "into", "onto", "off", "then", "than", "there", "here", "who", "how", "why", "oh", "god", "ok", "okay",
+    "really", "right", "now", "again", "back", "down", "until", "before", "every", "each", "one", "two", "gonna", "wanna",
 ];
 
 /// How much a common word counts against one that names the video.
@@ -123,8 +129,19 @@ pub fn is_common(word: &str) -> bool {
     COMMON.contains(&word) || COMMON.contains(&stem(word))
 }
 
+/// True for an episode or part code ("s5", "e2", "ep3"): sites write them differently or
+/// leave them out, so they count for little.
+fn is_code(word: &str) -> bool {
+    word.len() <= 5 && word.chars().any(|c| c.is_ascii_digit()) && word.chars().any(|c| c.is_ascii_alphabetic())
+}
+
+/// True for a word that names the video: a performer, a studio, what happens in it.
+pub fn names(word: &str) -> bool {
+    !is_common(word) && !is_code(word) && !word.chars().all(|c| c.is_ascii_digit())
+}
+
 fn weight(word: &str) -> f64 {
-    if is_common(word) {
+    if is_common(word) || is_code(word) {
         COMMON_WEIGHT
     } else {
         1.0
@@ -197,13 +214,13 @@ pub fn score(script: &HashSet<String>, title: &HashSet<String>) -> f64 {
         if found_in(word, title) {
             shared += 1;
             have += w;
-            naming |= !is_common(word);
+            naming |= names(word);
         }
     }
     if shared < 2 && !(shared == 1 && script.len() == 1) {
         return 0.0;
     }
-    if !naming && script.iter().any(|w| !is_common(w)) {
+    if !naming && script.iter().any(|w| names(w)) {
         return 0.0;
     }
     let (mut title_have, mut title_total) = (0.0, 0.0);
@@ -229,7 +246,7 @@ pub fn covered(title: &HashSet<String>, text: &HashSet<String>) -> f64 {
         total += w;
         if found_in(word, text) {
             have += w;
-            naming += usize::from(!is_common(word));
+            naming += usize::from(names(word));
         }
     }
     if naming < 2 || total == 0.0 {
@@ -240,7 +257,7 @@ pub fn covered(title: &HashSet<String>, text: &HashSet<String>) -> f64 {
 
 /// How many of the title's words that name the video `text` has.
 pub fn naming_shared(title: &HashSet<String>, text: &HashSet<String>) -> usize {
-    title.iter().filter(|w| !is_common(w) && found_in(w, text)).count()
+    title.iter().filter(|w| names(w) && found_in(w, text)).count()
 }
 
 /// Below this, a pair is not offered.
