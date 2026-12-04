@@ -725,7 +725,10 @@ pub async fn script_lookup(app: AppHandle, video: Option<i64>, tab: Option<u32>)
     let proxy_url = app.state::<crate::net::Net>().proxy_url();
     tauri::async_runtime::spawn_blocking(move || {
         let ero = eroscripts_session(&app);
-        app.state::<Haptics>().online.lookup(&proxy_url, ero.as_ref(), &title, true)
+        sync_index(&app);
+        let found = app.state::<Haptics>().online.lookup(&proxy_url, ero.as_ref(), &title, true);
+        sync_index(&app);
+        found
     })
     .await
         .map_err(|e| AppError::Internal(e.to_string()))?
@@ -779,6 +782,23 @@ pub async fn script_apply_found(app: AppHandle, url: String, video: Option<i64>,
     })
     .await
     .map_err(|e| AppError::Internal(e.to_string()))
+}
+
+/// Reads the script index from the profile the first time, and keeps what lookups have added
+/// to it since. Not for the main thread.
+pub(crate) fn sync_index(app: &AppHandle) {
+    let state = app.state::<AppState>();
+    let online = &app.state::<Haptics>().online;
+    if !online.index_loaded() {
+        if let Ok(seen) = state.with_session(|session| Ok(slate_core::scriptindex::all(session.db())?)) {
+            online.load_index(seen);
+        }
+    }
+    let unsaved = online.take_unsaved();
+    if !unsaved.is_empty() {
+        let now = crate::browser::unix_now();
+        let _ = state.with_session(|session| Ok(slate_core::scriptindex::add(session.db(), &unsaved, now)?));
+    }
 }
 
 /// The user's EroScripts sign-in in the app's browser, if they are signed in there. Read at
@@ -846,6 +866,41 @@ pub fn script_export(app: AppHandle, tab: u32) -> CmdResult<Option<String>> {
     }
     std::fs::write(&path, text).map_err(|e| AppError::Internal(e.to_string()))?;
     Ok(Some(path.to_string_lossy().into_owned()))
+}
+
+/// For the developer's control channel: what the sync bar would show for tab `tab`, and how
+/// looking online stands.
+#[cfg(debug_assertions)]
+pub fn dev_report(app: &AppHandle, tab: u32) -> serde_json::Value {
+    let haptics = app.state::<Haptics>();
+    let sync = tab_sync(app, tab, None);
+    serde_json::json!({
+        "sync": sync,
+        "signed_in_eroscripts": eroscripts_session(app).is_some(),
+        "note": haptics.online.eroscripts_note(),
+        "indexed": haptics.online.index_size(),
+    })
+}
+
+/// For the developer's control channel: a lookup as the sync bar makes it.
+#[cfg(debug_assertions)]
+pub fn dev_lookup(app: &AppHandle, title: &str, thorough: bool) -> serde_json::Value {
+    let proxy_url = app.state::<crate::net::Net>().proxy_url();
+    let ero = eroscripts_session(app);
+    sync_index(app);
+    let started = Instant::now();
+    let haptics = app.state::<Haptics>();
+    let found = haptics.online.lookup(&proxy_url, ero.as_ref(), title, thorough);
+    let took_ms = started.elapsed().as_millis() as u64;
+    sync_index(app);
+    serde_json::json!({
+        "found": found.as_deref().ok(),
+        "error": found.as_ref().err(),
+        "took_ms": took_ms,
+        "signed_in_eroscripts": ero.is_some(),
+        "note": haptics.online.eroscripts_note(),
+        "indexed": haptics.online.index_size(),
+    })
 }
 
 /// What the sync bar shows for a tab.

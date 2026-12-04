@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use slate_core::matching;
+use slate_core::scriptindex::Seen;
 
 /// A video on a script site whose title fits.
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -53,31 +54,46 @@ struct ScriptInfo {
     total_actions: Option<u64>,
 }
 
-/// The matches in FapTap's answer that fit `title`, best first, five at most.
-pub fn parse_faptap(json: &str, title: &str) -> Vec<Found> {
+/// Every video with a script in FapTap's answer, unscored.
+pub fn faptap_items(json: &str) -> Vec<Found> {
     let Ok(answer) = serde_json::from_str::<Answer>(json) else { return Vec::new() };
-    let wanted = matching::words(title);
-    let mut found: Vec<Found> = answer
+    answer
         .data
         .videos
         .into_iter()
-        .filter(|item| item.id.chars().all(|c| c.is_ascii_digit()) && !item.id.is_empty())
+        .filter(|item| item.id.chars().all(|c| c.is_ascii_digit()) && !item.id.is_empty() && item.id.len() <= 20)
         .filter_map(|item| {
             let actions = item.script.as_ref().and_then(|s| s.total_actions).unwrap_or(0);
-            let score = matching::score(&matching::words(&item.name), &wanted);
-            (actions > 0 && score >= matching::GOOD_ENOUGH).then(|| Found {
+            (actions > 0).then(|| Found {
                 site: "FapTap",
                 url: format!("https://faptap.net/v/{}", item.id),
                 title: item.name,
                 actions,
                 duration_ms: (item.duration.max(0.0) * 1000.0) as u64,
-                score,
+                score: 0.0,
             })
+        })
+        .collect()
+}
+
+/// Those of `items` that fit `title`, scored, best first, five at most.
+pub fn fitting(items: impl IntoIterator<Item = Found>, title: &str) -> Vec<Found> {
+    let wanted = matching::words(title);
+    let mut found: Vec<Found> = items
+        .into_iter()
+        .filter_map(|mut item| {
+            item.score = matching::score(&matching::words(&item.title), &wanted);
+            (item.score >= matching::GOOD_ENOUGH).then_some(item)
         })
         .collect();
     found.sort_by(|a, b| b.score.total_cmp(&a.score));
     found.truncate(5);
     found
+}
+
+/// The matches in FapTap's answer that fit `title`, best first, five at most.
+pub fn parse_faptap(json: &str, title: &str) -> Vec<Found> {
+    fitting(faptap_items(json), title)
 }
 
 /// EroScripts' address. Its sign-in cookies are the ones the browser holds for it.
@@ -274,28 +290,21 @@ struct Topic {
 /// The topics in EroScripts' search answer that are in `categories` and fit `title`, best
 /// first, five at most. The forum does not say how many moves a script has: `actions` is 0.
 pub fn parse_eroscripts(json: &str, title: &str, categories: &HashSet<u64>) -> Vec<Found> {
+    fitting(eroscripts_items(json, categories), title)
+}
+
+/// Every topic in EroScripts' search answer that is in `categories`, unscored.
+pub fn eroscripts_items(json: &str, categories: &HashSet<u64>) -> Vec<Found> {
     let Ok(search) = serde_json::from_str::<Search>(json) else { return Vec::new() };
-    let wanted = matching::words(title);
-    let mut found: Vec<Found> = search
+    search
         .topics
         .into_iter()
         .filter(|topic| topic.category_id.is_some_and(|c| categories.contains(&c)))
-        .filter_map(|topic| {
-            let score = matching::score(&matching::words(&topic.title), &wanted);
+        .map(|topic| {
             let slug = if is_slug(&topic.slug) { topic.slug } else { "topic".to_string() };
-            (score >= matching::GOOD_ENOUGH).then(|| Found {
-                site: "EroScripts",
-                url: format!("{EROSCRIPTS}t/{slug}/{}", topic.id),
-                title: topic.title,
-                actions: 0,
-                duration_ms: 0,
-                score,
-            })
+            Found { site: "EroScripts", url: format!("{EROSCRIPTS}t/{slug}/{}", topic.id), title: topic.title, actions: 0, duration_ms: 0, score: 0.0 }
         })
-        .collect();
-    found.sort_by(|a, b| b.score.total_cmp(&a.score));
-    found.truncate(5);
-    found
+        .collect()
 }
 
 fn is_slug(slug: &str) -> bool {
@@ -315,6 +324,25 @@ pub fn is_faptap_video(url: &str) -> bool {
     url.strip_prefix("https://faptap.net/v/").is_some_and(|id| !id.is_empty() && id.len() <= 20 && id.chars().all(|c| c.is_ascii_digit()))
 }
 
+/// Wide searches for a page of video titles: pairs of neighbouring words that name a video
+/// (a performer, a studio, not common words or numbers) and that three titles or more share,
+/// the most shared first, two at most.
+pub fn broad_queries(titles: &[String]) -> Vec<String> {
+    let mut counts: HashMap<String, usize> = HashMap::new();
+    for title in titles {
+        let query = matching::query(title, 10);
+        let words: Vec<&str> = query.split(' ').filter(|w| !w.is_empty()).collect();
+        let naming = |w: &str| !matching::is_common(w) && !w.chars().any(|c| c.is_ascii_digit());
+        let pairs: HashSet<String> = words.windows(2).filter(|p| naming(p[0]) && naming(p[1])).map(|p| p.join(" ")).collect();
+        for pair in pairs {
+            *counts.entry(pair).or_default() += 1;
+        }
+    }
+    let mut shared: Vec<(String, usize)> = counts.into_iter().filter(|(_, n)| *n >= 3).collect();
+    shared.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    shared.into_iter().take(2).map(|(query, _)| query).collect()
+}
+
 /// FapTap's search address.
 const FAPTAP: &str = "https://faptap.net/api/videos";
 /// At most this many requests to FapTap at once, across every lookup.
@@ -332,10 +360,107 @@ const MAX_ANSWER: u64 = 4 * 1024 * 1024;
 /// The most of a script read: long scenes with many moves run to a few megabytes.
 const MAX_SCRIPT: u64 = 16 * 1024 * 1024;
 
+/// A match from the index this good is taken without asking the sites.
+const SURE: f64 = 0.8;
+
+/// The site names `Found` carries.
+fn site_name(site: &str) -> Option<&'static str> {
+    match site {
+        "FapTap" => Some("FapTap"),
+        "EroScripts" => Some("EroScripts"),
+        _ => None,
+    }
+}
+
+/// Where an index entry is filed: the first three letters of each word that names a video
+/// (not a common one). A title's words find their candidates there, so a title is scored
+/// against a few hundred entries, not all of them.
+fn keys(words: &HashSet<String>) -> impl Iterator<Item = String> + '_ {
+    words.iter().filter(|w| !matching::is_common(w)).map(|w| w.chars().take(3).collect())
+}
+
+/// Scripts seen online, in memory, to match titles against before asking anyone.
+#[derive(Default)]
+struct Index {
+    /// Read from the profile since it was opened.
+    loaded: bool,
+    entries: Vec<(Found, HashSet<String>)>,
+    by_url: HashMap<String, usize>,
+    by_key: HashMap<String, Vec<usize>>,
+    /// Added since last saved.
+    unsaved: Vec<Seen>,
+}
+
+impl Index {
+    fn add(&mut self, mut found: Found, save: bool) {
+        found.score = 0.0;
+        if save {
+            self.unsaved.push(Seen {
+                url: found.url.clone(),
+                site: found.site.to_string(),
+                title: found.title.clone(),
+                actions: found.actions,
+                duration_ms: found.duration_ms,
+            });
+        }
+        if let Some(&at) = self.by_url.get(&found.url) {
+            let known = &mut self.entries[at].0;
+            known.actions = known.actions.max(found.actions);
+            known.duration_ms = known.duration_ms.max(found.duration_ms);
+            return;
+        }
+        let words = matching::words(&found.title);
+        let at = self.entries.len();
+        for key in keys(&words) {
+            let filed = self.by_key.entry(key).or_default();
+            if filed.last() != Some(&at) {
+                filed.push(at);
+            }
+        }
+        self.by_url.insert(found.url.clone(), at);
+        self.entries.push((found, words));
+    }
+
+    /// What fits `title`, best first, five at most; EroScripts' only if `ero`.
+    fn matches(&self, title: &str, ero: bool) -> Vec<Found> {
+        let wanted = matching::words(title);
+        let mut candidates: Vec<usize> = keys(&wanted).filter_map(|key| self.by_key.get(&key)).flatten().copied().collect();
+        candidates.sort_unstable();
+        candidates.dedup();
+        let mut found: Vec<Found> = candidates
+            .into_iter()
+            .filter_map(|at| {
+                let (item, words) = &self.entries[at];
+                if item.site == "EroScripts" && !ero {
+                    return None;
+                }
+                let score = matching::score(words, &wanted);
+                (score >= matching::GOOD_ENOUGH).then(|| Found { score, ..item.clone() })
+            })
+            .collect();
+        found.sort_by(|a, b| b.score.total_cmp(&a.score));
+        found.truncate(5);
+        found
+    }
+}
+
+/// Adds `more` to `found`, leaving out what it already has.
+fn merge(found: &mut Vec<Found>, more: impl IntoIterator<Item = Found>) {
+    for item in more {
+        if !found.iter().any(|known| known.url == item.url) {
+            found.push(item);
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct Online {
     /// Answers by search, for this session.
     cache: Mutex<HashMap<String, Arc<Vec<Found>>>>,
+    /// Every script the sites have listed, kept in the profile.
+    index: Mutex<Index>,
+    /// Broad searches made this session, to fill the index.
+    browsed: Mutex<HashSet<String>>,
     /// Requests to FapTap under way.
     faptap_slots: Slots,
     /// When the last request went out to EroScripts; held while one is under way, so they go
@@ -407,9 +532,74 @@ fn cache_key(query: &str, ero: bool, thorough: bool) -> String {
 impl Online {
     pub fn clear(&self) {
         lock(&self.cache).clear();
+        *lock(&self.index) = Index::default();
+        lock(&self.browsed).clear();
         *lock(&self.ero_categories) = None;
         *lock(&self.ero_session) = None;
         *lock(&self.ero_note) = None;
+    }
+
+    /// How many scripts the index holds.
+    pub fn index_size(&self) -> usize {
+        lock(&self.index).entries.len()
+    }
+
+    /// True once the index has been read from the profile.
+    pub fn index_loaded(&self) -> bool {
+        lock(&self.index).loaded
+    }
+
+    /// Fills the index with what the profile kept.
+    pub fn load_index(&self, seen: Vec<Seen>) {
+        let mut index = lock(&self.index);
+        for s in seen {
+            let Some(site) = site_name(&s.site) else { continue };
+            index.add(Found { site, title: s.title, url: s.url, actions: s.actions, duration_ms: s.duration_ms, score: 0.0 }, false);
+        }
+        index.loaded = true;
+    }
+
+    /// What the index gained since this was last asked, to keep in the profile.
+    pub fn take_unsaved(&self) -> Vec<Seen> {
+        std::mem::take(&mut lock(&self.index).unsaved)
+    }
+
+    fn remember(&self, items: &[Found]) {
+        let mut index = lock(&self.index);
+        for item in items {
+            index.add(item.clone(), true);
+        }
+    }
+
+    /// What the index already has for `title`, without asking anyone.
+    pub fn known(&self, title: &str, ero: bool) -> Vec<Found> {
+        lock(&self.index).matches(title, ero)
+    }
+
+    /// One wide search on each site for `query` (a performer's name, a studio), once a session,
+    /// to fill the index: a page full of one performer's videos is then matched here.
+    pub fn browse(&self, proxy_url: &str, ero: Option<&EroSession>, query: &str) {
+        if query.split(' ').count() < 2 || !lock(&self.browsed).insert(query.to_string()) {
+            return;
+        }
+        thread::scope(|scope| {
+            if let Some(session) = ero {
+                scope.spawn(move || {
+                    let Ok(categories) = self.ero_categories(proxy_url, session) else { return };
+                    let within = match categories.top.as_slice() {
+                        [only] => format!(" #{only}"),
+                        _ => String::new(),
+                    };
+                    let url = format!("{EROSCRIPTS}search.json");
+                    if let Ok(json) = self.ero_get(proxy_url, &url, &format!("{query}{within}"), session, "application/json", MAX_ANSWER) {
+                        self.remember(&eroscripts_items(&json, &categories.ids));
+                    }
+                });
+            }
+            if let Ok(json) = self.faptap_slots.run(FAPTAP_AT_ONCE, || ask(proxy_url, FAPTAP, query, None)) {
+                self.remember(&faptap_items(&json));
+            }
+        });
     }
 
     /// What the last EroScripts lookup did, if one was made.
@@ -447,23 +637,34 @@ impl Online {
         if let Some(known) = lock(&self.cache).get(&key) {
             return Ok(known.clone());
         }
+        // Seen before, under this title or one close to it: no need to ask.
+        let known = self.known(title, ero.is_some());
+        if known.first().is_some_and(|best| best.score >= SURE) {
+            return Ok(Arc::new(known));
+        }
         // Both sites at once: the slower one sets the time a lookup takes.
         let (faptap, eroscripts) = thread::scope(|scope| {
             let eroscripts = ero.map(|session| scope.spawn(move || self.search_eroscripts(proxy_url, session, title, thorough)));
             let faptap = self.search_faptap(proxy_url, title, thorough);
             (faptap, eroscripts.map(|handle| handle.join().unwrap_or_else(|_| Err("the lookup failed".to_string()))))
         });
-        let mut found = match (faptap, eroscripts) {
+        let (mut found, keep) = match (faptap, eroscripts) {
             (Ok(mut a), Some(Ok(b))) => {
-                a.extend(b);
-                a
+                merge(&mut a, b);
+                (a, true)
             }
-            (Ok(a), None) => a,
+            (Ok(a), None) => (a, true),
             // One site failed: what the other found is shown, but not kept, so it is asked again.
-            (Ok(a), Some(Err(_))) | (Err(_), Some(Ok(a))) => return Ok(Arc::new(a)),
-            (Err(e), _) => return Err(e),
+            (Ok(a), Some(Err(_))) | (Err(_), Some(Ok(a))) => (a, false),
+            (Err(e), _) if known.is_empty() => return Err(e),
+            (Err(_), _) => (Vec::new(), false),
         };
+        merge(&mut found, known);
         found.sort_by(|a, b| b.score.total_cmp(&a.score));
+        if !keep {
+            found.truncate(6);
+            return Ok(Arc::new(found));
+        }
         found.truncate(6);
         let found = Arc::new(found);
         lock(&self.cache).insert(key, found.clone());
@@ -487,11 +688,9 @@ impl Online {
             match answer {
                 Ok(json) => {
                     answered = true;
-                    for item in parse_faptap(&json, title) {
-                        if !found.iter().any(|known| known.url == item.url) {
-                            found.push(item);
-                        }
-                    }
+                    let items = faptap_items(&json);
+                    self.remember(&items);
+                    merge(&mut found, fitting(items, title));
                 }
                 Err(e) => failed = Some(e),
             }
@@ -557,11 +756,9 @@ impl Online {
                 }
                 Err(_) => break,
             };
-            for item in parse_eroscripts(&json, title, &categories.ids) {
-                if !found.iter().any(|known| known.url == item.url) {
-                    found.push(item);
-                }
-            }
+            let items = eroscripts_items(&json, &categories.ids);
+            self.remember(&items);
+            merge(&mut found, fitting(items, title));
             if !found.is_empty() {
                 break;
             }
@@ -762,6 +959,49 @@ mod tests {
         assert!(is_faptap_video("https://faptap.net/v/123"));
         assert!(!is_faptap_video("https://faptap.net/v/12a"));
         assert!(!is_faptap_video("https://faptap.net/v/"));
+    }
+
+    fn item(site: &'static str, url: &str, title: &str) -> Found {
+        Found { site, title: title.into(), url: url.into(), actions: 100, duration_ms: 0, score: 0.0 }
+    }
+
+    #[test]
+    fn the_index_matches_a_title_another_site_wrote_differently() {
+        let online = Online::default();
+        online.remember(&[
+            item("FapTap", "https://faptap.net/v/1", "Step Sis - Lana Rhoades Big Ass Bouncing On My Cock S5:E2"),
+            item("FapTap", "https://faptap.net/v/2", "Lana Rhoades - Pool Party Threesome"),
+            item("EroScripts", "https://discuss.eroscripts.com/t/x/3", "Riley Reid - Morning Swim"),
+        ]);
+        let found = online.known("Lana Rhodes - Stepsister bounces her big ass on my cock", false);
+        assert_eq!(found.iter().map(|f| f.url.as_str()).collect::<Vec<_>>(), ["https://faptap.net/v/1"]);
+        assert!(online.known("Riley Reid Morning Swim", false).is_empty(), "EroScripts only with its sign-in");
+        assert_eq!(online.known("Riley Reid Morning Swim", true).len(), 1);
+        // Sure enough: no site is asked (no proxy runs, so asking would fail).
+        let looked = online.lookup("http://127.0.0.1:9", None, "Step Sis Lana Rhoades Big Ass Bouncing On My Cock S5:E2", false).unwrap();
+        assert_eq!(looked[0].url, "https://faptap.net/v/1");
+        let unsaved = online.take_unsaved();
+        assert_eq!(unsaved.len(), 3);
+        assert!(online.take_unsaved().is_empty());
+        let fresh = Online::default();
+        fresh.load_index(unsaved);
+        assert!(fresh.index_loaded() && fresh.take_unsaved().is_empty(), "what was read is not saved again");
+        assert_eq!(fresh.known("Lana Rhoades Pool Party Threesome", false).len(), 1);
+    }
+
+    #[test]
+    fn a_page_of_one_performer_gets_one_wide_search_for_them() {
+        let titles: Vec<String> = [
+            "Step Sis - Lana Rhoades Big Ass Bouncing On My Cock S5:E2",
+            "Lana Rhoades Gets Fucked Hard By Her Boyfriend",
+            "Brazzers - Lana Rhoades Big Tits at Work",
+            "Lana Rhoades POV compilation",
+            "Riley Reid Morning Swim",
+        ]
+        .map(String::from)
+        .into();
+        assert_eq!(broad_queries(&titles), ["lana rhoades"]);
+        assert!(broad_queries(&titles[3..]).is_empty(), "two titles share nothing worth a search");
     }
 
     #[test]

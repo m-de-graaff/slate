@@ -67,7 +67,8 @@ const SCHEMA: &str = "
 
 pub fn init(conn: &Connection) -> rusqlite::Result<()> {
     conn.execute_batch(SCHEMA)?;
-    crate::scripts::init(conn)
+    crate::scripts::init(conn)?;
+    crate::scriptindex::init(conn)
 }
 
 pub fn open(path: &Path, key: &Key) -> rusqlite::Result<Connection> {

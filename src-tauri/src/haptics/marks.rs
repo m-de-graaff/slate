@@ -100,10 +100,12 @@ pub struct PageMarks {
     waiting: Vec<(u32, String)>,
     /// Lookups made for this page.
     pub asked: usize,
+    /// The page's wide searches were made.
+    broadened: bool,
 }
 
 /// Lookups online per look at a page, and per page in all.
-const ASK_PER_LOOK: usize = 3;
+const ASK_PER_LOOK: usize = 6;
 const ASK_PER_PAGE: usize = 40;
 
 #[derive(Default)]
@@ -208,22 +210,55 @@ fn look_once(app: &AppHandle, haptics: &Haptics, prefs: &super::Prefs) {
 /// Queues `links` for page `page` in tab `tab` and looks up the next few online. Returns the
 /// links found, each with the site that has the best match.
 fn look_online(app: &AppHandle, haptics: &Haptics, tab: u32, page: &str, links: Vec<(u32, String)>) -> Vec<(u32, &'static str)> {
-    let next: Vec<(u32, String)> = {
+    let titles: Option<Vec<String>> = {
         let mut marks = lock(&haptics.marks.page);
         if marks.tab != tab || marks.page != page {
             return Vec::new();
         }
         marks.waiting.extend(links);
+        if marks.waiting.is_empty() {
+            return Vec::new();
+        }
+        (!marks.broadened).then(|| {
+            marks.broadened = true;
+            marks.waiting.iter().map(|(_, text)| text.clone()).collect()
+        })
+    };
+    let proxy_url = app.state::<crate::net::Net>().proxy_url();
+    let ero = super::eroscripts_session(app);
+    let (proxy_url, ero) = (proxy_url.as_str(), ero.as_ref());
+    super::sync_index(app);
+    // A page of one performer's videos: one wide search for them fills the index, and the
+    // page is then matched here instead of one search per video.
+    if let Some(titles) = titles {
+        let broad = super::online::broad_queries(&titles);
+        thread::scope(|scope| {
+            for query in &broad {
+                scope.spawn(move || haptics.online.browse(proxy_url, ero, query));
+            }
+        });
+        super::sync_index(app);
+    }
+    let mut found: Vec<(u32, &'static str)> = Vec::new();
+    let next: Vec<(u32, String)> = {
+        let mut marks = lock(&haptics.marks.page);
+        if marks.tab != tab || marks.page != page {
+            return Vec::new();
+        }
+        marks.waiting.retain(|(id, text)| match haptics.online.known(text, ero.is_some()).first() {
+            Some(best) => {
+                found.push((*id, best.site));
+                false
+            }
+            None => true,
+        });
         let take = ASK_PER_LOOK.min(ASK_PER_PAGE.saturating_sub(marks.asked)).min(marks.waiting.len());
         marks.asked += take;
         marks.waiting.drain(..take).collect()
     };
     if next.is_empty() {
-        return Vec::new();
+        return found;
     }
-    let proxy_url = app.state::<crate::net::Net>().proxy_url();
-    let ero = super::eroscripts_session(app);
-    let (proxy_url, ero) = (proxy_url.as_str(), ero.as_ref());
     // Side by side: each lookup waits mostly on the network.
     thread::scope(|scope| {
         let handles: Vec<_> = next
@@ -235,8 +270,10 @@ fn look_online(app: &AppHandle, haptics: &Haptics, tab: u32, page: &str, links: 
                 })
             })
             .collect();
-        handles.into_iter().filter_map(|handle| handle.join().ok().flatten()).collect()
-    })
+        found.extend(handles.into_iter().filter_map(|handle| handle.join().ok().flatten()));
+    });
+    super::sync_index(app);
+    found
 }
 
 #[cfg(test)]

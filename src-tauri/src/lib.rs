@@ -1,6 +1,8 @@
 pub mod browser;
 pub mod capture;
 pub mod commands;
+#[cfg(debug_assertions)]
+mod devcontrol;
 pub mod haptics;
 pub mod hotkey;
 pub mod library;
@@ -73,6 +75,10 @@ pub fn run() {
             hotkey::watch(app.handle());
             let _ = hotkey::apply(app.handle(), &hotkey);
             lockwatch::spawn(app.handle().clone());
+            #[cfg(debug_assertions)]
+            if std::env::var_os("SLATE_DEVCONTROL").is_some() {
+                devcontrol::start(app.handle().clone());
+            }
             #[cfg(debug_assertions)]
             if std::env::var_os("SLATE_SELFTEST").is_some() {
                 let handle = app.handle().clone();

@@ -12,6 +12,7 @@ pub mod motion;
 pub mod names;
 pub mod places;
 pub mod playlists;
+pub mod scriptindex;
 pub mod scripts;
 pub mod session;
 pub mod settings;
