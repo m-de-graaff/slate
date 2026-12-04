@@ -1,6 +1,6 @@
 # Phone screens before the toolchain
 
-Status: built on 2026-12-05 (8 tests pass); not yet checked at phone size in the preview. Part of `2026-12-03-android-app.md` (screens 1 to 5), done
+Status: built on 2026-12-05: 8 tests pass, and lock, library and settings were checked at 390x844 in the preview. Part of `2026-12-03-android-app.md` (screens 1 to 5), done
 ahead of tasks 2 to 8, which wait for the user's OK to download the Android toolchain.
 
 ## Why now
