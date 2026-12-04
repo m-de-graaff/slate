@@ -4,13 +4,13 @@ import { browserApi, type Bookmark, type TabsSnapshot } from "../browser/api";
 import Sidebar from "../browser/Sidebar";
 import StartPage from "../browser/StartPage";
 import Toolbar from "../browser/Toolbar";
+import ViewHeader from "../browser/ViewHeader";
 import { captureApi, type JobInfo, type ToolsStatus } from "../capture/api";
 import Downloads from "../capture/Downloads";
 import Library from "../library/Library";
 import History from "../browser/History";
 import Player from "../library/Player";
 import Settings from "./Settings";
-import Icon from "../Icon";
 import { hapticsApi, type TabSync } from "../haptics/api";
 import SyncBar from "../haptics/SyncBar";
 
@@ -21,6 +21,14 @@ type Props = {
 };
 
 type View = "page" | "settings" | "downloads" | "library" | "player" | "history";
+
+const VIEW_TITLES: Record<Exclude<View, "page">, string> = {
+  settings: "Settings",
+  downloads: "Downloads",
+  library: "Library",
+  player: "Library",
+  history: "History",
+};
 
 export default function Browser({ profile, onProfileChange, onLocked }: Props) {
   const [snapshot, setSnapshot] = useState<TabsSnapshot>({ tabs: [], active: null, sites_off: [], held: [] });
@@ -36,6 +44,8 @@ export default function Browser({ profile, onProfileChange, onLocked }: Props) {
   const addressRef = useRef<HTMLInputElement>(null);
   const activeRef = useRef<number | null>(null);
   activeRef.current = snapshot.active;
+  const viewRef = useRef<View>(view);
+  viewRef.current = view;
 
   const activeTab = snapshot.tabs.find((tab) => tab.id === snapshot.active) ?? null;
   const [sync, setSync] = useState<TabSync | null>(null);
@@ -191,6 +201,17 @@ export default function Browser({ profile, onProfileChange, onLocked }: Props) {
   // The same shortcuts a page handles (see policy::shortcut), for when focus is in the app UI.
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
+      // Esc leaves a section of the app: the player for the library, anything else for the page.
+      if (event.key === "Escape" && !event.ctrlKey && !event.altKey && !event.shiftKey && !event.defaultPrevented) {
+        const current = viewRef.current;
+        const target = event.target as HTMLElement | null;
+        const typing = target?.closest("input, textarea, select, [contenteditable='true']") ?? null;
+        if (current !== "page" && !typing && !document.fullscreenElement) {
+          event.preventDefault();
+          setView(current === "player" ? "library" : "page");
+        }
+        return;
+      }
       if (!event.ctrlKey || event.altKey) return;
       const key = event.key.toLowerCase();
       if (key === "t" && !event.shiftKey) {
@@ -236,6 +257,13 @@ export default function Browser({ profile, onProfileChange, onLocked }: Props) {
         section={view === "page" ? null : view === "player" ? "library" : view}
       />
       <div className="browser-main">
+        {view !== "page" ? (
+          <ViewHeader
+            title={VIEW_TITLES[view]}
+            tabTitle={activeTab?.title || activeTab?.site || ""}
+            onBack={() => setView("page")}
+          />
+        ) : (
         <Toolbar
           key={activeTab?.id ?? "none"}
           tab={activeTab}
@@ -253,6 +281,7 @@ export default function Browser({ profile, onProfileChange, onLocked }: Props) {
           syncing={sync?.following ?? false}
           marked={sync?.marked ?? 0}
         />
+        )}
         {syncOpen && view === "page" && activeId !== null && (
           <SyncBar
             tab={activeId}
@@ -270,7 +299,6 @@ export default function Browser({ profile, onProfileChange, onLocked }: Props) {
               onProfileChange={onProfileChange}
               onLocked={onLocked}
               tools={tools}
-              onBack={() => setView("page")}
             />
           )}
           {view === "history" && (
@@ -304,10 +332,6 @@ export default function Browser({ profile, onProfileChange, onLocked }: Props) {
           )}
           {view === "downloads" && (
             <div className="settings-view">
-              <button type="button" className="ghost back-link" onClick={() => setView("page")}>
-                <Icon name="back" size={14} />
-                Back to browsing
-              </button>
               <Downloads tab={activeTab} jobs={jobs} tools={tools} />
             </div>
           )}

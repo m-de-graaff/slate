@@ -30,9 +30,8 @@ vi.mock("../sync/api", async () => {
 
 const profile = { id: "a".repeat(32), name: "Quiet Harbor", ephemeral: false };
 
-function renderSettings(onBack = vi.fn()) {
-  render(<Settings profile={profile} onProfileChange={() => {}} onLocked={() => {}} tools={null} onBack={onBack} />);
-  return onBack;
+function renderSettings() {
+  render(<Settings profile={profile} onProfileChange={() => {}} onLocked={() => {}} tools={null} />);
 }
 
 test("opens on the profile page, titled with the profile's name", () => {
@@ -56,9 +55,3 @@ test("the menu shows one page at a time", async () => {
   expect(screen.getByRole("button", { name: "Phones" })).toHaveAttribute("aria-current", "page");
 });
 
-test("back returns to browsing", async () => {
-  const user = userEvent.setup();
-  const onBack = renderSettings();
-  await user.click(screen.getByRole("button", { name: "Back to browsing" }));
-  expect(onBack).toHaveBeenCalled();
-});

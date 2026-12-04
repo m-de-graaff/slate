@@ -181,9 +181,21 @@ test("settings hides the page and shows profile management; back restores it", a
   await userEvent.click(screen.getByRole("button", { name: "Settings" }));
   expect(mockedBrowser.setPageVisible).toHaveBeenLastCalledWith(false);
   expect(screen.getByRole("heading", { name: "Notes" })).toBeInTheDocument();
-  await userEvent.click(screen.getByRole("button", { name: "Back to browsing" }));
+  expect(screen.queryByLabelText("Address or search")).not.toBeInTheDocument();
+  await userEvent.click(screen.getByRole("button", { name: "Back to Example" }));
   expect(mockedBrowser.setPageVisible).toHaveBeenLastCalledWith(true);
   expect(screen.queryByRole("heading", { name: "Notes" })).not.toBeInTheDocument();
+  expect(screen.getByLabelText("Address or search")).toBeInTheDocument();
+});
+
+test("Esc leaves a section for the page", async () => {
+  mockedBrowser.restore.mockResolvedValue(oneTab);
+  renderBrowser();
+  await screen.findByRole("button", { name: "Example" });
+  await userEvent.click(screen.getByRole("button", { name: "Settings" }));
+  expect(mockedBrowser.setPageVisible).toHaveBeenLastCalledWith(false);
+  await userEvent.keyboard("{Escape}");
+  expect(mockedBrowser.setPageVisible).toHaveBeenLastCalledWith(true);
 });
 
 test("choosing a tab, or the open section again, brings the page back", async () => {

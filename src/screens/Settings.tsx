@@ -18,7 +18,6 @@ type Props = {
   onProfileChange: (info: ProfileInfo) => void;
   onLocked: () => void;
   tools: ToolsStatus | null;
-  onBack: () => void;
   initial?: SettingsPage;
 };
 
@@ -31,7 +30,7 @@ const PAGES: { id: SettingsPage; label: string; icon: IconName; description: str
   { id: "devices", label: "Phones", icon: "phone", description: "Phones that can open this profile's videos." },
 ];
 
-export default function Settings({ profile, onProfileChange, onLocked, tools, onBack, initial = "profile" }: Props) {
+export default function Settings({ profile, onProfileChange, onLocked, tools, initial = "profile" }: Props) {
   const [page, setPage] = useState<SettingsPage>(initial);
   const current = PAGES.find((p) => p.id === page) ?? PAGES[0];
 
@@ -79,11 +78,6 @@ export default function Settings({ profile, onProfileChange, onLocked, tools, on
   return (
     <div className="settings-layout">
       <nav className="settings-nav" aria-label="Settings">
-        <button type="button" className="ghost back-link" onClick={onBack}>
-          <Icon name="back" size={14} />
-          Back to browsing
-        </button>
-        <span className="sidebar-label">Settings</span>
         {PAGES.map((item) => (
           <button
             key={item.id}
