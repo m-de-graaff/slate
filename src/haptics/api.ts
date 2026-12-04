@@ -12,7 +12,7 @@ export type HapticDevice = {
 
 export type HapticStatus = { connected: boolean; server: string; devices: HapticDevice[]; error: string | null };
 
-export type HapticPrefs = { address: string; offset_ms: number; low: number; high: number; folder: string };
+export type HapticPrefs = { address: string; offset_ms: number; low: number; high: number; folder: string; mark_pages: boolean };
 
 /** A script in the user's own folder whose name fits a video. */
 export type Suggestion = { path: string; name: string; score: number };
@@ -28,7 +28,16 @@ export type MakeStatus = { video: number; state: "running" | "done" | "failed"; 
 export type VideoClock = { time_ms: number; playing: boolean; rate: number };
 
 /** Sync for one tab: its page's script, and whether the device follows it now. */
-export type TabSync = { script: PageScript | null; following: boolean; video: VideoClock | null; connected: boolean };
+export type TabSync = {
+  script: PageScript | null;
+  following: boolean;
+  video: VideoClock | null;
+  connected: boolean;
+  /** Video links on the page that a script in the user's folder fits. */
+  marked: number;
+  /** True while the page shows only those. */
+  only_marked: boolean;
+};
 
 export const hapticsApi = {
   status: () => invoke<{ status: HapticStatus; prefs: HapticPrefs }>("haptics_status"),
@@ -55,5 +64,6 @@ export const hapticsApi = {
   /** Tab `tab` is in front: the device follows it if its page has a script. */
   tab: (tab: number) => invoke<TabSync>("haptics_tab", { tab }),
   tabAttach: (tab: number, name: string, text: string) => invoke<TabSync>("haptics_tab_attach", { tab, name, text }),
+  tabOnly: (tab: number, only: boolean) => invoke<TabSync>("haptics_tab_only", { tab, only }),
   tabDetach: (tab: number) => invoke<TabSync>("haptics_tab_detach", { tab }),
 };

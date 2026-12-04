@@ -141,6 +141,27 @@ pub(super) fn video_clock(id: u32, done: impl FnOnce(Option<VideoClock>) + 'stat
     };
 }
 
+/// Main thread only. Runs `js` in tab `id`; `done` gets its JSON result later on the main
+/// thread, or `None` if the tab is gone or the script failed.
+pub(super) fn run_script(id: u32, js: &str, done: impl FnOnce(Option<String>) + 'static) {
+    let Some(core) = engine(|e| e.tabs.get(&id).map(|t| t.core.clone())) else {
+        done(None);
+        return;
+    };
+    let done = RefCell::new(Some(done));
+    let _ = unsafe {
+        core.ExecuteScript(
+            &HSTRING::from(js),
+            &ExecuteScriptCompletedHandler::create(Box::new(move |err, result| {
+                if let Some(done) = done.borrow_mut().take() {
+                    done(err.is_ok().then_some(result));
+                }
+                Ok(())
+            })),
+        )
+    };
+}
+
 struct LiveTab {
     container: HWND,
     controller: ICoreWebView2Controller,

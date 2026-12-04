@@ -4,15 +4,19 @@ import { beforeEach, expect, test, vi } from "vitest";
 import SyncBar from "./SyncBar";
 import { hapticsApi, type TabSync } from "./api";
 
-vi.mock("./api", () => ({ hapticsApi: { tabAttach: vi.fn(), tabDetach: vi.fn(), suggest: vi.fn(), tabAttachFound: vi.fn() } }));
+vi.mock("./api", () => ({
+  hapticsApi: { tabAttach: vi.fn(), tabDetach: vi.fn(), suggest: vi.fn(), tabAttachFound: vi.fn(), tabOnly: vi.fn() },
+}));
 
 const api = vi.mocked(hapticsApi);
-const none: TabSync = { script: null, following: false, video: null, connected: true };
+const none: TabSync = { script: null, following: false, video: null, connected: true, marked: 0, only_marked: false };
 const synced: TabSync = {
   script: { page: "https://v.example/1", name: "scene.funscript", actions: 320, duration_ms: 600_000 },
   following: true,
   video: { time_ms: 83_000, playing: true, rate: 1 },
   connected: true,
+  marked: 0,
+  only_marked: false,
 };
 
 beforeEach(() => {
@@ -64,4 +68,16 @@ test("a script in the user's folder that fits the page is offered and used", asy
   await userEvent.click(screen.getByRole("button", { name: "Use it" }));
   expect(api.tabAttachFound).toHaveBeenCalledWith(5, "D:\\Scripts\\scene.funscript");
   expect(onChange).toHaveBeenCalledWith(synced);
+});
+
+test("a page with marked videos can be narrowed to only those", async () => {
+  const onChange = vi.fn();
+  const narrowed = { ...none, marked: 3, only_marked: true };
+  api.tabOnly.mockResolvedValue(narrowed);
+  bar({ ...none, marked: 3 }, onChange);
+  const toggle = screen.getByRole("button", { name: "Only the 3 with scripts" });
+  expect(toggle).toHaveAttribute("aria-pressed", "false");
+  await userEvent.click(toggle);
+  expect(api.tabOnly).toHaveBeenCalledWith(5, true);
+  expect(onChange).toHaveBeenCalledWith(narrowed);
 });

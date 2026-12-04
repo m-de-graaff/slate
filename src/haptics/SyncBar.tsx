@@ -64,6 +64,15 @@ export default function SyncBar({ tab, page, sync, onChange, onSettings, onClose
     }
   }
 
+  async function only(on: boolean) {
+    setError("");
+    try {
+      onChange(await hapticsApi.tabOnly(tab, on));
+    } catch (e) {
+      setError(errorMessage(e));
+    }
+  }
+
   async function remove() {
     setError("");
     try {
@@ -90,6 +99,16 @@ export default function SyncBar({ tab, page, sync, onChange, onSettings, onClose
         </span>
       ) : (
         <span className="sync-text muted">No script for this page. The device follows the biggest video on it.</span>
+      )}
+      {sync && sync.marked > 0 && (
+        <button
+          type="button"
+          className={sync.only_marked ? "filter-toggle small on" : "filter-toggle small"}
+          aria-pressed={sync.only_marked}
+          onClick={() => void only(!sync.only_marked)}
+        >
+          Only the {sync.marked} with scripts
+        </button>
       )}
       {sync && !sync.connected && (
         <button type="button" className="ghost small" onClick={onSettings}>

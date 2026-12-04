@@ -251,6 +251,7 @@ export default function Browser({ profile, onProfileChange, onLocked }: Props) {
           }}
           syncOpen={syncOpen && view === "page"}
           syncing={sync?.following ?? false}
+          marked={sync?.marked ?? 0}
         />
         {syncOpen && view === "page" && activeId !== null && (
           <SyncBar

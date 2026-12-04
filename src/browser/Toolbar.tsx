@@ -17,6 +17,8 @@ type Props = {
   onSync?: () => void;
   syncOpen?: boolean;
   syncing?: boolean;
+  /** Videos on the page marked as having a script. */
+  marked?: number;
 };
 
 export default function Toolbar({
@@ -30,6 +32,7 @@ export default function Toolbar({
   onSync,
   syncOpen = false,
   syncing = false,
+  marked = 0,
 }: Props) {
   // While the field has focus it shows what the user is typing; otherwise the tab's address.
   const [draft, setDraft] = useState<string | null>(null);
@@ -212,14 +215,21 @@ export default function Toolbar({
         {onSync && (
           <button
             type="button"
-            className={syncing ? "sync on" : "sync"}
-            aria-label={syncing ? "Device sync, following this video" : "Device sync"}
+            className={syncing || marked > 0 ? "sync on" : "sync"}
+            aria-label={
+              syncing
+                ? "Device sync, following this video"
+                : marked > 0
+                  ? `Device sync, ${marked} videos here have a script`
+                  : "Device sync"
+            }
             aria-expanded={syncOpen}
             title={syncing ? "A device follows this video" : "Sync a device to this video"}
             disabled={!tab}
             onClick={onSync}
           >
             <Icon name="pulse" />
+            {marked > 0 && !syncing && <span aria-hidden="true">{marked}</span>}
           </button>
         )}
         <button

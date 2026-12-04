@@ -93,6 +93,9 @@ fn page(path: &str, port: u16) -> (&'static str, String) {
              setInterval(()=>{x.fillRect(0,0,64,64)},50);\
              const v=document.getElementById('v');v.srcObject=c.captureStream(20);\
              v.play().then(()=>setTimeout(()=>{v.pause();document.title='Selftest Paused Now'},500));</script>".into()),
+        // A page of video thumbnails, the way video sites list them.
+        "/thumbs" => ("text/html",
+            "<!doctype html><title>Selftest Thumbs</title><body><ul>             <li><a href=\"/v/1\"><img alt=\"Morning Swim with Jane Doe\" width=120 height=68></a><p>Morning Swim with Jane Doe</p></li>             <li><a href=\"/v/2\"><img alt=\"Evening Run\" width=120 height=68></a><p>Evening Run</p></li>             <li><a href=\"/v/3\"><img alt=\"Cooking Show\" width=120 height=68></a><p>Cooking Show</p></li></ul>".into()),
         "/download" => ("application/octet-stream", "binary".into()),
         // A page on one site that pulls a script from an "ad" site, an image from a third
         // site and an image from itself.
@@ -482,7 +485,7 @@ fn capture_checks(app: &AppHandle, report: &mut Report, port: u16) {
     let _ = fs::write(folder.join("nested").join("Selftest Clip.funscript"), r#"{"actions":[{"at":0,"pos":0},{"at":400,"pos":100}]}"#);
     let _ = fs::write(folder.join("Unrelated Scene.funscript"), r#"{"actions":[{"at":0,"pos":0}]}"#);
     let prefs = crate::haptics::Prefs { folder: folder.display().to_string(), ..Default::default() };
-    let _ = crate::haptics::haptics_set_prefs(app.state(), app.state::<AppState>(), prefs);
+    let _ = crate::haptics::haptics_set_prefs(app.clone(), app.state(), app.state::<AppState>(), prefs);
     let suggested = tauri::async_runtime::block_on(crate::haptics::script_suggest(app.clone(), Some(clip), None));
     let name = suggested.as_ref().ok().and_then(|s| s.as_ref().map(|s| s.name.clone()));
     report.check("a script in the user's folder is found by the video's title", name.as_deref() == Some("Selftest Clip.funscript"), format!("{name:?}"));
@@ -495,7 +498,7 @@ fn capture_checks(app: &AppHandle, report: &mut Report, port: u16) {
     );
     let outside = crate::haptics::script_attach_found(app.clone(), app.state::<AppState>(), clip, browser.data_root().join("settings.json").display().to_string());
     report.check("a file outside the folder is never read", matches!(outside, Ok(None)), format!("{:?}", outside.map_err(|e| e.to_string())));
-    let _ = crate::haptics::haptics_set_prefs(app.state(), app.state::<AppState>(), crate::haptics::Prefs::default());
+    let _ = crate::haptics::haptics_set_prefs(app.clone(), app.state(), app.state::<AppState>(), crate::haptics::Prefs::default());
     let _ = fs::remove_dir_all(&folder);
 
     // Real playback in the app's window: load, seek to 5 s, and have a picture there.
@@ -884,6 +887,28 @@ pub fn run(app: AppHandle) {
         wait_for(15, || !probed(&app)),
         browser.media_active(),
     );
+
+    // Video links that a script in the user's folder fits are badged, and the page can be
+    // narrowed to them.
+    let folder = browser.data_root().join("selftest-marks");
+    let _ = fs::create_dir_all(&folder);
+    let _ = fs::write(folder.join("Jane Doe - Morning Swim.funscript"), r#"{"actions":[{"at":0,"pos":0}]}"#);
+    browser::activate_tab(&app, a);
+    let _ = browser::navigate(&app, a, &format!("{base}/thumbs"));
+    wait_for(30, || loaded(a, "Selftest Thumbs"));
+    let prefs = crate::haptics::Prefs { folder: folder.display().to_string(), mark_pages: true, ..Default::default() };
+    let _ = crate::haptics::haptics_set_prefs(app.clone(), app.state(), app.state::<AppState>(), prefs);
+    let marked = || crate::haptics::haptics_tab(app.clone(), app.state::<AppState>(), a).map(|s| s.marked).unwrap_or(0);
+    let found = wait_for(15, || marked() == 1);
+    let badges = engine::eval(&app, a, "[...document.querySelectorAll('.slate-mark')].map(m => m.closest('li').innerText.trim())");
+    report.check("the one video a script fits is badged", found && badges.contains("Morning Swim") && !badges.contains("Evening"), format!("{} {badges}", marked()));
+    let _ = crate::haptics::haptics_tab_only(app.clone(), a, true);
+    let shown = || engine::eval(&app, a, "[...document.querySelectorAll('li')].filter(li => li.offsetParent !== null).length");
+    report.check("only the badged video is shown when asked", wait_for(5, || shown() == "1"), shown());
+    let _ = crate::haptics::haptics_tab_only(app.clone(), a, false);
+    report.check("everything is shown again", wait_for(5, || shown() == "3"), shown());
+    let _ = crate::haptics::haptics_set_prefs(app.clone(), app.state(), app.state::<AppState>(), crate::haptics::Prefs::default());
+    let _ = fs::remove_dir_all(&folder);
 
     // Cycling and closing.
     browser::cycle(&app, true);

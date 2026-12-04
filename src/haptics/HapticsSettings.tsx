@@ -174,6 +174,16 @@ export default function HapticsSettings() {
         {prefs.folder && count !== null && (
           <p className="note">{count === 0 ? "No scripts found there. Check the folder." : `${count} ${count === 1 ? "script" : "scripts"} found.`}</p>
         )}
+        <label className="check">
+          <input
+            type="checkbox"
+            checked={prefs.mark_pages}
+            disabled={!prefs.folder}
+            onChange={(e) => void savePrefs({ ...prefs, mark_pages: e.target.checked })}
+          />
+          Mark videos on web pages that have a script here
+        </label>
+        <p className="note">The page can see these marks, but never your scripts' names.</p>
       </section>
 
       <section aria-labelledby="haptic-feel">

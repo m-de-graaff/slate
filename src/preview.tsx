@@ -78,7 +78,7 @@ const answers: Record<string, unknown> = {
         { index: 1, name: "Vibrating device", linear: 0, scalars: ["Vibrate", "Constrict"] },
       ],
     },
-    prefs: { address: "ws://127.0.0.1:12345", offset_ms: 60, low: 10, high: 90 },
+    prefs: { address: "ws://127.0.0.1:12345", offset_ms: 60, low: 10, high: 90, folder: String.raw`D:\Scripts`, mark_pages: true },
   },
   haptics_load: true,
   haptics_tab: {
@@ -86,7 +86,10 @@ const answers: Record<string, unknown> = {
     following: true,
     video: { time_ms: 83_000, playing: true, rate: 1 },
     connected: true,
+    marked: 3,
+    only_marked: false,
   },
+  scripts_folder_count: 214,
   scripts_list: [{ video: 1, name: "evening-walk.funscript", actions: 1240, duration_ms: 750_000 }],
   sharing_status: {
     on: true,

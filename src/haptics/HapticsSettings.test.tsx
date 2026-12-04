@@ -17,7 +17,7 @@ vi.mock("./api", () => ({
 }));
 
 const api = vi.mocked(hapticsApi);
-const prefs = { address: "ws://127.0.0.1:12345", offset_ms: 0, low: 0, high: 100, folder: "" };
+const prefs = { address: "ws://127.0.0.1:12345", offset_ms: 0, low: 0, high: 100, folder: "", mark_pages: false };
 const off: HapticStatus = { connected: false, server: "", devices: [], error: null };
 
 beforeEach(() => {

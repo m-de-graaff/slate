@@ -62,6 +62,13 @@ struct Index {
     entries: Arc<Vec<Entry>>,
 }
 
+impl Entry {
+    /// The meaningful words of its name.
+    pub fn words(&self) -> &HashSet<String> {
+        &self.words
+    }
+}
+
 #[derive(Default)]
 pub struct Folder {
     index: Mutex<Option<Index>>,

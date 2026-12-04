@@ -131,6 +131,17 @@ names a folder of `.funscript` files.
 - The best fit is offered in the player and in the sync bar as "Found in your folder".
 - Only files the folder holds can be attached: the command reads nothing outside it.
 
+### Marks on web pages (built)
+
+An option under the folder, off by default.
+- Every 2.5 seconds the tab in front is looked at for links with a picture in them, that is,
+  video thumbnails.
+- The words of each link's title, its picture's alt text and its card are matched against the
+  folder. A match gets a small "Script" badge.
+- The sync bar can narrow the page to only those videos.
+- The page can see the marks, because they are in its own document. It never sees the scripts'
+  names: only link numbers and an on/off switch go into the page.
+
 ## Open questions for the user
 
 1. Which script sites do you use? Do you have accounts there, and should Slate use them?

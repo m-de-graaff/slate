@@ -716,6 +716,16 @@ pub fn video_clock(app: &AppHandle, id: u32, done: impl FnOnce(Option<VideoClock
     on_main(app, move || engine::video_clock(id, done));
 }
 
+/// Runs `js` in tab `id`. `done` gets the JSON result later, on the main thread, or `None`.
+pub fn run_script(app: &AppHandle, id: u32, js: String, done: impl FnOnce(Option<String>) + Send + 'static) {
+    on_main(app, move || engine::run_script(id, &js, done));
+}
+
+/// The tab in front, if any.
+pub fn active_tab(app: &AppHandle) -> Option<u32> {
+    app.state::<Browser>().snapshot().active
+}
+
 /// The title of the page tab `id` shows, if it is open.
 pub fn tab_title(app: &AppHandle, id: u32) -> Option<String> {
     app.state::<Browser>().with_list(|list| list.get(id).map(|tab| tab.title.clone()))

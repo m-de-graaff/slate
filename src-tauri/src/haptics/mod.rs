@@ -5,6 +5,7 @@
 pub mod buttplug;
 pub mod folder;
 pub mod make;
+pub mod marks;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -35,11 +36,13 @@ pub struct Prefs {
     pub high: u8,
     /// A folder of the user's own scripts, searched by name. Empty for none.
     pub folder: String,
+    /// Badge video links on web pages that a script in the folder fits.
+    pub mark_pages: bool,
 }
 
 impl Default for Prefs {
     fn default() -> Self {
-        Self { address: "ws://127.0.0.1:12345".to_string(), offset_ms: 0, low: 0, high: 100, folder: String::new() }
+        Self { address: "ws://127.0.0.1:12345".to_string(), offset_ms: 0, low: 0, high: 100, folder: String::new(), mark_pages: false }
     }
 }
 
@@ -94,6 +97,7 @@ pub struct Haptics {
     following: AtomicBool,
     making: make::Making,
     folder: folder::Folder,
+    marks: marks::Marks,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -113,6 +117,7 @@ impl Default for Haptics {
             following: AtomicBool::new(false),
             making: make::Making::default(),
             folder: folder::Folder::default(),
+            marks: marks::Marks::default(),
         }
     }
 }
@@ -136,6 +141,7 @@ impl Haptics {
     pub fn shut(&self) {
         self.making.cancel();
         self.folder.clear();
+        self.marks.clear();
         *lock(&self.source) = Source::Nothing;
         *lock(&self.tab_clock) = None;
         *lock(&self.script) = None;
@@ -332,10 +338,13 @@ pub struct Overview {
 }
 
 #[tauri::command]
-pub fn haptics_status(haptics: State<'_, Haptics>, state: State<'_, AppState>) -> CmdResult<Overview> {
+pub fn haptics_status(app: AppHandle, haptics: State<'_, Haptics>, state: State<'_, AppState>) -> CmdResult<Overview> {
     state.with_session(|_| Ok(()))?;
     let prefs = load_prefs(&state);
     *lock(&haptics.prefs) = prefs.clone();
+    if prefs.mark_pages {
+        marks::Marks::start(&app);
+    }
     Ok(Overview { status: haptics.status(), prefs })
 }
 
@@ -383,7 +392,7 @@ fn save_prefs(state: &AppState, prefs: &Prefs) -> CmdResult<()> {
 }
 
 #[tauri::command]
-pub fn haptics_set_prefs(haptics: State<'_, Haptics>, state: State<'_, AppState>, prefs: Prefs) -> CmdResult<Prefs> {
+pub fn haptics_set_prefs(app: AppHandle, haptics: State<'_, Haptics>, state: State<'_, AppState>, prefs: Prefs) -> CmdResult<Prefs> {
     let prefs = Prefs {
         offset_ms: prefs.offset_ms.clamp(-1000, 1000),
         low: prefs.low.min(100),
@@ -393,6 +402,9 @@ pub fn haptics_set_prefs(haptics: State<'_, Haptics>, state: State<'_, AppState>
     save_prefs(&state, &prefs)?;
     haptics.folder.clear();
     *lock(&haptics.prefs) = prefs.clone();
+    if prefs.mark_pages {
+        marks::Marks::start(&app);
+    }
     Ok(prefs)
 }
 
@@ -538,7 +550,7 @@ pub fn script_attach_found(app: AppHandle, state: State<'_, AppState>, video: i6
 #[tauri::command]
 pub fn haptics_tab_attach_found(app: AppHandle, state: State<'_, AppState>, tab: u32, path: String) -> CmdResult<TabSync> {
     let Some((name, text)) = read_found(&app, &path) else {
-        return Ok(tab_sync(&app.state::<Haptics>(), tab, None));
+        return Ok(tab_sync(&app, tab, None));
     };
     haptics_tab_attach(app, state, tab, name, text)
 }
@@ -553,11 +565,20 @@ pub struct TabSync {
     /// Where the tab's video was when last asked, while it is followed.
     pub video: Option<VideoClock>,
     pub connected: bool,
+    /// Video links marked on the page as having a script in the user's folder.
+    pub marked: usize,
+    /// True while the page shows only those.
+    pub only_marked: bool,
 }
 
-fn tab_sync(haptics: &Haptics, id: u32, script: Option<PageScript>) -> TabSync {
+fn tab_sync(app: &AppHandle, id: u32, script: Option<PageScript>) -> TabSync {
+    let haptics = app.state::<Haptics>();
     let following = haptics.followed_tab().is_some_and(|(followed, _)| followed == id);
+    let page = web_page(app, id).map(|url| scripts::page_key(&url)).unwrap_or_default();
+    let marks = haptics.marks.of(id, &page).unwrap_or_default();
     TabSync {
+        marked: marks.count,
+        only_marked: marks.only,
         script,
         following,
         video: if following { *lock(&haptics.tab_clock) } else { None },
@@ -575,11 +596,11 @@ fn web_page(app: &AppHandle, id: u32) -> Option<String> {
 pub fn haptics_tab(app: AppHandle, state: State<'_, AppState>, tab: u32) -> CmdResult<TabSync> {
     let haptics = app.state::<Haptics>();
     let Some(url) = web_page(&app, tab) else {
-        return Ok(tab_sync(&haptics, tab, None));
+        return Ok(tab_sync(&app, tab, None));
     };
     if let Some((followed, info)) = haptics.followed_tab() {
         if followed == tab && info.page == scripts::page_key(&url) {
-            return Ok(tab_sync(&haptics, tab, Some(info)));
+            return Ok(tab_sync(&app, tab, Some(info)));
         }
     }
     let found = state.with_session(|session| Ok(scripts::get_page(session.db(), &url)?))?;
@@ -587,19 +608,18 @@ pub fn haptics_tab(app: AppHandle, state: State<'_, AppState>, tab: u32) -> CmdR
         Haptics::follow_tab(&app, tab, info.clone(), script);
         info
     });
-    Ok(tab_sync(&haptics, tab, info))
+    Ok(tab_sync(&app, tab, info))
 }
 
 /// Remembers a funscript for the page tab `id` shows and starts following it. `None` in
 /// `script` if the text is not a funscript.
 #[tauri::command]
 pub fn haptics_tab_attach(app: AppHandle, state: State<'_, AppState>, tab: u32, name: String, text: String) -> CmdResult<TabSync> {
-    let haptics = app.state::<Haptics>();
     let Some(url) = web_page(&app, tab) else {
-        return Ok(tab_sync(&haptics, tab, None));
+        return Ok(tab_sync(&app, tab, None));
     };
     if text.len() > 32 * 1024 * 1024 {
-        return Ok(tab_sync(&haptics, tab, None));
+        return Ok(tab_sync(&app, tab, None));
     }
     let name: String = name.trim().chars().take(200).collect();
     let attached = state.with_session(|session| Ok(scripts::attach_page(session.db(), &url, &name, &text)?))?;
@@ -607,7 +627,17 @@ pub fn haptics_tab_attach(app: AppHandle, state: State<'_, AppState>, tab: u32, 
         Haptics::follow_tab(&app, tab, info.clone(), script);
         info
     });
-    Ok(tab_sync(&haptics, tab, info))
+    Ok(tab_sync(&app, tab, info))
+}
+
+/// Shows only the videos marked as having a script on the page tab `tab` shows, or all again.
+#[tauri::command]
+pub fn haptics_tab_only(app: AppHandle, tab: u32, only: bool) -> TabSync {
+    let haptics = app.state::<Haptics>();
+    let url = web_page(&app, tab).unwrap_or_default();
+    haptics.marks.set_only(&app, tab, &scripts::page_key(&url), only);
+    let script = haptics.followed_tab().filter(|(followed, _)| *followed == tab).map(|(_, info)| info);
+    tab_sync(&app, tab, script)
 }
 
 /// Forgets the script for the page tab `id` shows, and stops the device.
@@ -618,7 +648,7 @@ pub fn haptics_tab_detach(app: AppHandle, state: State<'_, AppState>, tab: u32) 
     if let Some(url) = web_page(&app, tab) {
         state.with_session(|session| Ok(scripts::detach_page(session.db(), &url)?))?;
     }
-    Ok(tab_sync(&haptics, tab, None))
+    Ok(tab_sync(&app, tab, None))
 }
 
 #[cfg(test)]

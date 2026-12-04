@@ -328,6 +328,11 @@ main.launch:has(.profile-tiles) { max-width: 560px; }
 .settings-view form, .settings-view section {
   margin-top: 16px; padding: 20px; border: 1px solid var(--border); border-radius: var(--radius-lg); background: var(--panel);
 }
+/* A form inside a section card is part of that card, not a card of its own. */
+.settings-view section form { margin-top: 14px; padding: 0; border: 0; border-radius: 0; background: none; }
+.settings-view section form .row { flex-wrap: nowrap; align-items: center; max-width: 440px; }
+.settings-view section form .row input { flex: 1; max-width: none; }
+.settings-view section form .row button { margin-top: 0; flex: none; }
 .settings-view form > h2, .settings-view section > h2 { margin-bottom: 4px; }
 .settings-view form > h2 + label, .settings-view section > h2 + label { margin-top: 16px; }
 .settings-view input[type="password"], .settings-view input[type="text"], .settings-view input[type="number"], .settings-view select { max-width: 320px; display: block; }
@@ -398,7 +403,9 @@ button.small { height: 26px; margin-top: 0; padding: 0 10px; font-size: 12px; }
 .library-head form input { width: 240px; height: 28px; }
 .library-tools { display: flex; align-items: center; gap: 6px; }
 .sync-row { display: flex; align-items: center; gap: 8px; margin-top: 14px; padding: 8px 10px; border: 1px solid var(--border); border-radius: var(--radius-lg); background: rgba(255, 255, 255, 0.02); color: var(--accent); font-size: 13px; }
+.toolbar .sync { width: auto; min-width: 28px; gap: 4px; padding: 0 6px; font-size: 12px; font-variant-numeric: tabular-nums; }
 .toolbar .sync.on { color: var(--accent); }
+.sync-bar .filter-toggle { height: 26px; font-size: 12px; }
 .sync-bar { display: flex; align-items: center; gap: 8px; min-height: 40px; padding: 0 10px 0 14px; border-bottom: 1px solid var(--border); background: rgba(255, 255, 255, 0.02); color: var(--accent); font-size: 13px; }
 .sync-bar .error { margin: 0; font-size: 12px; }
 .sync-bar .icon-only { width: 28px; padding: 0; justify-content: center; }

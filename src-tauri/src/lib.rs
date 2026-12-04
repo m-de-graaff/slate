@@ -140,6 +140,7 @@ pub fn run() {
             haptics::script_suggest,
             haptics::script_attach_found,
             haptics::haptics_tab_attach_found,
+            haptics::haptics_tab_only,
             haptics::scripts_list,
             haptics::script_attach,
             haptics::script_detach,
