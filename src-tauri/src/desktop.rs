@@ -8,7 +8,7 @@ use crate::crypto::KdfParams;
 use crate::state::AppState;
 #[cfg(debug_assertions)]
 use crate::devcontrol;
-use crate::{browser, capture, commands, haptics, hotkey, library, lockwatch, net, sync, updates};
+use crate::{browser, capture, commands, extensions, haptics, hotkey, library, lockwatch, net, sync, updates};
 
 pub fn run() {
     let app = tauri::Builder::default()
@@ -23,6 +23,18 @@ pub fn run() {
             let path = request.uri().path().to_string();
             let range = request.headers().get("range").and_then(|value| value.to_str().ok()).map(String::from);
             std::thread::spawn(move || responder.respond(library::serve::respond(&app, &path, range.as_deref())));
+        })
+        // The pages of installed extensions, for the sandboxed frames the app's own window puts
+        // them in. Never reachable from a tab, for the same reason as `media`.
+        .register_asynchronous_uri_scheme_protocol("ext", |ctx, request, responder| {
+            if ctx.webview_label() != "main" {
+                responder.respond(tauri::http::Response::builder().status(403).body(Vec::new()).unwrap_or_default());
+                return;
+            }
+            let app = ctx.app_handle().clone();
+            let method = request.method().as_str().to_string();
+            let path = request.uri().path().to_string();
+            std::thread::spawn(move || responder.respond(extensions::serve::respond(&app, &method, &path)));
         })
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
@@ -215,6 +227,12 @@ pub fn run() {
             library::playlist_move,
             library::library_set_playing,
             library::selftest_note,
+            extensions::extensions_list,
+            extensions::extension_inspect,
+            extensions::extension_install,
+            extensions::extension_remove,
+            extensions::extension_set_enabled,
+            extensions::extension_call,
             sync::sharing_status,
             sync::sharing_start,
             sync::sharing_stop,

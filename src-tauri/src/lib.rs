@@ -11,6 +11,8 @@ mod desktop;
 #[cfg(all(desktop, debug_assertions))]
 mod devcontrol;
 #[cfg(desktop)]
+pub mod extensions;
+#[cfg(desktop)]
 pub mod haptics;
 #[cfg(desktop)]
 pub mod hotkey;
