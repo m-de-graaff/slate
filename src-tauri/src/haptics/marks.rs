@@ -100,12 +100,21 @@ pub struct PageMarks {
     waiting: Vec<(u32, String)>,
     /// Lookups made for this page.
     pub asked: usize,
+    /// Links matched so far, here or online, with or without a script.
+    pub checked: usize,
     /// The page's wide searches were made.
     broadened: bool,
 }
 
+impl PageMarks {
+    /// Links still to be looked up online, as far as the page's limit goes.
+    pub fn pending(&self) -> usize {
+        self.waiting.len().min(ASK_PER_PAGE.saturating_sub(self.asked))
+    }
+}
+
 /// Lookups online per look at a page, and per page in all.
-const ASK_PER_LOOK: usize = 6;
+const ASK_PER_LOOK: usize = 8;
 const ASK_PER_PAGE: usize = 40;
 
 #[derive(Default)]
@@ -245,6 +254,7 @@ fn look_online(app: &AppHandle, haptics: &Haptics, tab: u32, page: &str, links: 
         if marks.tab != tab || marks.page != page {
             return Vec::new();
         }
+        let before = marks.waiting.len();
         marks.waiting.retain(|(id, text)| match haptics.online.known(text, ero.is_some()).first() {
             Some(best) => {
                 found.push((*id, best.site));
@@ -252,6 +262,7 @@ fn look_online(app: &AppHandle, haptics: &Haptics, tab: u32, page: &str, links: 
             }
             None => true,
         });
+        marks.checked += before - marks.waiting.len();
         let take = ASK_PER_LOOK.min(ASK_PER_PAGE.saturating_sub(marks.asked)).min(marks.waiting.len());
         marks.asked += take;
         marks.waiting.drain(..take).collect()
@@ -259,19 +270,28 @@ fn look_online(app: &AppHandle, haptics: &Haptics, tab: u32, page: &str, links: 
     if next.is_empty() {
         return found;
     }
+    let asked = next.len();
     // Side by side: each lookup waits mostly on the network.
     thread::scope(|scope| {
         let handles: Vec<_> = next
             .into_iter()
             .map(|(id, text)| {
                 scope.spawn(move || {
-                    let found = haptics.online.lookup(proxy_url, ero, &text, None, false).ok()?;
+                    // FapTap only, side by side: EroScripts takes one search at a time, so on a
+                    // list it is searched once for the page (above), not once per video.
+                    let found = haptics.online.lookup(proxy_url, None, &text, None, false).ok()?;
                     found.first().map(|best| (id, best.site))
                 })
             })
             .collect();
         found.extend(handles.into_iter().filter_map(|handle| handle.join().ok().flatten()));
     });
+    {
+        let mut marks = lock(&haptics.marks.page);
+        if marks.tab == tab && marks.page == page {
+            marks.checked += asked;
+        }
+    }
     super::sync_index(app);
     found
 }

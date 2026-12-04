@@ -81,10 +81,14 @@ export function whyNoScript(sync: TabSync | null, page: string, eroscripts: bool
         action: "settings",
       };
     const marked = sync?.marked ?? 0;
-    if (marked > 0) return { text: `This page lists videos: ${marked === 1 ? "1 has a script and is marked" : `${marked} have a script and are marked`}.` };
-    if (!online) return { text: "None of the videos here fits a script in your folder. Turn on looking online in Settings to search script sites.", action: "settings" };
     const checked = sync?.checked ?? 0;
-    if (checked === 0) return { text: "This page lists videos. Looking them up…" };
+    const pending = online ? (sync?.pending ?? 0) : 0;
+    const progress = pending > 0 ? ` Looking up the rest… ${checked} of ${checked + pending}` : "";
+    if (marked > 0)
+      return { text: `This page lists videos: ${marked === 1 ? "1 has a script and is marked" : `${marked} have a script and are marked`}.${progress}` };
+    if (!online) return { text: "None of the videos here fits a script in your folder. Turn on looking online in Settings to search script sites.", action: "settings" };
+    if (checked === 0 && pending === 0) return { text: "This page lists videos. Looking them up…" };
+    if (pending > 0) return { text: `This page lists videos. Looking them up… ${checked} of ${checked + pending}` };
     if (eroscripts === false)
       return { text: `None of the ${checked} videos looked up here is on FapTap. Sign in to EroScripts to search there too.`, action: "eroscripts" };
     return { text: `None of the ${checked} videos looked up here has a script online yet.` };

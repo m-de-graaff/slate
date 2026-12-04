@@ -62,6 +62,7 @@ export type TabSync = {
   /** Video links seen on the page, and how many were looked up online. */
   links: number;
   checked: number;
+  pending: number;
   /** Video links on pages are being marked. */
   marking: boolean;
   /** Looking online is on. */

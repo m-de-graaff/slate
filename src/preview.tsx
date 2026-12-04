@@ -91,6 +91,7 @@ const answers: Record<string, unknown> = {
     only_marked: false,
     links: 24,
     checked: 9,
+    pending: 0,
     marking: true,
     online: true,
   },

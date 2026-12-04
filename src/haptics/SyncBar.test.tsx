@@ -10,7 +10,7 @@ vi.mock("./api", () => ({
 vi.mock("../browser/api", () => ({ browserApi: { open: vi.fn() } }));
 
 const api = vi.mocked(hapticsApi);
-const none: TabSync = { script: null, following: false, video: null, connected: true, marked: 0, only_marked: false, links: 0, checked: 0, marking: false, online: false };
+const none: TabSync = { script: null, following: false, video: null, connected: true, marked: 0, only_marked: false, links: 0, checked: 0, pending: 0, marking: false, online: false };
 const synced: TabSync = {
   script: { page: "https://v.example/1", name: "scene.funscript", actions: 320, duration_ms: 600_000 },
   following: true,
@@ -20,6 +20,7 @@ const synced: TabSync = {
   only_marked: false,
   links: 0,
   checked: 0,
+  pending: 0,
   marking: false,
   online: false,
 };
@@ -134,6 +135,12 @@ test("a search page is a list of videos: the marks answer, not the page's title"
   const marking = { ...none, marking: true, online: true, links: 40 };
   expect(whyNoScript({ ...marking, marked: 3 }, "https://videos.example/", null).text).toBe("This page lists videos: 3 have a script and are marked.");
   expect(whyNoScript(marking, "https://videos.example/", null).text).toBe("This page lists videos. Looking them up…");
+  expect(whyNoScript({ ...marking, checked: 12, pending: 19 }, "https://videos.example/", null).text).toBe(
+    "This page lists videos. Looking them up… 12 of 31",
+  );
+  expect(whyNoScript({ ...marking, marked: 2, checked: 12, pending: 19 }, "https://videos.example/", null).text).toBe(
+    "This page lists videos: 2 have a script and are marked. Looking up the rest… 12 of 31",
+  );
   expect(whyNoScript({ ...marking, checked: 12 }, "https://videos.example/", false)).toEqual({
     text: "None of the 12 videos looked up here is on FapTap. Sign in to EroScripts to search there too.",
     action: "eroscripts",

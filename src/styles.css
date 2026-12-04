@@ -450,6 +450,8 @@ button.small { height: 26px; margin-top: 0; padding: 0 10px; font-size: 12px; }
 .sync-bar .icon-only { width: 28px; padding: 0; justify-content: center; }
 .sync-text { flex: 1; min-width: 0; color: var(--text-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sync-text strong { color: var(--text); font-weight: 500; }
+/* Status lines and messages can be selected and copied. */
+.sync-text, .sync-bar .error, .note, .error { user-select: text; cursor: text; }
 .muted { color: var(--text-3); }
 .haptics-connected { display: flex; align-items: center; gap: 10px; margin-top: 12px; }
 .haptics-connected > span:nth-child(2) { flex: 1; }

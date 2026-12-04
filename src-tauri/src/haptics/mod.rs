@@ -1003,6 +1003,8 @@ pub struct TabSync {
     /// make it a list of videos rather than one video's page.
     pub links: usize,
     pub checked: usize,
+    /// Links still to be looked up.
+    pub pending: usize,
     /// Links on pages are being marked: the user turned marks on, with a folder or looking
     /// online to mark them from.
     pub marking: bool,
@@ -1018,7 +1020,8 @@ fn tab_sync(app: &AppHandle, id: u32, script: Option<PageScript>) -> TabSync {
     let prefs = lock(&haptics.prefs).clone();
     TabSync {
         links: marks.links,
-        checked: marks.asked,
+        checked: marks.checked,
+        pending: marks.pending(),
         marking: prefs.mark_pages && (prefs.online || !prefs.folder.trim().is_empty()),
         online: prefs.online,
         marked: marks.count,

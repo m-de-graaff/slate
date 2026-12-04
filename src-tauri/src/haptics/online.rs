@@ -768,9 +768,16 @@ impl Online {
                         [only] => format!(" #{only}"),
                         _ => String::new(),
                     };
-                    let url = format!("{EROSCRIPTS}search.json");
-                    if let Ok(json) = self.ero_get(proxy_url, &url, &format!("{query}{within}"), session, "application/json", MAX_ANSWER) {
-                        self.remember(&eroscripts_items(&json, &categories.ids));
+                    // The forum answers fifty at a time: a performer with more scripts than
+                    // that gets a second page, and no more.
+                    for page in ["", "?page=2"] {
+                        let url = format!("{EROSCRIPTS}search.json{page}");
+                        let Ok(json) = self.ero_get(proxy_url, &url, &format!("{query}{within}"), session, "application/json", MAX_ANSWER) else { break };
+                        let items = eroscripts_items(&json, &categories.ids);
+                        self.remember(&items);
+                        if !json.contains("\"more_full_page_results\":true") {
+                            break;
+                        }
                     }
                 });
             }
