@@ -26,6 +26,17 @@ export type Attached = { video: number; name: string; actions: number; duration_
 /** A script remembered for a web page. */
 export type PageScript = { page: string; name: string; actions: number; duration_ms: number };
 
+/** Part of a video frame, as shares of its width and height. */
+export type Area = { x: number; y: number; width: number; height: number };
+
+/** How a made script is shaped, each from 0 to 1. */
+export type Tuning = { strength: number; detail: number; smoothness: number };
+
+export const DEFAULT_TUNING: Tuning = { strength: 1, detail: 0.3, smoothness: 1 / 12 };
+
+/** A made script shaped with some tuning: positions (0 to 100) at even steps, to draw. */
+export type Shaped = { video: number; actions: number; graph: number[] };
+
 /** A script being made from a library video's motion. */
 export type MakeStatus = { video: number; state: "running" | "done" | "failed"; progress: number; error: string | null; actions: number };
 
@@ -62,7 +73,12 @@ export const hapticsApi = {
     invoke<Suggestion | null>("script_suggest", { video: "video" in target ? target.video : null, tab: "tab" in target ? target.tab : null }),
   attachFound: (video: number, path: string) => invoke<Attached | null>("script_attach_found", { video, path }),
   tabAttachFound: (tab: number, path: string) => invoke<TabSync>("haptics_tab_attach_found", { tab, path }),
-  make: (video: number) => invoke<MakeStatus>("script_make", { video }),
+  /** Makes a script from the motion in `area` of the frame (shares from 0 to 1), or all of it. */
+  make: (video: number, area?: Area) => invoke<MakeStatus>("script_make", { video, area: area ?? null }),
+  /** The last made script shaped again; null once forgotten (on lock). */
+  shape: (tuning: Tuning) => invoke<Shaped | null>("script_shape", { tuning }),
+  /** Attaches the last made script as shaped. Its number of actions. */
+  keep: (tuning: Tuning) => invoke<number>("script_keep", { tuning }),
   makeStatus: () => invoke<MakeStatus | null>("script_make_status"),
   makeCancel: () => invoke<void>("script_make_cancel"),
   /** Tab `tab` is in front: the device follows it if its page has a script. */

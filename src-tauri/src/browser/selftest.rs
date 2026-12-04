@@ -469,7 +469,7 @@ fn capture_checks(app: &AppHandle, report: &mut Report, port: u16) {
     // A script is made from a saved video: ffmpeg reads it, decrypted, from the loopback
     // server. A clip without up-and-down movement is still read; only then is it turned down.
     let haptics = app.state::<crate::haptics::Haptics>();
-    let _ = crate::haptics::script_make(app.clone(), app.state::<AppState>(), clip);
+    let _ = crate::haptics::script_make(app.clone(), app.state::<AppState>(), clip, None);
     let finished = || crate::haptics::script_make_status(haptics.clone()).filter(|s| s.state != "running");
     wait_for(90, || finished().is_some());
     let made = finished();
@@ -480,6 +480,15 @@ fn capture_checks(app: &AppHandle, report: &mut Report, port: u16) {
         }),
         format!("{made:?}"),
     );
+    if made.as_ref().is_some_and(|s| s.state == "done") {
+        let tuning = crate::haptics::TuningArg { strength: 0.5, detail: 0.3, smoothness: 0.1 };
+        let shaped = crate::haptics::script_shape(haptics.clone(), tuning);
+        report.check(
+            "a made script can be shaped again without reading the video",
+            shaped.as_ref().is_some_and(|s| s.video == clip && !s.graph.is_empty() && s.graph.iter().all(|p| (25..=75).contains(p))),
+            format!("{shaped:?}"),
+        );
+    }
 
     // A script in the user's own folder is found by the video's title and attached.
     let folder = browser.data_root().join("selftest-scripts");

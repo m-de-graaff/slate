@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use serde::Serialize;
 use slate_core::media::MediaStore;
-use slate_core::motion::{Motion, FPS, SIZE};
+use slate_core::motion::{self, Motion, Region, Tuning, FPS, SIZE};
 use slate_core::{scripts, videos};
 use tauri::{AppHandle, Manager};
 
@@ -34,11 +34,25 @@ pub struct MakeStatus {
     pub actions: usize,
 }
 
+/// A made script shaped with some tuning, for the player to draw before keeping it.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Shaped {
+    pub video: i64,
+    pub actions: usize,
+    /// Positions from 0 to 100 at even steps over the video, at most `GRAPH` of them.
+    pub graph: Vec<u8>,
+}
+
+/// The most points in a shaped script's graph.
+pub const GRAPH: usize = 600;
+
 /// The one script being made, if any.
 #[derive(Default)]
 pub struct Making {
     status: Mutex<Option<MakeStatus>>,
     cancel: Arc<AtomicBool>,
+    /// The motion of the last video made for, kept to shape its script again.
+    signal: Mutex<Option<(i64, Vec<f32>)>>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -50,9 +64,42 @@ impl Making {
         lock(&self.status).clone()
     }
 
-    /// Stops the running job, if any. On lock.
+    /// Stops the running job, if any.
     pub fn cancel(&self) {
         self.cancel.store(true, Ordering::SeqCst);
+    }
+
+    /// Stops the running job and forgets the motion kept. On lock.
+    pub fn clear(&self) {
+        self.cancel();
+        *lock(&self.signal) = None;
+    }
+
+    /// The last made script shaped again with `tuning`, if its motion is still kept.
+    pub fn shape(&self, tuning: Tuning) -> Option<Shaped> {
+        let kept = lock(&self.signal);
+        let (video, signal) = kept.as_ref()?;
+        let actions = motion::shape(signal, tuning);
+        let duration_ms = ((signal.len() + 1) as f64 * 1000.0 / FPS) as u64;
+        Some(Shaped { video: *video, actions: actions.len(), graph: graph(&actions, duration_ms, GRAPH) })
+    }
+
+    /// Attaches the last made script, shaped with `tuning`, in place of the one made first.
+    /// The number of actions, or why not.
+    pub fn keep(&self, app: &AppHandle, tuning: Tuning) -> Result<usize, String> {
+        let (video, actions) = {
+            let kept = lock(&self.signal);
+            let (video, signal) = kept.as_ref().ok_or("Make the script again: it was forgotten when the app locked.")?;
+            (*video, motion::shape(signal, tuning))
+        };
+        if actions.len() < 4 {
+            return Err("With these settings there are too few strokes.".into());
+        }
+        let text = funscript(&actions);
+        app.state::<AppState>()
+            .with_session(|session| Ok(scripts::attach(session.db(), video, MADE_NAME, &text)?))
+            .map_err(|_| "The profile is locked.".to_string())
+            .map(|attached| attached.map_or(0, |a| a.actions))
     }
 
     fn update(&self, f: impl FnOnce(&mut MakeStatus)) {
@@ -63,7 +110,7 @@ impl Making {
 
     /// Starts making a script for `video`, unless one is being made already. Returns the
     /// status of whichever job is running.
-    pub fn start(&self, app: &AppHandle, video: i64) -> MakeStatus {
+    pub fn start(&self, app: &AppHandle, video: i64, region: Region) -> MakeStatus {
         {
             let mut status = lock(&self.status);
             if let Some(running) = status.as_ref().filter(|s| s.state == "running") {
@@ -75,7 +122,11 @@ impl Making {
         let app = app.clone();
         thread::spawn(move || {
             let making = &app.state::<super::Haptics>().making;
-            let result = make(&app, video, &making.cancel, |progress| making.update(|s| s.progress = progress));
+            let result = make(&app, video, region, &making.cancel, |progress| making.update(|s| s.progress = progress));
+            let result = result.map(|(actions, signal)| {
+                *lock(&making.signal) = Some((video, signal));
+                actions
+            });
             making.update(|status| match result {
                 Ok(actions) => {
                     status.state = "done";
@@ -92,8 +143,9 @@ impl Making {
     }
 }
 
-/// Reads the video, makes the script and attaches it. The number of actions, or why not.
-fn make(app: &AppHandle, video: i64, cancel: &AtomicBool, progress: impl Fn(f32)) -> Result<usize, String> {
+/// Reads the video, makes the script and attaches it. The number of actions and the motion
+/// found, or why not.
+fn make(app: &AppHandle, video: i64, region: Region, cancel: &AtomicBool, progress: impl Fn(f32)) -> Result<(usize, Vec<f32>), String> {
     let state = app.state::<AppState>();
     let found = state
         .with_session(|session| {
@@ -134,7 +186,7 @@ fn make(app: &AppHandle, video: i64, cancel: &AtomicBool, progress: impl Fn(f32)
     });
     let mut stdout = child.stdout.take().ok_or("ffmpeg gave no output.")?;
     let expected = (duration_ms as f64 / 1000.0 * FPS).max(1.0);
-    let mut motion = Motion::default();
+    let mut motion = Motion::with_region(region);
     let mut frame = vec![0u8; SIZE * SIZE];
     let mut cancelled = false;
     while stdout.read_exact(&mut frame).is_ok() {
@@ -157,7 +209,8 @@ fn make(app: &AppHandle, video: i64, cancel: &AtomicBool, progress: impl Fn(f32)
     if motion.frames() < FPS as usize * 2 {
         return Err(if said.is_empty() { "ffmpeg could not read the video.".into() } else { format!("ffmpeg could not read the video: {said}") });
     }
-    let actions = motion.script();
+    let signal = motion.signal();
+    let actions = motion::shape(&signal, Tuning::default());
     if actions.len() < 4 {
         return Err("No clear up-and-down movement was found in this video.".into());
     }
@@ -165,7 +218,34 @@ fn make(app: &AppHandle, video: i64, cancel: &AtomicBool, progress: impl Fn(f32)
     let attached = state
         .with_session(|session| Ok(scripts::attach(session.db(), video, MADE_NAME, &text)?))
         .map_err(|_| "The profile was locked before the script was saved.".to_string())?;
-    Ok(attached.map_or(0, |a| a.actions))
+    Ok((attached.map_or(0, |a| a.actions), signal))
+}
+
+/// Where the script puts the device at `points` even steps over `duration_ms`, from 0 to 100,
+/// moving in straight lines between actions.
+fn graph(actions: &[scripts::Action], duration_ms: u64, points: usize) -> Vec<u8> {
+    if actions.is_empty() || points == 0 {
+        return Vec::new();
+    }
+    let points = points.min(duration_ms.max(1) as usize);
+    let mut next = 0;
+    (0..points)
+        .map(|i| {
+            let at = duration_ms * i as u64 / points as u64;
+            while next < actions.len() && actions[next].at <= at {
+                next += 1;
+            }
+            match (next.checked_sub(1).map(|i| actions[i]), actions.get(next)) {
+                (Some(a), Some(b)) if b.at > a.at => {
+                    let t = (at - a.at) as f64 / (b.at - a.at) as f64;
+                    (a.pos as f64 + (b.pos as f64 - a.pos as f64) * t).round() as u8
+                }
+                (Some(a), _) => a.pos,
+                (None, Some(b)) => b.pos,
+                (None, None) => 50,
+            }
+        })
+        .collect()
 }
 
 /// The script as a `.funscript` file holds it.
@@ -296,6 +376,15 @@ mod tests {
         assert_eq!(read_head("GET /other HTTP/1.1\r\n\r\n", path), Asked::Elsewhere);
         assert_eq!(read_head("POST /abc123 HTTP/1.1\r\n\r\n", path), Asked::Elsewhere);
         assert_eq!(read_head("GET /abc123/x HTTP/1.1\r\n\r\n", path), Asked::Elsewhere);
+    }
+
+    #[test]
+    fn the_graph_follows_the_strokes_in_straight_lines() {
+        let actions = [scripts::Action { at: 0, pos: 0 }, scripts::Action { at: 1000, pos: 100 }, scripts::Action { at: 2000, pos: 0 }];
+        assert_eq!(graph(&actions, 2000, 4), [0, 50, 100, 50]);
+        assert_eq!(graph(&actions, 2000, GRAPH).len(), GRAPH);
+        assert_eq!(graph(&actions, 3, GRAPH).len(), 3, "never more points than milliseconds");
+        assert!(graph(&[], 2000, 10).is_empty());
     }
 
     #[test]

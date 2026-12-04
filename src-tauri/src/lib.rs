@@ -136,6 +136,8 @@ pub fn run() {
             haptics::script_make,
             haptics::script_make_status,
             haptics::script_make_cancel,
+            haptics::script_shape,
+            haptics::script_keep,
             haptics::scripts_folder_count,
             haptics::script_suggest,
             haptics::script_attach_found,

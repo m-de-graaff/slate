@@ -14,6 +14,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
+use slate_core::motion::{Region, Tuning};
 use slate_core::scripts::{self, Attached, PageScript, Script};
 use tauri::{AppHandle, Emitter, Manager, State};
 
@@ -157,7 +158,7 @@ impl Haptics {
 
     /// Stops every device and forgets the script and the connection. On lock and panic.
     pub fn shut(&self) {
-        self.making.cancel();
+        self.making.clear();
         self.folder.clear();
         self.marks.clear();
         self.online.clear();
@@ -513,11 +514,63 @@ pub fn haptics_clock(haptics: State<'_, Haptics>, time_ms: f64, playing: bool, r
     }
 }
 
-/// Starts making a script for library video `video` from its motion.
+/// The part of the frame to follow, as shares of its width and height (0 to 1).
+#[derive(Clone, Copy, Debug, Deserialize)]
+pub struct Area {
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+}
+
+impl Area {
+    /// In the frame units of `slate_core::motion`.
+    fn region(self) -> Region {
+        let size = slate_core::motion::SIZE as f32;
+        let at = |share: f32| (share.clamp(0.0, 1.0) * size).round() as usize;
+        let (x, y) = (at(self.x), at(self.y));
+        Region { x, y, width: at(self.width).min(slate_core::motion::SIZE - x), height: at(self.height).min(slate_core::motion::SIZE - y) }
+    }
+}
+
+/// Starts making a script for library video `video` from its motion, in `area` of the frame
+/// or the whole of it.
 #[tauri::command]
-pub fn script_make(app: AppHandle, state: State<'_, AppState>, video: i64) -> CmdResult<make::MakeStatus> {
+pub fn script_make(app: AppHandle, state: State<'_, AppState>, video: i64, area: Option<Area>) -> CmdResult<make::MakeStatus> {
     state.with_session(|_| Ok(()))?;
-    Ok(app.state::<Haptics>().making.start(&app, video))
+    Ok(app.state::<Haptics>().making.start(&app, video, area.map_or(Region::WHOLE, Area::region)))
+}
+
+/// How the user tuned a made script: each from 0 to 1.
+#[derive(Clone, Copy, Debug, Deserialize)]
+pub struct TuningArg {
+    pub strength: f32,
+    pub detail: f32,
+    pub smoothness: f32,
+}
+
+impl From<TuningArg> for Tuning {
+    fn from(arg: TuningArg) -> Tuning {
+        Tuning {
+            strength: arg.strength.clamp(0.0, 1.0),
+            detail: arg.detail.clamp(0.02, 1.0),
+            // Up to half a second either side.
+            smoothness: (arg.smoothness.clamp(0.0, 1.0) * 12.0).round() as usize,
+        }
+    }
+}
+
+/// The last made script shaped again, for the player to draw.
+#[tauri::command]
+pub fn script_shape(haptics: State<'_, Haptics>, tuning: TuningArg) -> Option<make::Shaped> {
+    haptics.making.shape(tuning.into())
+}
+
+/// Attaches the last made script as shaped, in place of the one made first.
+#[tauri::command]
+pub fn script_keep(app: AppHandle, state: State<'_, AppState>, tuning: TuningArg) -> CmdResult<usize> {
+    state.with_session(|_| Ok(()))?;
+    app.state::<Haptics>().making.keep(&app, tuning.into()).map_err(AppError::Internal)
 }
 
 /// The script being made, or the last one made, if any.

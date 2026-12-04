@@ -1,6 +1,6 @@
 # Tuning a made script: design
 
-Status: step 1 written, unbuilt: `motion::Region`, `Motion::with_region`, `signal` and `shape(signal, Tuning)`, with tests. Next: the job commands and the player strip. Completes phase 3 of `2026-12-04-device-sync.md`, which
+Status: steps 1 and 2 written, unbuilt: region and tuning in `motion`; `script_make(video, area)`, `script_shape`, `script_keep`, with unit and self-test checks. "Feel it" and the player strip are next. Completes phase 3 of `2026-12-04-device-sync.md`, which
 promised a region the user marks and a preview to adjust. Today "Make one" tracks the whole
 frame and attaches the result straight away.
 
