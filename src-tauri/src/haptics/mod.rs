@@ -365,6 +365,16 @@ pub struct Overview {
     pub prefs: Prefs,
 }
 
+/// Right after a profile opens: its haptics settings take effect at once (stroke range,
+/// offset, marks, looking online), not only once the settings screen has been opened.
+pub fn opened(app: &AppHandle) {
+    let prefs = load_prefs(&app.state::<AppState>());
+    *lock(&app.state::<Haptics>().prefs) = prefs.clone();
+    if prefs.mark_pages && (prefs.online || !prefs.folder.trim().is_empty()) {
+        marks::Marks::start(app);
+    }
+}
+
 #[tauri::command]
 pub fn haptics_status(app: AppHandle, haptics: State<'_, Haptics>, state: State<'_, AppState>) -> CmdResult<Overview> {
     state.with_session(|_| Ok(()))?;

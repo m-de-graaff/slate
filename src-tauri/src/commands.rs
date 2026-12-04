@@ -29,6 +29,9 @@ pub fn session_status(state: State<'_, AppState>) -> CmdResult<Option<ProfileInf
 pub fn unlock(app: AppHandle, state: State<'_, AppState>, passcode: String) -> CmdResult<ProfileInfo> {
     crate::browser::shutdown(&app);
     let result = state.unlock(&passcode);
+    if result.is_ok() {
+        crate::haptics::opened(&app);
+    }
     if matches!(result, Err(AppError::WrongPasscode)) {
         let delay = u64::from(state.failed_unlocks()).min(MAX_BACKOFF_SECS);
         thread::sleep(Duration::from_secs(delay));
@@ -46,6 +49,9 @@ pub fn list_profiles(state: State<'_, AppState>) -> CmdResult<Vec<String>> {
 pub fn unlock_profile(app: AppHandle, state: State<'_, AppState>, id: String, passcode: String) -> CmdResult<ProfileInfo> {
     crate::browser::shutdown(&app);
     let result = state.unlock_profile(&id, &passcode);
+    if result.is_ok() {
+        crate::haptics::opened(&app);
+    }
     if matches!(result, Err(AppError::WrongPasscode)) {
         let delay = u64::from(state.failed_unlocks()).min(MAX_BACKOFF_SECS);
         thread::sleep(Duration::from_secs(delay));
@@ -56,13 +62,21 @@ pub fn unlock_profile(app: AppHandle, state: State<'_, AppState>, id: String, pa
 #[tauri::command(async)]
 pub fn create_and_open_profile(app: AppHandle, state: State<'_, AppState>, passcode: String) -> CmdResult<ProfileInfo> {
     crate::browser::shutdown(&app);
-    state.create_and_open(&passcode)
+    let result = state.create_and_open(&passcode);
+    if result.is_ok() {
+        crate::haptics::opened(&app);
+    }
+    result
 }
 
 #[tauri::command(async)]
 pub fn start_ephemeral(app: AppHandle, state: State<'_, AppState>) -> CmdResult<ProfileInfo> {
     crate::browser::shutdown(&app);
-    state.start_ephemeral()
+    let result = state.start_ephemeral();
+    if result.is_ok() {
+        crate::haptics::opened(&app);
+    }
+    result
 }
 
 // `async` attribute: locking saves cookies first, which waits for WebView2 and cannot be done

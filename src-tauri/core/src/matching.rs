@@ -231,6 +231,14 @@ pub fn score(script: &HashSet<String>, title: &HashSet<String>) -> f64 {
             title_have += w;
         }
     }
+    // A name of one or two words that name anything ("Skylar Vox") is in every title of that
+    // performer: it fits only a title that says little more.
+    let script_naming = script.iter().filter(|w| names(w)).count();
+    let title_naming: Vec<&String> = title.iter().filter(|w| names(w)).collect();
+    let title_shared = title_naming.iter().filter(|w| found_in(w, script)).count();
+    if script_naming <= 2 && title_shared * 2 < title_naming.len() {
+        return 0.0;
+    }
     // Most of the script's name should be in the title; extra words in the title (the site's
     // name, tags) count for less.
     0.75 * (have / total) + 0.25 * (title_have / title_total)
@@ -309,7 +317,8 @@ mod tests {
     fn one_shared_word_is_not_a_match() {
         let script = words("Jane Doe - Morning Swim.funscript");
         assert_eq!(best("Morning news", [(&script, ())]), None);
-        assert_eq!(score(&words("Doe.funscript"), &words("Jane Doe at home")), 0.75 + 0.25 / 3.0);
+        assert_eq!(score(&words("Doe.funscript"), &words("Jane Doe")), 0.75 + 0.25 / 2.0);
+        assert_eq!(score(&words("Doe.funscript"), &words("Jane Doe at home")), 0.0, "one name says nothing of which of her scenes");
     }
 
     #[test]
@@ -344,6 +353,15 @@ mod tests {
     fn another_scene_with_the_same_performer_does_not_match() {
         let script = words("Lana Rhoades - Pool Party Threesome.funscript");
         assert_eq!(best("Step Sis - Lana Rhoades Big Ass Bouncing On My Cock S5:E2", [(&script, ())]), None);
+    }
+
+    #[test]
+    fn a_name_alone_does_not_fit_every_scene_of_that_performer() {
+        let name = words("Skylar Vox");
+        for title in ["Skylar Vox: The Lingerie Tease That Led to Bliss", "PAWG Skylar Vox Banged By Big Black Cock", "Busty Stripper Skylar Vox Takes Her Boss' BBC"] {
+            assert_eq!(score(&name, &words(title)), 0.0, "{title}");
+        }
+        assert!(score(&name, &words("Skylar Vox - Pornhub.com")) > GOOD_ENOUGH, "a title that is only her name");
     }
 
     #[test]

@@ -105,6 +105,13 @@ pub fn run() {
                 api.prevent_close();
                 let _ = window.hide();
                 let app = window.app_handle().clone();
+                // If locking or exiting stalls (a page that will not let go), the process goes
+                // anyway rather than stay hidden with the vault open. Its writes are
+                // transactions: nothing is left half written.
+                std::thread::spawn(|| {
+                    std::thread::sleep(std::time::Duration::from_secs(60));
+                    std::process::exit(0);
+                });
                 std::thread::spawn(move || {
                     lockwatch::lock_app(&app, false);
                     app.exit(0);

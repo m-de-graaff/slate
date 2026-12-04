@@ -93,6 +93,12 @@ fn handle(app: &AppHandle, method: &str, path: &str, query: &str, body: &str) ->
     let unlocked = app.state::<AppState>().with_session(|_| Ok(())).is_ok();
     match (method, path) {
         ("GET", "/status") => Ok(json!({ "unlocked": unlocked, "active": browser::active_tab(app) })),
+        // As the window's close button: lock, save, exit.
+        ("POST", "/close") => {
+            let window = app.get_webview_window("main").ok_or_else(|| "no window".to_string())?;
+            window.close().map_err(|e| e.to_string())?;
+            Ok(json!({ "closing": true }))
+        }
         _ if !unlocked => Err("the app is locked".to_string()),
         ("GET", "/tabs") => Ok(json!(app.state::<Browser>().snapshot())),
         ("POST", "/open") => browser::open_tab(app, Some(body.trim()), true).map(|id| json!({ "tab": id })).map_err(|e| e.to_string()),

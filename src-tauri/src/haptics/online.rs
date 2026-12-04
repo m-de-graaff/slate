@@ -798,14 +798,15 @@ impl Online {
 
     /// The EroScripts sign-in, read with `read` at most once a minute.
     pub fn session(&self, read: impl FnOnce() -> Option<EroSession>) -> Option<EroSession> {
-        let mut slot = lock(&self.ero_session);
-        if let Some((at, session)) = slot.as_ref() {
+        if let Some((at, session)) = lock(&self.ero_session).as_ref() {
             if at.elapsed() < SESSION_FOR {
                 return session.clone();
             }
         }
+        // Read without holding the lock: reading waits on the browser, and locking the app
+        // must not wait behind it.
         let session = read();
-        *slot = Some((Instant::now(), session.clone()));
+        *lock(&self.ero_session) = Some((Instant::now(), session.clone()));
         session
     }
 
