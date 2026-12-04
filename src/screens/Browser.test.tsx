@@ -171,7 +171,7 @@ test("follows tab changes from the backend", async () => {
 test("a blank tab shows the start page hint", async () => {
   mockedBrowser.restore.mockResolvedValue(blankTab);
   renderBrowser();
-  expect(await screen.findByText("Type an address or a search above.")).toBeInTheDocument();
+  expect(await screen.findByRole("search")).toBeInTheDocument();
 });
 
 test("settings hides the page and shows profile management; back restores it", async () => {

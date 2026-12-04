@@ -8,9 +8,10 @@ const bookmarks = [
   { url: "https://other.example/", title: "Other" },
 ];
 
-test("without bookmarks there is only the hint", () => {
+test("without bookmarks there is a search field and a hint about bookmarking", () => {
   render(<StartPage bookmarks={[]} onOpen={() => {}} onRemove={() => {}} />);
-  expect(screen.getByText("Type an address or a search above.")).toBeInTheDocument();
+  expect(screen.getByRole("textbox", { name: "Search or enter an address" })).toBeInTheDocument();
+  expect(screen.getByText("Pages you bookmark with the star appear here.")).toBeInTheDocument();
   expect(screen.queryByRole("list", { name: "Bookmarks" })).not.toBeInTheDocument();
 });
 
@@ -28,4 +29,16 @@ test("each bookmark can be removed", async () => {
   render(<StartPage bookmarks={bookmarks} onOpen={() => {}} onRemove={onRemove} />);
   await userEvent.click(screen.getByRole("button", { name: "Remove bookmark Other" }));
   expect(onRemove).toHaveBeenCalledWith("https://other.example/");
+});
+
+test("the search field opens what is typed in this tab, and ignores blank input", async () => {
+  const onOpen = vi.fn();
+  const user = userEvent.setup();
+  render(<StartPage bookmarks={[]} onOpen={onOpen} onRemove={() => {}} />);
+  const field = screen.getByRole("textbox", { name: "Search or enter an address" });
+  await user.type(field, "   {Enter}");
+  expect(onOpen).not.toHaveBeenCalled();
+  await user.clear(field);
+  await user.type(field, " rust lifetimes {Enter}");
+  expect(onOpen).toHaveBeenCalledWith("rust lifetimes");
 });
