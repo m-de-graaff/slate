@@ -394,21 +394,21 @@ button.small { height: 26px; margin-top: 0; padding: 0 10px; font-size: 12px; }
 .browser:not(.collapsed) .badge.count { position: static; }
 
 /* Library */
-.library { display: flex; min-height: 100%; }
-.library-nav { flex: none; width: 210px; padding: 16px 10px; border-right: 1px solid var(--border); display: flex; flex-direction: column; gap: 1px; }
-.library-nav .sidebar-label { padding: 14px 8px 4px; }
+.library { min-height: 100%; }
+/* Playlists: a row of chips under the title, like the views of a list in Linear. */
+.library-nav { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; margin: 14px 0 18px; padding-bottom: 14px; border-bottom: 1px solid var(--border); }
 .library-nav-item {
-  width: 100%; height: 30px; margin: 0; padding: 0 8px; justify-content: space-between; gap: 8px;
-  background: transparent; border-color: transparent; color: var(--text-2); font-weight: 400;
+  height: 28px; margin: 0; padding: 0 10px; gap: 8px; max-width: 220px; border-radius: 999px;
+  background: transparent; border-color: var(--border); color: var(--text-2); font-weight: 400;
 }
 .library-nav-item > span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.library-nav-item:hover:not(:disabled) { background: var(--hover); border-color: transparent; }
-.library-nav-item.active { background: var(--active); color: var(--text); }
+.library-nav-item:hover:not(:disabled) { background: var(--hover); border-color: var(--border-strong); color: var(--text); }
+.library-nav-item.active { background: var(--active); border-color: var(--border-strong); color: var(--text); }
 .library-nav .count { font-size: 11px; color: var(--text-3); font-variant-numeric: tabular-nums; }
-.new-playlist { display: flex; align-items: center; gap: 4px; margin-top: 10px; }
-.new-playlist input { height: 28px; font-size: 12px; }
+.new-playlist { display: flex; align-items: center; gap: 4px; margin-left: 4px; }
+.new-playlist input { width: 150px; height: 28px; font-size: 12px; border-radius: 999px; padding: 0 12px; }
 .new-playlist .icon-button { margin: 0; flex: none; }
-.library-main { flex: 1; min-width: 0; padding: 20px 24px 60px; }
+.library-main { max-width: 1280px; margin: 0 auto; padding: 24px 28px 60px; }
 .library-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; min-height: 32px; }
 .library-head h1 { margin: 0; font-size: 20px; }
 .library-head form.row { align-items: center; }

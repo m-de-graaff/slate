@@ -94,46 +94,6 @@ export default function Library({ onPlay }: Props) {
 
   return (
     <div className="library">
-      <nav className="library-nav" aria-label="Playlists">
-        <button
-          type="button"
-          className={shown === "all" ? "library-nav-item active" : "library-nav-item"}
-          aria-current={shown === "all" ? "page" : undefined}
-          onClick={() => setShown("all")}
-        >
-          <span>All videos</span>
-          <span className="count">{videos?.length ?? 0}</span>
-        </button>
-        {playlists.length > 0 && <div className="sidebar-label">Playlists</div>}
-        {playlists.map((p) => (
-          <button
-            key={p.id}
-            type="button"
-            className={shown === p.id ? "library-nav-item active" : "library-nav-item"}
-            aria-current={shown === p.id ? "page" : undefined}
-            onClick={() => {
-              setShown(p.id);
-              setRenaming(null);
-            }}
-          >
-            <span>{p.name}</span>
-            <span className="count">{p.videos.length}</span>
-          </button>
-        ))}
-        <form className="new-playlist" onSubmit={createPlaylist}>
-          <input
-            type="text"
-            aria-label="New playlist name"
-            placeholder="New playlist"
-            value={newName}
-            maxLength={200}
-            onChange={(e) => setNewName(e.target.value)}
-          />
-          <button type="submit" className="icon-button" aria-label="Create playlist" disabled={!newName.trim()}>
-            <Icon name="plus" size={14} />
-          </button>
-        </form>
-      </nav>
       <div className="library-main">
         <div className="library-head">
           {playlist && renaming !== null ? (
@@ -211,6 +171,45 @@ export default function Library({ onPlay }: Props) {
             </div>
           </div>
         </div>
+        <nav className="library-nav" aria-label="Playlists">
+          <button
+            type="button"
+            className={shown === "all" ? "library-nav-item active" : "library-nav-item"}
+            aria-current={shown === "all" ? "page" : undefined}
+            onClick={() => setShown("all")}
+          >
+            <span>All videos</span>
+            <span className="count">{videos?.length ?? 0}</span>
+          </button>
+          {playlists.map((p) => (
+            <button
+              key={p.id}
+              type="button"
+              className={shown === p.id ? "library-nav-item active" : "library-nav-item"}
+              aria-current={shown === p.id ? "page" : undefined}
+              onClick={() => {
+                setShown(p.id);
+                setRenaming(null);
+              }}
+            >
+              <span>{p.name}</span>
+              <span className="count">{p.videos.length}</span>
+            </button>
+          ))}
+          <form className="new-playlist" onSubmit={createPlaylist}>
+            <input
+              type="text"
+              aria-label="New playlist name"
+              placeholder="New playlist"
+              value={newName}
+              maxLength={200}
+              onChange={(e) => setNewName(e.target.value)}
+            />
+            <button type="submit" className="icon-button" aria-label="Create playlist" disabled={!newName.trim()}>
+              <Icon name="plus" size={14} />
+            </button>
+          </form>
+        </nav>
         {error && (
           <p className="error" role="alert">
             {error}
