@@ -66,8 +66,9 @@ export function isList(sync: TabSync | null, page: string): boolean {
   return Boolean(sync?.marking) && (sync?.links ?? 0) >= LIST_LINKS;
 }
 
-/** Why nothing was found for the page, and what would help. `eroscripts`: signed in there. */
-export function whyNoScript(sync: TabSync | null, page: string, eroscripts: boolean | null): Why {
+/** Why nothing was found for the page, and what would help. `eroscripts`: signed in there.
+ * `finder`: an extension that finds scripts is running. */
+export function whyNoScript(sync: TabSync | null, page: string, eroscripts: boolean | null, finder = true): Why {
   if (onScriptSite(page)) return { text: "No script for this page. Download one here and Slate attaches it." };
   const marking = sync?.marking ?? false;
   const online = sync?.online ?? false;
@@ -93,7 +94,7 @@ export function whyNoScript(sync: TabSync | null, page: string, eroscripts: bool
       return { text: `None of the ${checked} videos looked up here is on FapTap. Sign in to EroScripts to search there too.`, action: "eroscripts" };
     return { text: `None of the ${checked} videos looked up here has a script online yet.` };
   }
-  if (!online) return { text: "No script for this video. Turn on looking online in Settings to search FapTap and EroScripts.", action: "settings" };
+  if (!finder) return { text: "No script for this video. Install the Script Finder extension in Settings to search FapTap and EroScripts.", action: "settings" };
   if (eroscripts === false) return { text: "Nothing on FapTap for this video. Sign in to EroScripts in a tab to search it too.", action: "eroscripts" };
   return { text: "Nothing on FapTap or EroScripts for this video. Add a script you have, or try another title." };
 }
@@ -108,6 +109,7 @@ export default function SyncBar({ tab, page, sync, onChange, onSettings, onClose
   const [online, setOnline] = useState<Found | null>(null);
   // Signed in to EroScripts, once asked (only when nothing was found).
   const [eroscripts, setEroscripts] = useState<boolean | null>(null);
+  const [finder, setFinder] = useState(true);
   const hasScript = Boolean(sync?.script);
   useEffect(() => {
     setFound(null);
@@ -126,8 +128,10 @@ export default function SyncBar({ tab, page, sync, onChange, onSettings, onClose
         // One Slate can play here comes first; failing that, say where one plays.
         setOnline(list?.find((f) => f.downloadable) ?? list?.[0] ?? null);
         if (!list?.length) {
-          const status = await hapticsApi.onlineStatus().catch(() => null);
-          if (!cancelled && status?.on) setEroscripts(status.eroscripts);
+          const status = await hapticsApi.finderStatus().catch(() => null);
+          if (cancelled || !status) return;
+          setFinder(status.on);
+          if (status.on) setEroscripts(status.eroscripts);
         }
       })
       .catch(() => {});
@@ -194,7 +198,7 @@ export default function SyncBar({ tab, page, sync, onChange, onSettings, onClose
   }
 
   const status = sync ? videoText(sync) : "";
-  const why = whyNoScript(sync, page, eroscripts);
+  const why = whyNoScript(sync, page, eroscripts, finder);
   const nothing = !sync?.script && !found && !online;
   // Narrowing to marked videos belongs to lists; on one video's page its related videos are
   // not what the bar is about.

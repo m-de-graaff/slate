@@ -259,12 +259,12 @@ export default function HapticsSettings() {
         <h2 id="script-online">Online</h2>
         <label className="check">
           <input type="checkbox" checked={prefs.online} onChange={(e) => void savePrefs({ ...prefs, online: e.target.checked })} />
-          Look for scripts online
+          Look the videos on a page up online
         </label>
         <p className="note">
-          When no script of yours fits, Slate searches FapTap by the video's title, and EroScripts too while you are signed in to it here. Those
-          sites see the title and your internet address, as any site you visit does; EroScripts also sees that the search is yours. To get a
-          script, open the match and download it there: Slate attaches it to the video for you.
+          For marks on pages that list videos: Slate searches FapTap by each video's title, and EroScripts too while you are signed in to it
+          here. Those sites see the titles and your internet address, as any site you visit does; EroScripts also sees that the searches
+          are yours. Finding a script for the video you are watching is the Script Finder extension's work: install it under Extensions.
         </p>
         {eroscripts !== null && (
           <p className="note">

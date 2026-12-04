@@ -8,4 +8,4 @@ app-icon.png
 *.log
 
 # Extension source: its own repository. See docs/plans/2026-12-04-extensions.md.
-extensions/
+/extensions/

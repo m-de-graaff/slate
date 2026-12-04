@@ -808,6 +808,25 @@ mod tests {
         assert!(matches!(read_marketplace(&tampered), Err(ExtError::BadManifest(_))));
     }
 
+    /// The packages `pnpm run pack` builds in the `extensions` folder, where that folder is
+    /// checked out and built. It is its own repository, so elsewhere this checks nothing.
+    #[test]
+    fn the_packages_built_from_the_extensions_folder_are_accepted() {
+        let dist = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../extensions/dist");
+        let Ok(market) = std::fs::read(dist.join("marketplace.slate")) else { return };
+        let packages = read_marketplace(&market).unwrap();
+        assert!(!packages.is_empty());
+        let conn = conn();
+        for package in &packages {
+            let alone = std::fs::read(dist.join(format!("{}.slate", package.manifest.id))).unwrap();
+            assert_eq!(read_package(&alone).unwrap().sha256, package.sha256);
+            install(&conn, package, "file", 1).unwrap();
+        }
+        let finder = get(&conn, "script-finder").unwrap().expect("Script Finder is in the marketplace");
+        assert!(finder.manifest.provides.iter().any(|kind| kind == "scripts"));
+        assert!(file(&conn, "script-finder", "background.js").unwrap().is_some());
+    }
+
     #[test]
     fn files_are_never_served_as_something_unexpected() {
         assert_eq!(content_type("a/b.HTML"), "text/html; charset=utf-8");

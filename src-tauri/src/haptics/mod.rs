@@ -806,34 +806,26 @@ fn page_of(app: &AppHandle, video: Option<i64>, tab: Option<u32>) -> Option<Stri
     }
 }
 
-/// Scripts online for library video `video`, or the page in tab `tab`, if the user has
-/// turned looking online on.
+/// What an extension that finds scripts is asked with: the title of library video `video` or
+/// of the page in tab `tab`, and the video's page.
+#[derive(Serialize)]
+pub struct ScriptTarget {
+    pub title: Option<String>,
+    pub page: Option<String>,
+}
+
 #[tauri::command]
-pub async fn script_lookup(app: AppHandle, video: Option<i64>, tab: Option<u32>) -> CmdResult<Vec<online::Found>> {
-    if !load_prefs(&app.state::<AppState>()).online {
-        return Ok(Vec::new());
-    }
-    let Some(title) = title_of(&app, video, tab)? else { return Ok(Vec::new()) };
-    let page = page_of(&app, video, tab);
-    let proxy_url = app.state::<crate::net::Net>().proxy_url();
-    tauri::async_runtime::spawn_blocking(move || {
-        let ero = eroscripts_session(&app);
-        sync_index(&app);
-        let found = app.state::<Haptics>().online.lookup(&proxy_url, ero.as_ref(), &title, page.as_deref(), true);
-        sync_index(&app);
-        found
-    })
-    .await
-        .map_err(|e| AppError::Internal(e.to_string()))?
-        .map(|found| found.as_ref().clone())
-        .map_err(|_| AppError::UpdateFailed)
+pub fn script_target(app: AppHandle, video: Option<i64>, tab: Option<u32>) -> CmdResult<ScriptTarget> {
+    Ok(ScriptTarget { title: title_of(&app, video, tab)?, page: page_of(&app, video, tab) })
 }
 
 /// Opens a match found online in a new tab, and takes the next script downloaded there for
 /// library video `video` or the page in tab `tab`.
 #[tauri::command]
 pub fn script_open_found(app: AppHandle, url: String, video: Option<i64>, tab: Option<u32>) -> CmdResult<u32> {
-    if !online::is_faptap_video(&url) && !online::is_eroscripts_topic(&url) {
+    // The address comes from an extension that finds scripts, on a site it may reach (the
+    // app's window checks that); here only that it is a web page and nothing else.
+    if !url.starts_with("https://") || url.len() > 2000 || url.chars().any(|c| c.is_control() || c.is_whitespace()) {
         return Err(AppError::InvalidAddress);
     }
     let target = target_of(&app, video, tab)?;
@@ -849,40 +841,22 @@ fn target_of(app: &AppHandle, video: Option<i64>, tab: Option<u32>) -> CmdResult
     }
 }
 
-/// Fetches the script of EroScripts topic `url` with the user's sign-in and attaches it to
-/// library video `video` or the page in tab `tab`. Ok(false) if it could not be fetched (signed
-/// out, a paid script, one kept on another site): then the topic is opened instead, with
-/// `script_open_found`. The reason is kept for settings to show.
-#[tauri::command]
-pub async fn script_apply_found(app: AppHandle, url: String, video: Option<i64>, tab: Option<u32>) -> CmdResult<bool> {
-    if !online::is_eroscripts_topic(&url) {
+/// Attaches a script an extension fetched (`name`, `text`) to library video `video` or the
+/// page in tab `tab`. Kept in the vault's scripts too, so it outlives the page it was found
+/// for. False if it is not a script.
+#[tauri::command(async)]
+pub fn script_attach_fetched(app: AppHandle, video: Option<i64>, tab: Option<u32>, name: String, text: String) -> CmdResult<bool> {
+    // The same ceiling as a script read from a site.
+    if text.len() > 16 * 1024 * 1024 {
         return Ok(false);
     }
     let target = target_of(&app, video, tab)?;
-    let title = title_of(&app, video, tab)?.unwrap_or_default();
-    let proxy_url = app.state::<crate::net::Net>().proxy_url();
-    tauri::async_runtime::spawn_blocking(move || {
-        let Some(session) = eroscripts_session(&app) else { return false };
-        let haptics = app.state::<Haptics>();
-        let online = &haptics.online;
-        match online.fetch_eroscripts(&proxy_url, &session, &url, &title) {
-            Ok((name, text)) => {
-                // Kept in the vault's scripts too, so it outlives the page it was found for.
-                let page = match &target {
-                    Target::Page { url, .. } => Some(url.clone()),
-                    Target::Video(_) => None,
-                };
-                keep_quietly(&app, &name, page.as_deref(), &text);
-                attach_to(&app, &target, &name, &text)
-            }
-            Err(e) => {
-                online.note_eroscripts(format!("could not fetch the script ({e})"));
-                false
-            }
-        }
-    })
-    .await
-    .map_err(|e| AppError::Internal(e.to_string()))
+    let page = match &target {
+        Target::Page { url, .. } => Some(url.clone()),
+        Target::Video(_) => None,
+    };
+    keep_quietly(&app, &name, page.as_deref(), &text);
+    Ok(attach_to(&app, &target, &name, &text))
 }
 
 /// Reads the script index from the profile the first time, and keeps what lookups have added

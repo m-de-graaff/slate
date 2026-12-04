@@ -1,6 +1,7 @@
 # Extensions: design
 
-Status: design, not built. Revised once after an audit (2026-12-04).
+Status: steps 1 and 2 are built on the `extensions` branch (2026-12-05); see "What is built"
+at the end. Steps 3 to 8 are not. Revised once after an audit (2026-12-04).
 
 ## What the user asked for
 
@@ -93,7 +94,7 @@ Shown and approved on install. An update that asks for more is approved again.
 | Permission | Gives | First needed |
 |---|---|---|
 | `net:<host>` | Fetch from that site, through Slate's proxy and DNS | Script Finder |
-| `cookies:<host>` | Read that site's sign-in cookies | Script Finder |
+| `cookies:<host>` | Send requests as the user on that site, and learn its cookies' names (never their values) | Script Finder |
 | `storage` | The extension's own encrypted storage | Script Finder |
 | `video-clock` | Time and paused state of the video playing in a tab or the player | Sync |
 | `bluetooth` | Talk to Bluetooth devices the user picks | Sync |
@@ -107,6 +108,39 @@ Shown and approved on install. An update that asks for more is approved again.
 into remote pages. It is limited to listed sites, the script may only message its own
 extension, and the install screen names it in plain words. It gets its own design in step 5.
 Sync uses the narrower `video-clock` instead so it needs no page script at all.
+
+## Extensions that need each other
+
+Today's features lean on each other (Sync plays scripts attached to Library videos, Downloads
+saves into Library, Script Finder hands scripts to Sync), so extensions must be able to.
+
+- `needs` in the manifest lists the extensions that must be installed first. Installing
+  without them is refused; removing one that another needs is refused.
+- A background page offers things by name (`slate.provide`). Another extension may call them
+  (`slate.call`) only if it lists the offering one under `needs`, which the user saw on install.
+- `provides` lists what an extension offers to Slate itself, by kind. The first kind is
+  `scripts`: find scripts for a title, fetch one, say which sites are reachable. Slate asks
+  every running provider. When Sync becomes an extension it asks the same way.
+
+## Parity: nothing is lost by moving
+
+A feature's Rust code is deleted only when all of these hold, and the step's verification
+note records them:
+
+1. A list of what the feature does today exists, written before the move, from its code,
+   its tests and its screens.
+2. Every existing test of the moved code is ported and passes against the extension. A test
+   that cannot be ported is named, with the reason.
+3. The app's self-test (`SLATE_SELFTEST=1`) starts the built extension in its real frame.
+4. Each item of the list is checked in the running app, or marked as not checked.
+
+## Data that is already there
+
+Moving a feature must not strand what a profile holds. Library videos, playlists, attached
+and kept scripts stay in their tables; the building block an extension gets (`media`, and a
+scripts block for Sync) reads those tables, so nothing is copied or converted. What is only
+a cache may be dropped: the index of scripts seen online is rebuilt by Script Finder in its
+own storage, and the old table is left unread.
 
 ## Authenticity
 
@@ -151,3 +185,52 @@ Each ships on its own.
 - **The sandbox may not hold on WebView2.** The spike is first for that reason.
 - **Rewrites lose behaviour.** Each move ports the existing tests before the Rust is deleted.
 - **The manifest is fixed before the phone's needs are known.** Hence the format version.
+
+## What is built (2026-12-05)
+
+**Step 1, the platform.**
+
+- `core/src/extensions.rs`: packages, manifests, permissions, storage, `marketplace.slate`
+  reading; in the profile's encrypted database.
+- `src-tauri/src/extensions/`: the `ext` scheme, the commands, and the checked calls
+  (`storage.*`, `net.fetch`, `cookies.names`, `tabs.open`). Redirects are followed hop by
+  hop so each is checked.
+- `src/extensions/`: the frame, the message host, Settings → Extensions (install from a
+  file with the permissions shown first, switch off, remove), and the sidebar area.
+- `extensions/` (its own repository): the API types, `pack.mjs`, Script Finder.
+
+**Step 2, Script Finder.** `online.rs` and `matching.rs` ported to TypeScript with all 27 of
+their tests (4 adapted: sign-in is told by cookie name, threads became tasks, "no proxy"
+became a failing fetch). The built-in `script_lookup` and `script_apply_found` commands and
+the code only they used are gone; `script_target` and `script_attach_fetched` take their
+place. The player and the sync bar look the same.
+
+**The sandbox, measured in the running app** (the self-test's probe extension):
+
+- Its frame has no origin. The parent window, `localStorage`, cookies, popups, `eval` and
+  inline scripts are all refused.
+- Requests, images, sockets and beacons it starts itself never leave; nothing arrived at
+  the test server.
+- **Tauri puts its command object into every frame, the sandboxed one too.** No command got
+  through: the page's policy refuses the request, and Tauri refuses a caller that is not the
+  app's own page. The fallback of a webview per extension was not needed. This rests on
+  Tauri's own check as well as ours; the self-test would show a regression.
+- The API refuses every call the probe had no permission for.
+
+**Known gaps.**
+
+- A frame can still navigate itself. Every tab's and frame's traffic goes to a dead proxy,
+  so that reaches nothing on the internet, but Chromium does not proxy loopback addresses:
+  a page can make one request, carrying what it likes in the address, to a program
+  listening on this computer.
+- EroScripts' script files are fetched from `/uploads/short-url/…`, which redirects. If the
+  forum sends that to another host (a file store), the fetch is refused, because Script
+  Finder has no permission for it, and the user gets the topic opened instead, as when a
+  fetch failed before. Not checked: it needs a signed-in account.
+- Parity items 1 and 4 above were not done for step 2: there is no written list, and the
+  lookup was not exercised against the real sites in the running app.
+- Esc does not leave an extension's view while the keyboard focus is inside its frame.
+- Page marks still use the trimmed Rust `online.rs`, with the old "online" switch, until
+  step 5. The index of scripts seen is therefore kept twice.
+- The extension settings frame shows sign-in state and index size, not the background
+  page's last note.
