@@ -1,6 +1,6 @@
 # Visual clarity pass
 
-Status: done. Steps 1 to 3 are built, tested and checked in the preview on 2026-12-05.
+Status: done on 2026-12-05. Steps 1 to 3 are built, tested and checked in the preview; step 4's wording was read and needs no change.
 
 ## What was wrong
 
