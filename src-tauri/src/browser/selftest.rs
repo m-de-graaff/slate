@@ -934,6 +934,23 @@ pub fn run(app: AppHandle) {
     report.check("profile created", state.create_profile(passcode).is_ok(), "");
     lockwatch::lock_app(&app, false);
     report.check("profile unlocks", state.unlock(passcode).is_ok(), "");
+    // The launch screen's way in: pick a tile, then that profile's passcode; or the plus tile.
+    lockwatch::lock_app(&app, false);
+    let listed = state.profiles().unwrap_or_default();
+    report.check("the launch screen lists the one profile", listed.len() == 1, format!("{}", listed.len()));
+    let first = listed.first().cloned().unwrap_or_default();
+    report.check("a picked profile refuses another passcode", state.unlock_profile(&first, "not-its-passcode").is_err(), "");
+    let opened = state.unlock_profile(&first, passcode);
+    report.check("a picked profile opens with its passcode", opened.as_ref().is_ok_and(|p| p.id == first && !p.ephemeral), "");
+    lockwatch::lock_app(&app, false);
+    report.check("the plus tile refuses a passcode already in use", state.create_and_open(passcode).is_err(), "");
+    let made = state.create_and_open("selftest-second");
+    report.check("the plus tile makes a profile and opens it", made.as_ref().is_ok_and(|p| p.id != first), "");
+    let second = made.map(|p| p.id).unwrap_or_default();
+    report.check("a new profile is listed after the older one", state.profiles().unwrap_or_default() == [first.clone(), second.clone()], "");
+    let _ = state.delete_current_profile("selftest-second");
+    report.check("the deleted profile leaves the list", state.profiles().unwrap_or_default() == [first], "");
+    report.check("profile unlocks after the launch checks", state.unlock(passcode).is_ok(), "");
     // As the browser screen does on opening: until this has run, a save leaves the tab list alone.
     let _ = browser::restore_session(&app);
     let login =browser::open_tab(&app, Some(&format!("{base}/login")), true).unwrap_or(0);
