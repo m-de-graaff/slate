@@ -16,6 +16,8 @@ export default function HapticsSettings() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [saved, setSaved] = useState("");
+  const [folder, setFolder] = useState("");
+  const [count, setCount] = useState<number | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -26,6 +28,8 @@ export default function HapticsSettings() {
         setStatus(status);
         setPrefs(prefs);
         setAddress(prefs.address);
+        setFolder(prefs.folder);
+        if (prefs.folder) void hapticsApi.folderCount().then((n) => !cancelled && setCount(n));
       })
       .catch((e) => !cancelled && setError(errorMessage(e)));
     return () => {
@@ -70,6 +74,14 @@ export default function HapticsSettings() {
     } catch (e) {
       setError(errorMessage(e));
     }
+  }
+
+  async function saveFolder(event: FormEvent) {
+    event.preventDefault();
+    if (!prefs) return;
+    setCount(null);
+    await savePrefs({ ...prefs, folder: folder.trim() });
+    if (folder.trim()) setCount(await hapticsApi.folderCount());
   }
 
   if (!status || !prefs) return error ? <p className="error">{error}</p> : null;
@@ -136,6 +148,33 @@ export default function HapticsSettings() {
           )}
         </section>
       )}
+
+      <section aria-labelledby="script-folder">
+        <h2 id="script-folder">Your scripts</h2>
+        <p className="note">
+          A folder of <code>.funscript</code> files on this computer. Slate looks through it by name and offers the script that fits
+          the video you watch. Nothing is looked up online.
+        </p>
+        <form className="haptics-connect" onSubmit={(e) => void saveFolder(e)}>
+          <label htmlFor="script-folder-path">Folder</label>
+          <div className="row">
+            <input
+              id="script-folder-path"
+              type="text"
+              spellCheck={false}
+              placeholder="D:\Scripts"
+              value={folder}
+              onChange={(e) => setFolder(e.target.value)}
+            />
+            <button type="submit" disabled={folder.trim() === prefs.folder}>
+              Save
+            </button>
+          </div>
+        </form>
+        {prefs.folder && count !== null && (
+          <p className="note">{count === 0 ? "No scripts found there. Check the folder." : `${count} ${count === 1 ? "script" : "scripts"} found.`}</p>
+        )}
+      </section>
 
       <section aria-labelledby="haptic-feel">
         <h2 id="haptic-feel">Feel</h2>

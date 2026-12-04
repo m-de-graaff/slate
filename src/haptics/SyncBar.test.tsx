@@ -4,7 +4,7 @@ import { beforeEach, expect, test, vi } from "vitest";
 import SyncBar from "./SyncBar";
 import { hapticsApi, type TabSync } from "./api";
 
-vi.mock("./api", () => ({ hapticsApi: { tabAttach: vi.fn(), tabDetach: vi.fn() } }));
+vi.mock("./api", () => ({ hapticsApi: { tabAttach: vi.fn(), tabDetach: vi.fn(), suggest: vi.fn(), tabAttachFound: vi.fn() } }));
 
 const api = vi.mocked(hapticsApi);
 const none: TabSync = { script: null, following: false, video: null, connected: true };
@@ -15,10 +15,13 @@ const synced: TabSync = {
   connected: true,
 };
 
-beforeEach(() => vi.clearAllMocks());
+beforeEach(() => {
+  vi.clearAllMocks();
+  api.suggest.mockResolvedValue(null);
+});
 
 const bar = (sync: TabSync, onChange = vi.fn(), onSettings = vi.fn()) =>
-  render(<SyncBar tab={5} sync={sync} onChange={onChange} onSettings={onSettings} onClose={() => {}} />);
+  render(<SyncBar tab={5} page="https://v.example/1" sync={sync} onChange={onChange} onSettings={onSettings} onClose={() => {}} />);
 
 test("a followed page says which script plays and where the video is", () => {
   bar(synced);
@@ -49,4 +52,16 @@ test("removing forgets the page's script, and with no device it offers to connec
   expect(onChange).toHaveBeenCalledWith(none);
   await userEvent.click(screen.getByRole("button", { name: "Connect a device" }));
   expect(onSettings).toHaveBeenCalled();
+});
+
+test("a script in the user's folder that fits the page is offered and used", async () => {
+  const onChange = vi.fn();
+  api.suggest.mockResolvedValue({ path: "D:\\Scripts\\scene.funscript", name: "scene.funscript", score: 0.8 });
+  api.tabAttachFound.mockResolvedValue(synced);
+  bar(none, onChange);
+  expect(await screen.findByText("scene.funscript")).toBeInTheDocument();
+  expect(api.suggest).toHaveBeenCalledWith({ tab: 5 });
+  await userEvent.click(screen.getByRole("button", { name: "Use it" }));
+  expect(api.tabAttachFound).toHaveBeenCalledWith(5, "D:\\Scripts\\scene.funscript");
+  expect(onChange).toHaveBeenCalledWith(synced);
 });

@@ -12,7 +12,10 @@ export type HapticDevice = {
 
 export type HapticStatus = { connected: boolean; server: string; devices: HapticDevice[]; error: string | null };
 
-export type HapticPrefs = { address: string; offset_ms: number; low: number; high: number };
+export type HapticPrefs = { address: string; offset_ms: number; low: number; high: number; folder: string };
+
+/** A script in the user's own folder whose name fits a video. */
+export type Suggestion = { path: string; name: string; score: number };
 
 export type Attached = { video: number; name: string; actions: number; duration_ms: number };
 
@@ -40,6 +43,12 @@ export const hapticsApi = {
   /** The player opened `video` (or closed with null). True if it has a script. */
   load: (video: number | null) => invoke<boolean>("haptics_load", { video }),
   clock: (timeMs: number, playing: boolean, rate: number) => invoke<void>("haptics_clock", { timeMs, playing, rate }),
+  folderCount: () => invoke<number>("scripts_folder_count"),
+  /** The best script in the user's folder for a library video or a tab's page. */
+  suggest: (target: { video: number } | { tab: number }) =>
+    invoke<Suggestion | null>("script_suggest", { video: "video" in target ? target.video : null, tab: "tab" in target ? target.tab : null }),
+  attachFound: (video: number, path: string) => invoke<Attached | null>("script_attach_found", { video, path }),
+  tabAttachFound: (tab: number, path: string) => invoke<TabSync>("haptics_tab_attach_found", { tab, path }),
   make: (video: number) => invoke<MakeStatus>("script_make", { video }),
   makeStatus: () => invoke<MakeStatus | null>("script_make_status"),
   makeCancel: () => invoke<void>("script_make_cancel"),

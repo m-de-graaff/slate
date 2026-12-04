@@ -255,6 +255,7 @@ export default function Browser({ profile, onProfileChange, onLocked }: Props) {
         {syncOpen && view === "page" && activeId !== null && (
           <SyncBar
             tab={activeId}
+            page={activeUrl}
             sync={sync}
             onChange={setSync}
             onSettings={() => toggle("settings")}

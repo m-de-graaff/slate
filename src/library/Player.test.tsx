@@ -20,6 +20,8 @@ vi.mock("../haptics/api", () => ({
     make: vi.fn(),
     makeStatus: vi.fn(),
     makeCancel: vi.fn(),
+    suggest: vi.fn(),
+    attachFound: vi.fn(),
   },
 }));
 
@@ -47,6 +49,7 @@ beforeEach(() => {
   haptics.clock.mockResolvedValue();
   haptics.detach.mockResolvedValue();
   haptics.makeStatus.mockResolvedValue(null);
+  haptics.suggest.mockResolvedValue(null);
 });
 
 test("plays the video from the app's media scheme and describes it", async () => {
@@ -160,4 +163,16 @@ test("a script that could not be made says why", async () => {
   render(<Player queue={[1]} index={0} onIndex={() => {}} onClose={() => {}} onOpenPage={() => {}} />);
   await userEvent.click(await screen.findByRole("button", { name: "Make one" }));
   expect(await screen.findByText("No clear up-and-down movement was found in this video.", {}, { timeout: 3000 })).toBeInTheDocument();
+});
+
+test("a script in the user's folder that fits the video is offered and used", async () => {
+  haptics.suggest.mockResolvedValue({ path: "D:\\Scripts\\first.funscript", name: "first.funscript", score: 0.9 });
+  haptics.attachFound.mockResolvedValue({ video: 1, name: "first.funscript", actions: 50, duration_ms: 60_000 });
+  render(<Player queue={[1]} index={0} onIndex={() => {}} onClose={() => {}} onOpenPage={() => {}} />);
+  expect(await screen.findByText("first.funscript")).toBeInTheDocument();
+  expect(haptics.suggest).toHaveBeenCalledWith({ video: 1 });
+  await userEvent.click(screen.getByRole("button", { name: "Use it" }));
+  expect(haptics.attachFound).toHaveBeenCalledWith(1, "D:\\Scripts\\first.funscript");
+  expect(await screen.findByText("Synced to", { exact: false })).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Remove" })).toBeInTheDocument();
 });

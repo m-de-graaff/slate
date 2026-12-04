@@ -716,6 +716,11 @@ pub fn video_clock(app: &AppHandle, id: u32, done: impl FnOnce(Option<VideoClock
     on_main(app, move || engine::video_clock(id, done));
 }
 
+/// The title of the page tab `id` shows, if it is open.
+pub fn tab_title(app: &AppHandle, id: u32) -> Option<String> {
+    app.state::<Browser>().with_list(|list| list.get(id).map(|tab| tab.title.clone()))
+}
+
 /// The address tab `id` shows, if it is open.
 pub fn tab_url(app: &AppHandle, id: u32) -> Option<String> {
     app.state::<Browser>().with_list(|list| list.get(id).map(|tab| tab.url.clone()))

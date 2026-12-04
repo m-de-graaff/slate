@@ -476,6 +476,28 @@ fn capture_checks(app: &AppHandle, report: &mut Report, port: u16) {
         format!("{made:?}"),
     );
 
+    // A script in the user's own folder is found by the video's title and attached.
+    let folder = browser.data_root().join("selftest-scripts");
+    let _ = fs::create_dir_all(folder.join("nested"));
+    let _ = fs::write(folder.join("nested").join("Selftest Clip.funscript"), r#"{"actions":[{"at":0,"pos":0},{"at":400,"pos":100}]}"#);
+    let _ = fs::write(folder.join("Unrelated Scene.funscript"), r#"{"actions":[{"at":0,"pos":0}]}"#);
+    let prefs = crate::haptics::Prefs { folder: folder.display().to_string(), ..Default::default() };
+    let _ = crate::haptics::haptics_set_prefs(app.state(), app.state::<AppState>(), prefs);
+    let suggested = tauri::async_runtime::block_on(crate::haptics::script_suggest(app.clone(), Some(clip), None));
+    let name = suggested.as_ref().ok().and_then(|s| s.as_ref().map(|s| s.name.clone()));
+    report.check("a script in the user's folder is found by the video's title", name.as_deref() == Some("Selftest Clip.funscript"), format!("{name:?}"));
+    let path = suggested.ok().flatten().map(|s| s.path).unwrap_or_default();
+    let used = crate::haptics::script_attach_found(app.clone(), app.state::<AppState>(), clip, path);
+    report.check(
+        "the found script is attached to the video",
+        used.as_ref().is_ok_and(|a| a.as_ref().is_some_and(|a| a.actions == 2)),
+        format!("{:?}", used.map_err(|e| e.to_string())),
+    );
+    let outside = crate::haptics::script_attach_found(app.clone(), app.state::<AppState>(), clip, browser.data_root().join("settings.json").display().to_string());
+    report.check("a file outside the folder is never read", matches!(outside, Ok(None)), format!("{:?}", outside.map_err(|e| e.to_string())));
+    let _ = crate::haptics::haptics_set_prefs(app.state(), app.state::<AppState>(), crate::haptics::Prefs::default());
+    let _ = fs::remove_dir_all(&folder);
+
     // Real playback in the app's window: load, seek to 5 s, and have a picture there.
     crate::library::NOTES.lock().unwrap_or_else(|p| p.into_inner()).clear();
     let script = format!(

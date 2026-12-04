@@ -5,11 +5,19 @@ import HapticsSettings from "./HapticsSettings";
 import { hapticsApi, type HapticStatus } from "./api";
 
 vi.mock("./api", () => ({
-  hapticsApi: { status: vi.fn(), connect: vi.fn(), disconnect: vi.fn(), scan: vi.fn(), setPrefs: vi.fn(), test: vi.fn() },
+  hapticsApi: {
+    status: vi.fn(),
+    connect: vi.fn(),
+    disconnect: vi.fn(),
+    scan: vi.fn(),
+    setPrefs: vi.fn(),
+    test: vi.fn(),
+    folderCount: vi.fn(),
+  },
 }));
 
 const api = vi.mocked(hapticsApi);
-const prefs = { address: "ws://127.0.0.1:12345", offset_ms: 0, low: 0, high: 100 };
+const prefs = { address: "ws://127.0.0.1:12345", offset_ms: 0, low: 0, high: 100, folder: "" };
 const off: HapticStatus = { connected: false, server: "", devices: [], error: null };
 
 beforeEach(() => {
@@ -43,4 +51,14 @@ test("once connected, devices are listed with what they do and can be tested", a
   expect(screen.getByText("vibrate, constrict")).toBeInTheDocument();
   await userEvent.click(screen.getAllByRole("button", { name: "Test" })[1]);
   expect(api.test).toHaveBeenCalledWith(1);
+});
+
+test("a folder of scripts is saved and says how many it holds", async () => {
+  api.setPrefs.mockImplementation(async (next) => next);
+  api.folderCount.mockResolvedValue(12);
+  render(<HapticsSettings />);
+  await userEvent.type(await screen.findByLabelText("Folder"), "D:\Scripts");
+  await userEvent.click(screen.getByRole("button", { name: "Save" }));
+  expect(api.setPrefs).toHaveBeenCalledWith({ ...prefs, folder: "D:\Scripts" });
+  expect(await screen.findByText("12 scripts found.")).toBeInTheDocument();
 });

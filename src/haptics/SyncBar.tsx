@@ -1,11 +1,13 @@
-import { useRef, useState, type ChangeEvent } from "react";
+import { useEffect, useRef, useState, type ChangeEvent } from "react";
 import { errorMessage } from "../api";
 import Icon from "../Icon";
 import { formatDuration } from "../library/api";
-import { hapticsApi, type TabSync } from "./api";
+import { hapticsApi, type Suggestion, type TabSync } from "./api";
 
 type Props = {
   tab: number;
+  /** The tab's address: a new page may fit another script. */
+  page: string;
   sync: TabSync | null;
   onChange: (sync: TabSync) => void;
   onSettings: () => void;
@@ -19,9 +21,34 @@ function videoText(sync: TabSync): string {
 }
 
 /** Under the toolbar: the script a device plays with the video in the tab. */
-export default function SyncBar({ tab, sync, onChange, onSettings, onClose }: Props) {
+export default function SyncBar({ tab, page, sync, onChange, onSettings, onClose }: Props) {
   const fileRef = useRef<HTMLInputElement>(null);
   const [error, setError] = useState("");
+  // Without a script, one from the user's folder whose name fits the page's title.
+  const [found, setFound] = useState<Suggestion | null>(null);
+  const hasScript = Boolean(sync?.script);
+  useEffect(() => {
+    setFound(null);
+    if (hasScript) return;
+    let cancelled = false;
+    void hapticsApi
+      .suggest({ tab })
+      .then((s) => !cancelled && setFound(s))
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [tab, hasScript, page]);
+
+  async function useFound() {
+    if (!found) return;
+    setError("");
+    try {
+      onChange(await hapticsApi.tabAttachFound(tab, found.path));
+    } catch (e) {
+      setError(errorMessage(e));
+    }
+  }
 
   async function add(event: ChangeEvent<HTMLInputElement>) {
     const file = event.target.files?.[0];
@@ -57,6 +84,10 @@ export default function SyncBar({ tab, sync, onChange, onSettings, onClose }: Pr
           <span className="muted"> · {sync.script.actions} moves</span>
           {status && <span className="muted"> · {status}</span>}
         </span>
+      ) : found ? (
+        <span className="sync-text">
+          Found in your folder: <strong>{found.name}</strong>
+        </span>
       ) : (
         <span className="sync-text muted">No script for this page. The device follows the biggest video on it.</span>
       )}
@@ -75,9 +106,16 @@ export default function SyncBar({ tab, sync, onChange, onSettings, onClose }: Pr
           </button>
         </>
       ) : (
-        <button type="button" className="small" onClick={() => fileRef.current?.click()}>
-          Add a script…
-        </button>
+        <>
+          {found && (
+            <button type="button" className="small" onClick={() => void useFound()}>
+              Use it
+            </button>
+          )}
+          <button type="button" className={found ? "ghost small" : "small"} onClick={() => fileRef.current?.click()}>
+            Add a script…
+          </button>
+        </>
       )}
       {error && (
         <span className="error" role="alert">

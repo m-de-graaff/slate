@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type ChangeEvent, type FormEvent } from "react";
 import { errorMessage } from "../api";
 import { formatBytes } from "../capture/api";
-import { hapticsApi, type Attached, type MakeStatus } from "../haptics/api";
+import { hapticsApi, type Attached, type MakeStatus, type Suggestion } from "../haptics/api";
 import Icon from "../Icon";
 import { formatDuration, libraryApi, posterUrl, videoUrl, type Video } from "./api";
 
@@ -59,6 +59,41 @@ export default function Player({ queue, index, onIndex, onClose, onOpenPage }: P
       cancelled = true;
     };
   }, [queue, index]);
+
+  // Without a script, one from the user's folder whose name fits.
+  const [found, setFound] = useState<Suggestion | null>(null);
+  const currentId = queue[index];
+  const hasScript = script !== null;
+  useEffect(() => {
+    setFound(null);
+    if (currentId === undefined || hasScript) return;
+    let cancelled = false;
+    void hapticsApi
+      .suggest({ video: currentId })
+      .then((s) => !cancelled && setFound(s))
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [currentId, hasScript]);
+
+  async function useFound() {
+    if (!found || currentId === undefined) return;
+    setError("");
+    try {
+      const attached = await hapticsApi.attachFound(currentId, found.path);
+      if (!attached) {
+        setError("That file is not a funscript.");
+        return;
+      }
+      await hapticsApi.load(currentId);
+      setScript(attached);
+      const video = videoRef.current;
+      if (video) void hapticsApi.clock(video.currentTime * 1000, !video.paused, video.playbackRate);
+    } catch (e) {
+      setError(errorMessage(e));
+    }
+  }
 
   // A script being made for this video: asked about every second until it is finished.
   const [making, setMaking] = useState<MakeStatus | null>(null);
@@ -266,7 +301,18 @@ export default function Player({ queue, index, onIndex, onClose, onOpenPage }: P
                 </>
               ) : (
                 <>
-                  <span className="sync-text muted">No script for this video.</span>
+                  {found ? (
+                    <span className="sync-text">
+                      Found in your folder: <strong>{found.name}</strong>
+                    </span>
+                  ) : (
+                    <span className="sync-text muted">No script for this video.</span>
+                  )}
+                  {found && (
+                    <button type="button" className="small" onClick={() => void useFound()}>
+                      Use it
+                    </button>
+                  )}
                   <button type="button" className="ghost small" onClick={() => void makeScript()}>
                     Make one
                   </button>

@@ -120,6 +120,17 @@ the app cancels it.
 Limits: it follows visible up-and-down motion. A moving camera, cuts and off-screen action
 make it worse; a marked region or an AI model could improve on it later.
 
+### Your own script folder (built)
+
+A local stand-in for online lookup that sends nothing anywhere. In Settings → Sync the user
+names a folder of `.funscript` files.
+- Slate looks through it by file name, up to 8 folders deep and 50,000 files. What it finds
+  is kept in memory for 30 seconds and forgotten on lock.
+- Names are compared with video and page titles as sets of meaningful words, dropping words
+  like "1080p", "mp4" and "the". A pair needs at least two words in common.
+- The best fit is offered in the player and in the sync bar as "Found in your folder".
+- Only files the folder holds can be attached: the command reads nothing outside it.
+
 ## Open questions for the user
 
 1. Which script sites do you use? Do you have accounts there, and should Slate use them?

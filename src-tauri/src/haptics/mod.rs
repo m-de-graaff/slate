@@ -3,6 +3,7 @@
 //! `docs/plans/2026-12-04-device-sync.md`.
 
 pub mod buttplug;
+pub mod folder;
 pub mod make;
 
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -32,11 +33,13 @@ pub struct Prefs {
     /// The part of the full stroke (or intensity) used, 0 to 100.
     pub low: u8,
     pub high: u8,
+    /// A folder of the user's own scripts, searched by name. Empty for none.
+    pub folder: String,
 }
 
 impl Default for Prefs {
     fn default() -> Self {
-        Self { address: "ws://127.0.0.1:12345".to_string(), offset_ms: 0, low: 0, high: 100 }
+        Self { address: "ws://127.0.0.1:12345".to_string(), offset_ms: 0, low: 0, high: 100, folder: String::new() }
     }
 }
 
@@ -90,6 +93,7 @@ pub struct Haptics {
     tab_clock: Mutex<Option<VideoClock>>,
     following: AtomicBool,
     making: make::Making,
+    folder: folder::Folder,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -108,6 +112,7 @@ impl Default for Haptics {
             tab_clock: Mutex::new(None),
             following: AtomicBool::new(false),
             making: make::Making::default(),
+            folder: folder::Folder::default(),
         }
     }
 }
@@ -130,6 +135,7 @@ impl Haptics {
     /// Stops every device and forgets the script and the connection. On lock and panic.
     pub fn shut(&self) {
         self.making.cancel();
+        self.folder.clear();
         *lock(&self.source) = Source::Nothing;
         *lock(&self.tab_clock) = None;
         *lock(&self.script) = None;
@@ -385,6 +391,7 @@ pub fn haptics_set_prefs(haptics: State<'_, Haptics>, state: State<'_, AppState>
         ..prefs
     };
     save_prefs(&state, &prefs)?;
+    haptics.folder.clear();
     *lock(&haptics.prefs) = prefs.clone();
     Ok(prefs)
 }
@@ -484,6 +491,56 @@ pub fn script_make_status(haptics: State<'_, Haptics>) -> Option<make::MakeStatu
 #[tauri::command]
 pub fn script_make_cancel(haptics: State<'_, Haptics>) {
     haptics.making.cancel();
+}
+
+/// How many scripts the user's folder holds.
+#[tauri::command]
+pub async fn scripts_folder_count(app: AppHandle) -> CmdResult<usize> {
+    let prefs = load_prefs(&app.state::<AppState>());
+    tauri::async_runtime::spawn_blocking(move || app.state::<Haptics>().folder.entries(&prefs.folder).len())
+        .await
+        .map_err(|e| AppError::Internal(e.to_string()))
+}
+
+/// The script in the user's folder that best fits library video `video`, or the page in tab
+/// `tab`, by name.
+#[tauri::command]
+pub async fn script_suggest(app: AppHandle, video: Option<i64>, tab: Option<u32>) -> CmdResult<Option<folder::Suggestion>> {
+    let state = app.state::<AppState>();
+    let prefs = load_prefs(&state);
+    if prefs.folder.trim().is_empty() {
+        return Ok(None);
+    }
+    let title = match (video, tab) {
+        (Some(video), _) => state.with_session(|session| Ok(slate_core::videos::get(session.db(), video)?))?.map(|v| v.title),
+        (None, Some(tab)) => crate::browser::tab_title(&app, tab),
+        (None, None) => None,
+    };
+    let Some(title) = title.filter(|t| !t.trim().is_empty()) else { return Ok(None) };
+    tauri::async_runtime::spawn_blocking(move || app.state::<Haptics>().folder.suggest(&prefs.folder, &title))
+        .await
+        .map_err(|e| AppError::Internal(e.to_string()))
+}
+
+fn read_found(app: &AppHandle, path: &str) -> Option<(String, String)> {
+    let prefs = load_prefs(&app.state::<AppState>());
+    app.state::<Haptics>().folder.read(&prefs.folder, path)
+}
+
+/// Attaches a script found in the user's folder to library video `video`.
+#[tauri::command]
+pub fn script_attach_found(app: AppHandle, state: State<'_, AppState>, video: i64, path: String) -> CmdResult<Option<Attached>> {
+    let Some((name, text)) = read_found(&app, &path) else { return Ok(None) };
+    script_attach(state, video, name, text)
+}
+
+/// Remembers a script found in the user's folder for the page in tab `tab`, and follows it.
+#[tauri::command]
+pub fn haptics_tab_attach_found(app: AppHandle, state: State<'_, AppState>, tab: u32, path: String) -> CmdResult<TabSync> {
+    let Some((name, text)) = read_found(&app, &path) else {
+        return Ok(tab_sync(&app.state::<Haptics>(), tab, None));
+    };
+    haptics_tab_attach(app, state, tab, name, text)
 }
 
 /// What the sync bar shows for a tab.
