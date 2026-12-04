@@ -600,7 +600,7 @@ button.small.danger { color: var(--danger); }
   color: var(--text-2); font-size: 10px; font-weight: 600; line-height: 1;
 }
 .extension-frame { display: block; width: 100%; height: 100%; border: 0; background: var(--bg); color-scheme: dark; }
-.extension-frame.fit { height: 240px; margin-top: 12px; border: 1px solid var(--border); border-radius: var(--radius); background: transparent; }
+.extension-frame.fit { height: 240px; margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--border); background: transparent; }
 .extension-frame.background { width: 0; height: 0; }
 .extension-list { list-style: none; margin: 16px 0 0; padding: 0; border: 1px solid var(--border); border-radius: var(--radius); }
 .extension-list > li { padding: 12px; }
