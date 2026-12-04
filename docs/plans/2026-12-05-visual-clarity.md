@@ -1,7 +1,6 @@
 # Visual clarity pass
 
-Status: steps 1 and 2 written, not yet checked on screen or by the test suites (the user asked for
-code only while they used the PC). Next: run the tests and look at each screen in the preview.
+Status: done. Steps 1 to 3 are built, tested and checked in the preview on 2026-12-05.
 
 ## What was wrong
 
@@ -31,7 +30,7 @@ The top bar says where you are.
 2. (Written) Library: the playlist list is a second side rail next to the app's own. Fold it into a
    row of filter chips above the grid ("All videos · Evenings · Long ones · + New playlist").
 3. (Written) Settings: its own name is no longer repeated in its menu, and the page starts
-   at the menu instead of centring in the space left. Still to decide on screen: a footer
-   band per card for its button, as Vercel does, which touches all six settings pages.
+   at the menu instead of centring in the space left. Seen on screen: the cards
+   already end in their button, so a footer band would add chrome, not clarity. Not done.
 4. Empty states: history, downloads and the library already have one; check their wording
    on screen.

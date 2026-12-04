@@ -198,7 +198,7 @@ fn make(app: &AppHandle, video: i64, region: Region, cancel: &AtomicBool, progre
     let mut cancelled = false;
     while stdout.read_exact(&mut frame).is_ok() {
         motion.push(&frame);
-        if motion.frames() % 24 == 0 {
+        if motion.frames().is_multiple_of(24) {
             progress((motion.frames() as f64 / expected).min(0.99) as f32);
             if cancel.load(Ordering::SeqCst) {
                 cancelled = true;

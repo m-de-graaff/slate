@@ -212,7 +212,7 @@ function AreaPicker({ video, hasThumb, area, onChange }: { video: number; hasThu
       onPointerMove={(event) => start.current && drag(event, false)}
       onPointerUp={(event) => drag(event, true)}
     >
-      {hasThumb ? <img src={posterUrl(video)} alt="" draggable={false} /> : <div className="make-area-blank" />}
+      {hasThumb ? <img src={posterUrl(video)} alt="" draggable={false} /> : <div className="make-area-blank">No still for this video: drag where the motion is</div>}
       {!whole && (
         <div
           className="make-area-box"
