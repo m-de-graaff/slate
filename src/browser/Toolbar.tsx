@@ -121,6 +121,7 @@ export default function Toolbar({
         <button
           type="button"
           aria-label="Back"
+          title="Back"
           disabled={!tab?.can_go_back}
           onClick={() => {
             onBrowse?.();
@@ -132,6 +133,7 @@ export default function Toolbar({
         <button
           type="button"
           aria-label="Forward"
+          title="Forward"
           disabled={!tab?.can_go_forward}
           onClick={() => {
             onBrowse?.();
@@ -141,13 +143,14 @@ export default function Toolbar({
           <Icon name="forward" />
         </button>
         {tab?.loading ? (
-          <button type="button" aria-label="Stop" onClick={() => void browserApi.stop(tab.id)}>
+          <button type="button" aria-label="Stop" title="Stop loading" onClick={() => void browserApi.stop(tab.id)}>
             <Icon name="close" />
           </button>
         ) : (
           <button
             type="button"
             aria-label="Reload"
+            title="Reload"
             disabled={!tab || tab.url === ""}
             onClick={() => {
               onBrowse?.();
@@ -192,6 +195,7 @@ export default function Toolbar({
         <button
           type="button"
           aria-label={bookmarked ? "Remove bookmark" : "Bookmark this page"}
+          title={bookmarked ? "Remove bookmark" : "Bookmark this page"}
           aria-pressed={bookmarked}
           disabled={!tab || tab.url === ""}
           onClick={onToggleBookmark}

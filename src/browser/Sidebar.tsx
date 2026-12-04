@@ -67,6 +67,7 @@ export default function Sidebar({
           type="button"
           className="icon-button"
           aria-label={collapsed ? "Expand sidebar" : "Collapse sidebar"}
+          title={collapsed ? "Expand sidebar" : "Collapse sidebar"}
           onClick={onToggleCollapsed}
         >
           <Icon name={collapsed ? "chevronsRight" : "chevronsLeft"} />
@@ -187,7 +188,7 @@ export default function Sidebar({
       )}
       <div className="sidebar-spacer" />
       {!collapsed && profileName && (
-        <div className="profile-chip" aria-hidden="true">
+        <div className="profile-chip" aria-hidden="true" title={ephemeral ? "The open profile. Ephemeral: nothing is kept" : "The open profile"}>
           <span className={ephemeral ? "profile-dot ephemeral" : "profile-dot"} />
           <span className="profile-name">{profileName}</span>
           {ephemeral && <span className="profile-tag">Ephemeral</span>}
