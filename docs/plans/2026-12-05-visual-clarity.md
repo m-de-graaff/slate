@@ -1,6 +1,6 @@
 # Visual clarity pass
 
-Status: step 1 written, not yet checked on screen or by the test suites (the user asked for
+Status: steps 1 and 2 written, not yet checked on screen or by the test suites (the user asked for
 code only while they used the PC). Next: run the tests and look at each screen in the preview.
 
 ## What was wrong
@@ -28,8 +28,9 @@ The top bar says where you are.
 ## Next steps
 
 1. (Written) Section header, Esc, and the removed back links.
-2. Library: the playlist list is a second side rail next to the app's own. Fold it into a
+2. (Written) Library: the playlist list is a second side rail next to the app's own. Fold it into a
    row of filter chips above the grid ("All videos · Evenings · Long ones · + New playlist").
 3. Settings: the side list becomes the only navigation; headings in the cards line up with
    it.
-4. Empty states: history, downloads and the library each say what will appear there and how.
+4. Empty states: history, downloads and the library already have one; check their wording
+   on screen.
