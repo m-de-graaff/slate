@@ -26,9 +26,59 @@ const DRIFT: usize = 36;
 /// Smaller movements than this, in pixels, are not strokes.
 const MIN_STROKE: f32 = 1.5;
 
+/// The part of the frame to follow, in frame pixels (0 to `SIZE`). Blocks whose centre lies
+/// inside count.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Region {
+    pub x: usize,
+    pub y: usize,
+    pub width: usize,
+    pub height: usize,
+}
+
+impl Region {
+    pub const WHOLE: Region = Region { x: 0, y: 0, width: SIZE, height: SIZE };
+
+    /// The blocks inside; the whole frame if none are (a region too small to hold a centre).
+    fn cells(&self) -> Vec<usize> {
+        let inside = |start: usize, length: usize, centre: usize| centre >= start && centre < start.saturating_add(length);
+        let cells: Vec<usize> = (0..CELLS)
+            .filter(|cell| {
+                let (bx, by) = (cell % BLOCKS, cell / BLOCKS);
+                inside(self.x, self.width, bx * BLOCK + BLOCK / 2) && inside(self.y, self.height, by * BLOCK + BLOCK / 2)
+            })
+            .collect();
+        if cells.is_empty() { (0..CELLS).collect() } else { cells }
+    }
+}
+
+impl Default for Region {
+    fn default() -> Self {
+        Region::WHOLE
+    }
+}
+
+/// How a made script is shaped from the motion, adjustable after tracking.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Tuning {
+    /// How far strokes reach, from 0 (all at 50) to 1 (the full local range).
+    pub strength: f32,
+    /// How large a reversal must be, as a share of the local range, to count as a stroke.
+    pub detail: f32,
+    /// Frames either side averaged when smoothing.
+    pub smoothness: usize,
+}
+
+impl Default for Tuning {
+    fn default() -> Self {
+        Tuning { strength: 1.0, detail: 0.3, smoothness: 1 }
+    }
+}
+
 /// Collects the vertical movement of every block, frame by frame.
 #[derive(Default)]
 pub struct Motion {
+    region: Region,
     previous: Option<Vec<u8>>,
     /// Per frame after the first: each block's vertical movement, in pixels (down is
     /// positive), or NaN where the block is too plain to tell.
@@ -36,6 +86,11 @@ pub struct Motion {
 }
 
 impl Motion {
+    /// Follows only what moves inside `region`.
+    pub fn with_region(region: Region) -> Self {
+        Motion { region, ..Motion::default() }
+    }
+
     /// Adds the next frame. Frames of the wrong size are ignored.
     pub fn push(&mut self, frame: &[u8]) {
         if frame.len() != SIZE * SIZE {
@@ -51,15 +106,29 @@ impl Motion {
         self.shifts.len() + usize::from(self.previous.is_some())
     }
 
-    /// The script: one action at every turn of the main movement.
-    pub fn script(&self) -> Vec<Action> {
-        let speed = region_speed(&self.shifts);
-        let position = positions(&speed);
-        turns(&position)
-            .into_iter()
-            .map(|(frame, pos)| Action { at: ((frame + 1) as f64 * 1000.0 / FPS).round() as u64, pos })
-            .collect()
+    /// The speed of the main movement in each frame after the first. The slow part: keep it to
+    /// shape the script again with other tuning.
+    pub fn signal(&self) -> Vec<f32> {
+        region_speed(&self.shifts, &self.region.cells())
     }
+
+    /// The script with the usual tuning: one action at every turn of the main movement.
+    pub fn script(&self) -> Vec<Action> {
+        shape(&self.signal(), Tuning::default())
+    }
+}
+
+/// The script for a motion `signal` (from [`Motion::signal`]) shaped by `tuning`. Fast.
+pub fn shape(signal: &[f32], tuning: Tuning) -> Vec<Action> {
+    let position = positions(signal, tuning.smoothness);
+    let strength = tuning.strength.clamp(0.0, 1.0);
+    turns(&position, tuning.detail.clamp(0.0, 1.0))
+        .into_iter()
+        .map(|(frame, pos)| Action {
+            at: ((frame + 1) as f64 * 1000.0 / FPS).round() as u64,
+            pos: (50.0 + (pos as f32 - 50.0) * strength).round().clamp(0.0, 100.0) as u8,
+        })
+        .collect()
 }
 
 fn sad(a: &[u8], ax: usize, ay: usize, b: &[u8], bx: usize, by: usize) -> u32 {
@@ -125,20 +194,23 @@ fn block_shifts(previous: &[u8], current: &[u8]) -> [f32; CELLS] {
     out
 }
 
-/// The speed of the main movement in each frame: per window, the mean of the blocks that move
-/// most, each turned to agree in direction with the one that moves most of all.
-fn region_speed(shifts: &[[f32; CELLS]]) -> Vec<f32> {
+/// The speed of the main movement in each frame: per window, the mean of the blocks among
+/// `cells` that move most, each turned to agree in direction with the one that moves most.
+fn region_speed(shifts: &[[f32; CELLS]], cells: &[usize]) -> Vec<f32> {
     let mut out = Vec::with_capacity(shifts.len());
     for window in shifts.chunks(WINDOW) {
         let value = |frame: &[f32; CELLS], cell: usize| if frame[cell].is_nan() { 0.0 } else { frame[cell] };
         let energy: Vec<f32> = (0..CELLS).map(|cell| window.iter().map(|f| value(f, cell).abs()).sum()).collect();
-        let (strongest, most) = energy.iter().copied().enumerate().fold((0, 0.0f32), |a, (i, e)| if e > a.1 { (i, e) } else { a });
+        let (strongest, most) =
+            cells.iter().map(|&cell| (cell, energy[cell])).fold((cells[0], 0.0f32), |a, (i, e)| if e > a.1 { (i, e) } else { a });
         // Less than a stroke's worth of movement in the whole window: nothing is happening.
         if most < MIN_STROKE * 2.0 {
             out.extend(std::iter::repeat_n(0.0, window.len()));
             continue;
         }
-        let chosen: Vec<(usize, f32)> = (0..CELLS)
+        let chosen: Vec<(usize, f32)> = cells
+            .iter()
+            .copied()
             .filter(|&cell| energy[cell] >= most * 0.5)
             .map(|cell| {
                 let agree: f32 = window.iter().map(|f| value(f, cell) * value(f, strongest)).sum();
@@ -158,8 +230,9 @@ fn mean_around(values: &[f32], i: usize, reach: usize) -> f32 {
     values[from..to].iter().sum::<f32>() / (to - from) as f32
 }
 
-/// Where the movement is, up being high: speed added up, without slow drift, lightly smoothed.
-fn positions(speed: &[f32]) -> Vec<f32> {
+/// Where the movement is, up being high: speed added up, without slow drift, smoothed over
+/// `smoothness` frames either side.
+fn positions(speed: &[f32], smoothness: usize) -> Vec<f32> {
     let mut place = 0.0f32;
     let raw: Vec<f32> = speed
         .iter()
@@ -169,7 +242,7 @@ fn positions(speed: &[f32]) -> Vec<f32> {
         })
         .collect();
     let steady: Vec<f32> = (0..raw.len()).map(|i| raw[i] - mean_around(&raw, i, DRIFT)).collect();
-    (0..steady.len()).map(|i| mean_around(&steady, i, 1)).collect()
+    (0..steady.len()).map(|i| mean_around(&steady, i, smoothness)).collect()
 }
 
 fn range_around(values: &[f32], i: usize) -> (f32, f32) {
@@ -177,14 +250,14 @@ fn range_around(values: &[f32], i: usize) -> (f32, f32) {
     values[from..to].iter().fold((f32::MAX, f32::MIN), |(lo, hi), v| (lo.min(*v), hi.max(*v)))
 }
 
-/// The turns: frames where the movement reverses by enough of its local range, each with a
-/// position from 0 to 100 within that range.
-fn turns(position: &[f32]) -> Vec<(usize, u8)> {
+/// The turns: frames where the movement reverses by at least `detail` of its local range, each
+/// with a position from 0 to 100 within that range.
+fn turns(position: &[f32], detail: f32) -> Vec<(usize, u8)> {
     let mut found: Vec<usize> = Vec::new();
     let (mut direction, mut extreme) = (0i8, 0usize);
     for i in 1..position.len() {
         let (lo, hi) = range_around(position, i);
-        let needed = ((hi - lo) * 0.3).max(MIN_STROKE);
+        let needed = ((hi - lo) * detail).max(MIN_STROKE);
         let (p, e) = (position[i], position[extreme]);
         match direction {
             0 if (p - position[0]).abs() > needed => {
@@ -310,6 +383,75 @@ mod tests {
         let top = inner.iter().find(|a| a.pos > 70).unwrap();
         let phase = top.at % 1000;
         assert!((650..=850).contains(&phase), "turns at the top of the movement, got {phase} in {script:?}");
+    }
+
+    /// Left half: `band` moved by `left`; right half: moved by `right`.
+    fn halves(background: &[u8], band: &[u8], left: f32, right: f32) -> Vec<u8> {
+        let (a, b) = (frame(background, band, left), frame(background, band, right));
+        let mut out = background.to_vec();
+        for y in 0..SIZE {
+            for x in 0..SIZE {
+                let i = y * SIZE + x;
+                // The band in `frame` covers columns 24..72; widen each half over its side.
+                let source = if x < SIZE / 2 { &a } else { &b };
+                let column = if x < SIZE / 2 { 24 + x / 2 } else { 48 + (x - SIZE / 2) / 2 };
+                out[i] = source[y * SIZE + column];
+            }
+        }
+        out
+    }
+
+    fn two_movements(region: Region) -> Vec<Action> {
+        let background = smooth(noise(7, SIZE * SIZE), SIZE);
+        let band = smooth(noise(8, SIZE * SIZE * 2), SIZE);
+        let mut motion = Motion::with_region(region);
+        // Six seconds: the left half strokes once a second, 8 px; the right half once every
+        // two seconds, 6 px.
+        for i in 0..(6.0 * FPS) as usize {
+            let t = i as f64 / FPS;
+            let left = (8.0 * (t * std::f64::consts::TAU).sin()) as f32;
+            let right = (6.0 * (t * std::f64::consts::PI).sin()) as f32;
+            motion.push(&halves(&background, &band, left, right));
+        }
+        motion.script()
+    }
+
+    #[test]
+    fn a_marked_region_follows_what_moves_there_not_what_moves_most() {
+        let whole = two_movements(Region::WHOLE);
+        assert!((10..=14).contains(&whole.len()), "the bigger, faster movement: {whole:?}");
+        let right = two_movements(Region { x: SIZE / 2, y: 0, width: SIZE / 2, height: SIZE });
+        assert!((4..=8).contains(&right.len()), "one turn a second on the right: {right:?}");
+    }
+
+    #[test]
+    fn a_region_with_no_block_inside_means_the_whole_frame() {
+        assert_eq!(Region { x: 0, y: 0, width: 2, height: 2 }.cells().len(), CELLS);
+        assert_eq!(Region { x: SIZE / 2, y: 0, width: SIZE / 2, height: SIZE }.cells().len(), CELLS / 2);
+    }
+
+    #[test]
+    fn tuning_reshapes_without_tracking_again() {
+        let background = smooth(noise(3, SIZE * SIZE), SIZE);
+        let band = smooth(noise(4, SIZE * SIZE * 2), SIZE);
+        let mut motion = Motion::default();
+        for i in 0..(6.0 * FPS) as usize {
+            let t = i as f64 / FPS;
+            // A big stroke a second, with a small wobble on top.
+            let offset = 8.0 * (t * std::f64::consts::TAU).sin() + 1.5 * (t * 5.0 * std::f64::consts::TAU).sin();
+            motion.push(&frame(&background, &band, offset as f32));
+        }
+        let signal = motion.signal();
+        let usual = shape(&signal, Tuning::default());
+        assert_eq!(usual, motion.script());
+        let half = shape(&signal, Tuning { strength: 0.5, ..Tuning::default() });
+        assert_eq!(half.len(), usual.len());
+        assert!(half.iter().all(|a| (25..=75).contains(&a.pos)), "half strength stays near the middle: {half:?}");
+        assert!(half.iter().any(|a| a.pos > 60), "but still moves: {half:?}");
+        let coarse = shape(&signal, Tuning { detail: 0.8, ..Tuning::default() });
+        let fine = shape(&signal, Tuning { detail: 0.05, ..Tuning::default() });
+        assert!(coarse.len() <= usual.len() && usual.len() <= fine.len(), "{} {} {}", coarse.len(), usual.len(), fine.len());
+        assert!(shape(&signal, Tuning { strength: 0.0, ..Tuning::default() }).iter().all(|a| a.pos == 50));
     }
 
     #[test]
