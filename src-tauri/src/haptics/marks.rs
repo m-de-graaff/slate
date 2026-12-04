@@ -265,7 +265,7 @@ fn look_online(app: &AppHandle, haptics: &Haptics, tab: u32, page: &str, links: 
             .into_iter()
             .map(|(id, text)| {
                 scope.spawn(move || {
-                    let found = haptics.online.lookup(proxy_url, ero, &text, false).ok()?;
+                    let found = haptics.online.lookup(proxy_url, ero, &text, None, false).ok()?;
                     found.first().map(|best| (id, best.site))
                 })
             })

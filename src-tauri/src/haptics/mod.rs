@@ -714,6 +714,15 @@ fn title_of(app: &AppHandle, video: Option<i64>, tab: Option<u32>) -> CmdResult<
     Ok(title.filter(|t| !t.trim().is_empty()))
 }
 
+/// The page of library video `video`, or the address tab `tab` shows.
+fn page_of(app: &AppHandle, video: Option<i64>, tab: Option<u32>) -> Option<String> {
+    match (video, tab) {
+        (Some(video), _) => app.state::<AppState>().with_session(|session| Ok(slate_core::videos::get(session.db(), video)?)).ok().flatten().map(|v| v.page_url),
+        (None, Some(tab)) => crate::browser::tab_url(app, tab),
+        (None, None) => None,
+    }
+}
+
 /// Scripts online for library video `video`, or the page in tab `tab`, if the user has
 /// turned looking online on.
 #[tauri::command]
@@ -722,11 +731,12 @@ pub async fn script_lookup(app: AppHandle, video: Option<i64>, tab: Option<u32>)
         return Ok(Vec::new());
     }
     let Some(title) = title_of(&app, video, tab)? else { return Ok(Vec::new()) };
+    let page = page_of(&app, video, tab);
     let proxy_url = app.state::<crate::net::Net>().proxy_url();
     tauri::async_runtime::spawn_blocking(move || {
         let ero = eroscripts_session(&app);
         sync_index(&app);
-        let found = app.state::<Haptics>().online.lookup(&proxy_url, ero.as_ref(), &title, true);
+        let found = app.state::<Haptics>().online.lookup(&proxy_url, ero.as_ref(), &title, page.as_deref(), true);
         sync_index(&app);
         found
     })
@@ -882,15 +892,22 @@ pub fn dev_report(app: &AppHandle, tab: u32) -> serde_json::Value {
     })
 }
 
+/// For the developer's control channel: forgets this session's answers, so the next lookup
+/// asks again (the kept index stays).
+#[cfg(debug_assertions)]
+pub fn dev_forget(app: &AppHandle) {
+    app.state::<Haptics>().online.forget_answers();
+}
+
 /// For the developer's control channel: a lookup as the sync bar makes it.
 #[cfg(debug_assertions)]
-pub fn dev_lookup(app: &AppHandle, title: &str, thorough: bool) -> serde_json::Value {
+pub fn dev_lookup(app: &AppHandle, title: &str, page: Option<&str>, thorough: bool) -> serde_json::Value {
     let proxy_url = app.state::<crate::net::Net>().proxy_url();
     let ero = eroscripts_session(app);
     sync_index(app);
     let started = Instant::now();
     let haptics = app.state::<Haptics>();
-    let found = haptics.online.lookup(&proxy_url, ero.as_ref(), title, thorough);
+    let found = haptics.online.lookup(&proxy_url, ero.as_ref(), title, page, thorough);
     let took_ms = started.elapsed().as_millis() as u64;
     sync_index(app);
     serde_json::json!({

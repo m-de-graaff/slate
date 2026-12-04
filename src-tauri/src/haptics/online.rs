@@ -128,13 +128,13 @@ struct Category {
 }
 
 /// The forum's categories that hold scripts, from its `site.json`: those named for scripts, and
-/// theirs, but not reviews of scripts or requests for them.
+/// theirs, but not reviews of scripts, requests for them, or paid ones: only free scripts.
 pub fn script_categories(site_json: &str) -> ScriptCategories {
     let Ok(site) = serde_json::from_str::<Site>(site_json) else { return ScriptCategories::default() };
     let text = |c: &Category| format!("{} {}", c.slug, c.name).to_lowercase();
     let unwanted = |c: &Category| {
         let t = text(c);
-        t.contains("review") || t.contains("request")
+        t.contains("review") || t.contains("request") || t.contains("paid")
     };
     let mut ids: HashSet<u64> = site.categories.iter().filter(|c| text(c).contains("script") && !unwanted(c)).map(|c| c.id).collect();
     let mut top: Vec<String> = site
@@ -202,9 +202,19 @@ struct Post {
 /// the forum and names. Links to other sites are left out.
 pub fn script_links(topic_json: &str) -> Vec<(String, String)> {
     let Ok(page) = serde_json::from_str::<TopicPage>(topic_json) else { return Vec::new() };
+    links_in(page.post_stream.posts.iter().map(|post| post.cooked.as_str()))
+}
+
+/// The `.funscript` files attached in one post (its `posts/by_number/...json`).
+pub fn post_script_links(post_json: &str) -> Vec<(String, String)> {
+    let Ok(post) = serde_json::from_str::<Post>(post_json) else { return Vec::new() };
+    links_in([post.cooked.as_str()])
+}
+
+fn links_in<'a>(posts: impl IntoIterator<Item = &'a str>) -> Vec<(String, String)> {
     let mut links: Vec<(String, String)> = Vec::new();
-    for post in &page.post_stream.posts {
-        let mut rest = post.cooked.as_str();
+    for cooked in posts {
+        let mut rest = cooked;
         while let Some(at) = rest.find("href=\"") {
             rest = &rest[at + 6..];
             let Some(end) = rest.find('"') else { break };
@@ -276,6 +286,112 @@ pub fn pick_script<'a>(links: &'a [(String, String)], title: &str) -> Option<&'a
 struct Search {
     #[serde(default)]
     topics: Vec<Topic>,
+    #[serde(default)]
+    posts: Vec<SearchPost>,
+}
+
+#[derive(Deserialize)]
+struct SearchPost {
+    topic_id: u64,
+    #[serde(default)]
+    post_number: u64,
+    /// The post's text around what was searched for, its heading first when that matched.
+    #[serde(default)]
+    blurb: String,
+}
+
+/// How much of a title a post must have to be offered.
+const POST_COVERS: f64 = 0.5;
+
+/// Posts in EroScripts' search answer, in `categories`, that describe the video titled
+/// `title`: collections and archives keep many scripts in one topic, one post each, so the
+/// topic's title says nothing of them. A post fits if its first words (its heading) name the
+/// video, as a performer's name does, and its text has most of the title. Scored below a
+/// topic that fits by its own title, and never sure enough to skip asking.
+pub fn eroscripts_posts(json: &str, title: &str, categories: &HashSet<u64>) -> Vec<Found> {
+    let Ok(search) = serde_json::from_str::<Search>(json) else { return Vec::new() };
+    let wanted = matching::words(title);
+    let topics: HashMap<u64, &Topic> = search.topics.iter().filter(|t| t.category_id.is_some_and(|c| categories.contains(&c))).map(|t| (t.id, t)).collect();
+    let mut found: Vec<Found> = search
+        .posts
+        .iter()
+        .filter_map(|post| {
+            let topic = topics.get(&post.topic_id)?;
+            let heading: String = post.blurb.chars().take(100).collect();
+            if post.post_number == 0 || matching::naming_shared(&wanted, &matching::words(&heading)) < 2 {
+                return None;
+            }
+            let covers = matching::covered(&wanted, &matching::words(&post.blurb));
+            (covers >= POST_COVERS).then(|| Found {
+                site: "EroScripts",
+                url: format!("{}/{}", topic_url(topic), post.post_number),
+                title: post_heading(&post.blurb),
+                actions: 0,
+                duration_ms: 0,
+                score: 0.6 + 0.2 * covers,
+            })
+        })
+        .collect();
+    found.sort_by(|a, b| b.score.total_cmp(&a.score));
+    found.truncate(3);
+    found
+}
+
+/// A post's heading, as far as the blurb shows it: up to its first sentence.
+fn post_heading(blurb: &str) -> String {
+    let mut text = blurb.trim_start_matches(|c: char| !c.is_alphanumeric());
+    // A label before the heading: "(Launch) LANA RHOADES - ...".
+    if let Some(close) = text.find(')').filter(|&at| at <= 12) {
+        text = text[close + 1..].trim_start();
+    }
+    let text = &text[..text.find(". ").unwrap_or(text.len())];
+    if text.chars().count() <= 60 {
+        return text.trim().to_string();
+    }
+    let cut: String = text.chars().take(60).collect();
+    let cut = cut.rsplit_once(' ').map(|(head, _)| head).unwrap_or(&cut);
+    format!("{}\u{2026}", cut.trim_end())
+}
+
+fn topic_url(topic: &Topic) -> String {
+    let slug = if is_slug(&topic.slug) { topic.slug.as_str() } else { "topic" };
+    format!("{EROSCRIPTS}t/{slug}/{}", topic.id)
+}
+
+/// Every topic and post in EroScripts' answer, in `categories`, as sure matches: for a search
+/// by the video's own key on its site, which a post has only if it links that video.
+pub fn eroscripts_by_key(json: &str, categories: &HashSet<u64>) -> Vec<Found> {
+    let Ok(search) = serde_json::from_str::<Search>(json) else { return Vec::new() };
+    let topics: HashMap<u64, &Topic> = search.topics.iter().filter(|t| t.category_id.is_some_and(|c| categories.contains(&c))).map(|t| (t.id, t)).collect();
+    let mut found: Vec<Found> = Vec::new();
+    for post in &search.posts {
+        let Some(topic) = topics.get(&post.topic_id) else { continue };
+        let (url, title) = if post.post_number <= 1 {
+            (topic_url(topic), topic.title.clone())
+        } else {
+            (format!("{}/{}", topic_url(topic), post.post_number), post_heading(&post.blurb))
+        };
+        merge(&mut found, [Found { site: "EroScripts", url, title, actions: 0, duration_ms: 0, score: 1.0 }]);
+    }
+    found.truncate(3);
+    found
+}
+
+/// The video's own key on its site, which script posts often link: Pornhub's viewkey,
+/// xvideos' number. Searched for first, as it is exact.
+pub fn video_key(page: &str) -> Option<String> {
+    let host = page.split("://").nth(1)?.split('/').next()?.to_ascii_lowercase();
+    let plain = |key: &str| (4..=24).contains(&key.len()) && key.chars().all(|c| c.is_ascii_alphanumeric());
+    if host.ends_with("pornhub.com") {
+        let key = page.split(['?', '&']).find_map(|part| part.strip_prefix("viewkey="))?.split('#').next()?;
+        return plain(key).then(|| key.to_string());
+    }
+    if host.ends_with("xvideos.com") {
+        let segment = page.split("://").nth(1)?.split('/').nth(1)?;
+        let key = segment.strip_prefix("video.").or_else(|| segment.strip_prefix("video"))?;
+        return plain(key).then(|| key.to_string());
+    }
+    None
 }
 
 #[derive(Deserialize)]
@@ -311,12 +427,26 @@ fn is_slug(slug: &str) -> bool {
     !slug.is_empty() && slug.len() <= 200 && slug.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
 }
 
-/// True if `url` is an EroScripts topic, the way `parse_eroscripts` writes one.
-pub fn is_eroscripts_topic(url: &str) -> bool {
-    let Some(rest) = url.strip_prefix(EROSCRIPTS).and_then(|r| r.strip_prefix("t/")) else { return false };
+/// An EroScripts topic or post address, the way this module writes one: the topic's number,
+/// and the post's within it if it is one post.
+fn eroscripts_place(url: &str) -> Option<(u64, Option<u64>)> {
+    let rest = url.strip_prefix(EROSCRIPTS)?.strip_prefix("t/")?;
+    let number = |s: &str| (!s.is_empty() && s.len() <= 12 && s.chars().all(|c| c.is_ascii_digit())).then(|| s.parse::<u64>().ok()).flatten();
     let mut parts = rest.split('/');
-    matches!((parts.next(), parts.next(), parts.next()), (Some(slug), Some(id), None)
-        if is_slug(slug) && !id.is_empty() && id.len() <= 12 && id.chars().all(|c| c.is_ascii_digit()))
+    let (slug, topic, post, extra) = (parts.next()?, parts.next()?, parts.next(), parts.next());
+    if !is_slug(slug) || extra.is_some() {
+        return None;
+    }
+    let topic = number(topic)?;
+    match post {
+        None => Some((topic, None)),
+        Some(post) => Some((topic, Some(number(post)?))),
+    }
+}
+
+/// True if `url` is an EroScripts topic or a post in one, the way this module writes them.
+pub fn is_eroscripts_topic(url: &str) -> bool {
+    eroscripts_place(url).is_some()
 }
 
 /// True if `url` is a FapTap video page, the way `parse_faptap` writes one.
@@ -539,6 +669,12 @@ impl Online {
         *lock(&self.ero_note) = None;
     }
 
+    /// Forgets the answers kept for this session; the index stays.
+    pub fn forget_answers(&self) {
+        lock(&self.cache).clear();
+        lock(&self.browsed).clear();
+    }
+
     /// How many scripts the index holds.
     pub fn index_size(&self) -> usize {
         lock(&self.index).entries.len()
@@ -628,12 +764,14 @@ impl Online {
     /// FapTap's, and EroScripts' too with the user's sign-in `ero`. Blocks while it asks.
     /// `thorough` tries more searches on EroScripts: for the one video the user is looking at,
     /// not for every thumbnail on a page. An error only if no site answered.
-    pub fn lookup(&self, proxy_url: &str, ero: Option<&EroSession>, title: &str, thorough: bool) -> Result<Arc<Vec<Found>>, String> {
+    /// `page` is the video's page, if known: its key on its site is searched for first.
+    pub fn lookup(&self, proxy_url: &str, ero: Option<&EroSession>, title: &str, page: Option<&str>, thorough: bool) -> Result<Arc<Vec<Found>>, String> {
         let query = matching::query(title, 8);
         if query.split(' ').count() < 2 {
             return Ok(Arc::default());
         }
-        let key = cache_key(&query, ero.is_some(), thorough);
+        let video = page.and_then(video_key);
+        let key = format!("{}|{}", cache_key(&query, ero.is_some(), thorough), video.as_deref().unwrap_or(""));
         if let Some(known) = lock(&self.cache).get(&key) {
             return Ok(known.clone());
         }
@@ -644,7 +782,8 @@ impl Online {
         }
         // Both sites at once: the slower one sets the time a lookup takes.
         let (faptap, eroscripts) = thread::scope(|scope| {
-            let eroscripts = ero.map(|session| scope.spawn(move || self.search_eroscripts(proxy_url, session, title, thorough)));
+            let video = video.as_deref();
+            let eroscripts = ero.map(|session| scope.spawn(move || self.search_eroscripts(proxy_url, session, title, video, thorough)));
             let faptap = self.search_faptap(proxy_url, title, thorough);
             (faptap, eroscripts.map(|handle| handle.join().unwrap_or_else(|_| Err("the lookup failed".to_string()))))
         });
@@ -724,7 +863,7 @@ impl Online {
         }
     }
 
-    fn search_eroscripts(&self, proxy_url: &str, session: &EroSession, title: &str, thorough: bool) -> Result<Vec<Found>, String> {
+    fn search_eroscripts(&self, proxy_url: &str, session: &EroSession, title: &str, video: Option<&str>, thorough: bool) -> Result<Vec<Found>, String> {
         let note = |text: String| *lock(&self.ero_note) = Some(text);
         let categories = match self.ero_categories(proxy_url, session) {
             Ok(categories) => categories,
@@ -743,6 +882,17 @@ impl Online {
             [only] => format!(" #{only}"),
             _ => String::new(),
         };
+        let search = format!("{EROSCRIPTS}search.json");
+        // A post that links this very video: exact, so nothing else is asked.
+        if let Some(video) = video {
+            if let Ok(json) = self.ero_get(proxy_url, &search, video, session, "application/json", MAX_ANSWER) {
+                let found = eroscripts_by_key(&json, &categories.ids);
+                if let Some(best) = found.first() {
+                    note(format!("found “{}”, which links this video", best.title));
+                    return Ok(found);
+                }
+            }
+        }
         let mut found: Vec<Found> = Vec::new();
         let mut asked = 0;
         for query in ero_queries(title, thorough) {
@@ -759,6 +909,10 @@ impl Online {
             let items = eroscripts_items(&json, &categories.ids);
             self.remember(&items);
             merge(&mut found, fitting(items, title));
+            // Posts inside collections, unless their topic already fits as a whole.
+            let posts = eroscripts_posts(&json, title, &categories.ids);
+            let posts: Vec<Found> = posts.into_iter().filter(|p| !found.iter().any(|f| p.url.starts_with(&format!("{}/", f.url)))).collect();
+            merge(&mut found, posts);
             if !found.is_empty() {
                 break;
             }
@@ -773,11 +927,12 @@ impl Online {
     /// The script of EroScripts topic `topic`, for a video titled `title`: its name and text.
     /// Fails if the topic has no script file attached (a paid script, or one kept elsewhere).
     pub fn fetch_eroscripts(&self, proxy_url: &str, session: &EroSession, topic: &str, title: &str) -> Result<(String, String), String> {
-        if !is_eroscripts_topic(topic) {
-            return Err("not an EroScripts topic".to_string());
-        }
-        let json = self.ero_get(proxy_url, &format!("{topic}.json"), "", session, "application/json", MAX_ANSWER)?;
-        let links = script_links(&json);
+        let Some((number, post)) = eroscripts_place(topic) else { return Err("not an EroScripts topic".to_string()) };
+        // One post in a collection: only its own files, not the rest of the collection's.
+        let links = match post {
+            Some(post) => post_script_links(&self.ero_get(proxy_url, &format!("{EROSCRIPTS}posts/by_number/{number}/{post}.json"), "", session, "application/json", MAX_ANSWER)?),
+            None => script_links(&self.ero_get(proxy_url, &format!("{topic}.json"), "", session, "application/json", MAX_ANSWER)?),
+        };
         let (url, name) = pick_script(&links, title).ok_or_else(|| "no script file is attached to that topic".to_string())?;
         let text = self.ero_get(proxy_url, url, "", session, "*/*", MAX_SCRIPT)?;
         Ok((name.clone(), text))
@@ -856,7 +1011,7 @@ mod tests {
     fn a_title_too_plain_to_search_asks_nobody() {
         let online = Online::default();
         // No proxy is running: had it asked, this would be an error.
-        assert_eq!(online.lookup("http://127.0.0.1:9", None, "HD 1080p", true).map(|f| f.len()), Ok(0));
+        assert_eq!(online.lookup("http://127.0.0.1:9", None, "HD 1080p", None, true).map(|f| f.len()), Ok(0));
     }
 
     const SITE: &str = r#"{"categories":[
@@ -868,11 +1023,11 @@ mod tests {
         {"id":34,"slug":"review-scripts","name":"Script Reviews","parent_category_id":32}]}"#;
 
     #[test]
-    fn script_categories_leave_out_reviews_and_requests() {
+    fn script_categories_leave_out_reviews_requests_and_paid_scripts() {
         let categories = script_categories(SITE);
         let mut ids: Vec<u64> = categories.ids.into_iter().collect();
         ids.sort();
-        assert_eq!(ids, [7, 11, 13]);
+        assert_eq!(ids, [7, 11], "paid scripts are left out");
         assert_eq!(categories.top, ["scripts"], "subcategories are searched through their parent");
         assert_eq!(script_categories("<html>"), ScriptCategories::default());
     }
@@ -952,7 +1107,9 @@ mod tests {
     #[test]
     fn only_script_site_pages_are_opened() {
         assert!(is_eroscripts_topic("https://discuss.eroscripts.com/t/a-b-1/42"));
-        assert!(!is_eroscripts_topic("https://discuss.eroscripts.com/t/a-b/42/7"));
+        assert!(is_eroscripts_topic("https://discuss.eroscripts.com/t/a-b/42/7"), "one post in a topic");
+        assert!(!is_eroscripts_topic("https://discuss.eroscripts.com/t/a-b/42/7/8"));
+        assert!(!is_eroscripts_topic("https://discuss.eroscripts.com/t/a-b/42/x"));
         assert!(!is_eroscripts_topic("https://discuss.eroscripts.com/t/A/42"));
         assert!(!is_eroscripts_topic("https://discuss.eroscripts.com.evil.example/t/a/42"));
         assert!(!is_eroscripts_topic("https://discuss.eroscripts.com/u/someone"));
@@ -978,7 +1135,7 @@ mod tests {
         assert!(online.known("Riley Reid Morning Swim", false).is_empty(), "EroScripts only with its sign-in");
         assert_eq!(online.known("Riley Reid Morning Swim", true).len(), 1);
         // Sure enough: no site is asked (no proxy runs, so asking would fail).
-        let looked = online.lookup("http://127.0.0.1:9", None, "Step Sis Lana Rhoades Big Ass Bouncing On My Cock S5:E2", false).unwrap();
+        let looked = online.lookup("http://127.0.0.1:9", None, "Step Sis Lana Rhoades Big Ass Bouncing On My Cock S5:E2", None, false).unwrap();
         assert_eq!(looked[0].url, "https://faptap.net/v/1");
         let unsaved = online.take_unsaved();
         assert_eq!(unsaved.len(), 3);
@@ -1002,6 +1159,52 @@ mod tests {
         .into();
         assert_eq!(broad_queries(&titles), ["lana rhoades"]);
         assert!(broad_queries(&titles[3..]).is_empty(), "two titles share nothing worth a search");
+    }
+
+    /// Shaped as the forum answered "lana rhoades stepsis": the scene is one post in an
+    /// archive topic whose title says nothing of it.
+    const POSTS: &str = r#"{"topics":[
+        {"id":14556,"title":"Script posts from infrequent posters on RTS","slug":"script-posts-from-infrequent-posters-on-rts","category_id":20},
+        {"id":15099,"title":"My realsync scripts...public release (28 scripts)","slug":"my-realsync-scripts","category_id":13},
+        {"id":777,"title":"Lana Rhoades paid pack","slug":"paid-pack","category_id":15}],
+      "posts":[
+        {"topic_id":14556,"post_number":186,"blurb":"??(Launch) LANA RHOADES - BRATTY SIS - danda Lana Rhoades is annoyed that her stepbrother Tony pissed all over the toilet seat. She demands that he clean the pee up, including what's on her big ass. He is totally turned on by his stepsister's bottom. While Lana's back is turned, he starts jacking..."},
+        {"topic_id":15099,"post_number":1,"blurb":"It was great being a part of of the realsync team, and they are a bunch of great guys. BUY THEIR STUFF. Anyway, I am releasing my scripts publicly."},
+        {"topic_id":777,"post_number":3,"blurb":"Lana Rhoades - Bratty Sis - stepbrother pissed all over the toilet seat, big ass"}]}"#;
+
+    #[test]
+    fn a_scene_kept_in_a_collection_is_found_by_its_post() {
+        let free: HashSet<u64> = [5, 13, 14, 20, 21].into();
+        let found = eroscripts_posts(POSTS, "\"you got Piss all over my Ass!\" Lana Rhoades Tells Stepbro - S5:E2 - Pornhub.com", &free);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!(found[0].url, "https://discuss.eroscripts.com/t/script-posts-from-infrequent-posters-on-rts/14556/186");
+        assert!(found[0].title.starts_with("LANA RHOADES - BRATTY SIS"), "{}", found[0].title);
+        assert!(found[0].score >= matching::GOOD_ENOUGH && found[0].score < SURE, "offered, never sure");
+        assert!(eroscripts_posts(POSTS, "Lana Rhoades Pool Party Threesome", &free).is_empty(), "another scene of hers");
+        assert!(eroscripts_items(POSTS, &free).iter().all(|t| !t.url.contains("paid-pack")), "paid is not in the categories");
+    }
+
+    #[test]
+    fn a_video_s_own_key_finds_the_post_that_links_it() {
+        assert_eq!(video_key("https://www.pornhub.com/view_video.php?viewkey=ph5dd53c6cbe2e4").as_deref(), Some("ph5dd53c6cbe2e4"));
+        assert_eq!(video_key("https://www.pornhub.com/view_video.php?pkey=1&viewkey=645b1c998a806#x").as_deref(), Some("645b1c998a806"));
+        assert_eq!(video_key("https://www.xvideos.com/video.otkfmab4a01/some_title").as_deref(), Some("otkfmab4a01"));
+        assert_eq!(video_key("https://www.xvideos.com/video12345678/some_title").as_deref(), Some("12345678"));
+        assert_eq!(video_key("https://www.pornhub.com/video/search?search=lana+rhoades"), None);
+        assert_eq!(video_key("https://evil.example/?viewkey=ph1234"), None);
+        let json = r#"{"topics":[{"id":179432,"title":"Lana Rhoades still Lets Him FUCK(104)","slug":"lana-rhoades-still","category_id":14}],
+            "posts":[{"topic_id":179432,"post_number":1,"blurb":"https://www.pornhub.com/view_video.php?viewkey=ph5dd53c6cbe2e4"}]}"#;
+        let found = eroscripts_by_key(json, &[14].into());
+        assert_eq!((found[0].url.as_str(), found[0].score), ("https://discuss.eroscripts.com/t/lana-rhoades-still/179432", 1.0));
+        assert!(eroscripts_by_key(json, &[15].into()).is_empty());
+    }
+
+    #[test]
+    fn one_post_s_script_files_are_read_from_it_alone() {
+        let json = r#"{"id":31908,"cooked":"<h2>LANA RHOADES - BRATTY SIS</h2><p><strong><a href=\"/uploads/short-url/vKQ.funscript\">BrattySis Lana Rhoades - Pornhubcom.funscript</a></strong></p>"}"#;
+        assert_eq!(post_script_links(json), [("https://discuss.eroscripts.com/uploads/short-url/vKQ.funscript".to_string(), "BrattySis Lana Rhoades - Pornhubcom.funscript".to_string())]);
+        assert_eq!(eroscripts_place("https://discuss.eroscripts.com/t/x/14556/186"), Some((14556, Some(186))));
+        assert_eq!(eroscripts_place("https://discuss.eroscripts.com/t/x/14556"), Some((14556, None)));
     }
 
     #[test]

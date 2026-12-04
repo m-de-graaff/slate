@@ -110,7 +110,17 @@ fn handle(app: &AppHandle, method: &str, path: &str, query: &str, body: &str) ->
             Ok(json!({ "result": result.and_then(|r| serde_json::from_str::<Value>(&r).ok()) }))
         }
         ("GET", "/report") => Ok(crate::haptics::dev_report(app, tab_of(app, query)?)),
-        ("POST", "/lookup") => Ok(crate::haptics::dev_lookup(app, body.trim(), param(query, "thorough") != Some("0"))),
+        // The body: the title, and on a second line the video's page if there is one.
+        ("POST", "/lookup") => {
+            let mut lines = body.lines();
+            let title = lines.next().unwrap_or("").trim();
+            let page = lines.next().map(str::trim).filter(|p| !p.is_empty());
+            Ok(crate::haptics::dev_lookup(app, title, page, param(query, "thorough") != Some("0")))
+        }
+        ("POST", "/clear") => {
+            crate::haptics::dev_forget(app);
+            Ok(json!({ "cleared": true }))
+        }
         _ => Err(format!("unknown: {method} {path}")),
     }
 }

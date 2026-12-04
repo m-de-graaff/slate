@@ -18,8 +18,10 @@ pub struct Seen {
 pub const MAX_KEPT: usize = 50_000;
 
 pub fn init(conn: &Connection) -> rusqlite::Result<()> {
+    // An earlier build kept paid scripts too, under another name.
     conn.execute_batch(
-        "CREATE TABLE IF NOT EXISTS script_index (
+        "DROP TABLE IF EXISTS script_index;
+        CREATE TABLE IF NOT EXISTS seen_scripts (
             url TEXT PRIMARY KEY,
             site TEXT NOT NULL,
             title TEXT NOT NULL,
@@ -38,7 +40,7 @@ pub fn add(conn: &Connection, seen: &[Seen], now: i64) -> rusqlite::Result<()> {
     let tx = conn.unchecked_transaction()?;
     {
         let mut put = tx.prepare(
-            "INSERT INTO script_index (url, site, title, actions, duration_ms, seen_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+            "INSERT INTO seen_scripts (url, site, title, actions, duration_ms, seen_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
              ON CONFLICT (url) DO UPDATE SET site = ?2, title = ?3, actions = MAX(actions, ?4), duration_ms = MAX(duration_ms, ?5), seen_at = ?6",
         )?;
         for s in seen {
@@ -46,7 +48,7 @@ pub fn add(conn: &Connection, seen: &[Seen], now: i64) -> rusqlite::Result<()> {
         }
     }
     tx.execute(
-        "DELETE FROM script_index WHERE url NOT IN (SELECT url FROM script_index ORDER BY seen_at DESC LIMIT ?1)",
+        "DELETE FROM seen_scripts WHERE url NOT IN (SELECT url FROM seen_scripts ORDER BY seen_at DESC LIMIT ?1)",
         params![MAX_KEPT as i64],
     )?;
     tx.commit()
@@ -54,7 +56,7 @@ pub fn add(conn: &Connection, seen: &[Seen], now: i64) -> rusqlite::Result<()> {
 
 /// Everything kept, most recently seen first.
 pub fn all(conn: &Connection) -> rusqlite::Result<Vec<Seen>> {
-    let mut query = conn.prepare("SELECT url, site, title, actions, duration_ms FROM script_index ORDER BY seen_at DESC")?;
+    let mut query = conn.prepare("SELECT url, site, title, actions, duration_ms FROM seen_scripts ORDER BY seen_at DESC")?;
     let rows = query.query_map([], |row| {
         Ok(Seen {
             url: row.get(0)?,

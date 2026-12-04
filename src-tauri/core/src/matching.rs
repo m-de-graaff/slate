@@ -219,6 +219,30 @@ pub fn score(script: &HashSet<String>, title: &HashSet<String>) -> f64 {
     0.75 * (have / total) + 0.25 * (title_have / title_total)
 }
 
+/// How much of a video's title a longer text (a forum post describing a scene) has, weighted
+/// as `score` weighs words, from 0 to 1. Zero unless the text has at least two of the title's
+/// words that name the video.
+pub fn covered(title: &HashSet<String>, text: &HashSet<String>) -> f64 {
+    let (mut naming, mut have, mut total) = (0, 0.0, 0.0);
+    for word in title {
+        let w = weight(word);
+        total += w;
+        if found_in(word, text) {
+            have += w;
+            naming += usize::from(!is_common(word));
+        }
+    }
+    if naming < 2 || total == 0.0 {
+        return 0.0;
+    }
+    have / total
+}
+
+/// How many of the title's words that name the video `text` has.
+pub fn naming_shared(title: &HashSet<String>, text: &HashSet<String>) -> usize {
+    title.iter().filter(|w| !is_common(w) && found_in(w, text)).count()
+}
+
 /// Below this, a pair is not offered.
 pub const GOOD_ENOUGH: f64 = 0.6;
 
