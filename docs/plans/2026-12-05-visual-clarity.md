@@ -30,7 +30,8 @@ The top bar says where you are.
 1. (Written) Section header, Esc, and the removed back links.
 2. (Written) Library: the playlist list is a second side rail next to the app's own. Fold it into a
    row of filter chips above the grid ("All videos · Evenings · Long ones · + New playlist").
-3. Settings: the side list becomes the only navigation; headings in the cards line up with
-   it.
+3. (Written) Settings: its own name is no longer repeated in its menu, and the page starts
+   at the menu instead of centring in the space left. Still to decide on screen: a footer
+   band per card for its button, as Vercel does, which touches all six settings pages.
 4. Empty states: history, downloads and the library already have one; check their wording
    on screen.

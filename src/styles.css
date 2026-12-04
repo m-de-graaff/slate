@@ -534,15 +534,15 @@ button.small.danger { color: var(--danger); }
 
 /* Settings: a menu of pages on the left, one page at a time */
 .settings-layout { display: flex; min-height: 100%; }
-.settings-nav { flex: none; width: 210px; padding: 16px 10px; border-right: 1px solid var(--border); display: flex; flex-direction: column; gap: 1px; }
-.settings-nav { padding-top: 20px; }
+.settings-nav { flex: none; width: 210px; padding: 20px 10px 16px; border-right: 1px solid var(--border); display: flex; flex-direction: column; gap: 1px; }
 .settings-nav-item {
   width: 100%; height: 30px; margin: 0; padding: 0 8px; justify-content: flex-start; gap: 9px;
   background: transparent; border-color: transparent; color: var(--text-2); font-weight: 400;
 }
 .settings-nav-item:hover:not(:disabled) { background: var(--hover); border-color: transparent; color: var(--text); }
 .settings-nav-item.current { background: var(--active); color: var(--text); }
-.settings-layout .settings-view { flex: 1; min-width: 0; padding-top: 28px; }
+/* Next to its menu the page starts at the menu, as in Vercel's settings, not centred in what is left. */
+.settings-layout .settings-view { flex: 1; min-width: 0; max-width: 720px; margin: 0; padding: 28px 40px 80px; }
 .settings-header { margin-bottom: 20px; }
 .settings-header h1 { margin: 0; font-size: 22px; }
 .settings-header p { margin-top: 4px; }
