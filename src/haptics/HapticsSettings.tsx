@@ -1,5 +1,6 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { errorMessage } from "../api";
+import { browserApi } from "../browser/api";
 import { hapticsApi, type HapticDevice, type HapticPrefs, type HapticStatus } from "./api";
 
 function kindOf(device: HapticDevice): string {
@@ -18,6 +19,8 @@ export default function HapticsSettings() {
   const [saved, setSaved] = useState("");
   const [folder, setFolder] = useState("");
   const [count, setCount] = useState<number | null>(null);
+  // Signed in to EroScripts in the app's browser; null until known.
+  const [eroscripts, setEroscripts] = useState<boolean | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -30,6 +33,10 @@ export default function HapticsSettings() {
         setAddress(prefs.address);
         setFolder(prefs.folder);
         if (prefs.folder) void hapticsApi.folderCount().then((n) => !cancelled && setCount(n));
+        void hapticsApi
+          .onlineStatus()
+          .then((s) => !cancelled && setEroscripts(s.eroscripts))
+          .catch(() => {});
       })
       .catch((e) => !cancelled && setError(errorMessage(e)));
     return () => {
@@ -185,7 +192,7 @@ export default function HapticsSettings() {
         </label>
         <p className="note">
           The page can see these marks, but never your scripts' names.
-          {prefs.online && " With looking online on, videos on the sites your library comes from are looked up too, a few at a time."}
+          {prefs.online && " With looking online on, the other videos on a page are looked up too, a few at a time."}
         </p>
       </section>
 
@@ -193,13 +200,26 @@ export default function HapticsSettings() {
         <h2 id="script-online">Online</h2>
         <label className="check">
           <input type="checkbox" checked={prefs.online} onChange={(e) => void savePrefs({ ...prefs, online: e.target.checked })} />
-          Look for scripts on FapTap
+          Look for scripts online
         </label>
         <p className="note">
-          When no script of yours fits, Slate searches FapTap by the video's title. FapTap sees that title and your internet
-          address, as any site you visit does. To get a script, open the match, sign in to FapTap and download it there: Slate attaches it to the
-          video for you.
+          When no script of yours fits, Slate searches FapTap by the video's title, and EroScripts too while you are signed in to it here. Those
+          sites see the title and your internet address, as any site you visit does; EroScripts also sees that the search is yours. To get a
+          script, open the match and download it there: Slate attaches it to the video for you.
         </p>
+        {eroscripts !== null && (
+          <p className="note">
+            {eroscripts ? "EroScripts: signed in, searched with your account." : "EroScripts: not signed in, so not searched. Its scripts are for members only."}
+            {!eroscripts && (
+              <>
+                {" "}
+                <button type="button" className="ghost small" onClick={() => void browserApi.open("https://discuss.eroscripts.com/login")}>
+                  Sign in in a tab
+                </button>
+              </>
+            )}
+          </p>
+        )}
       </section>
 
       <section aria-labelledby="haptic-feel">

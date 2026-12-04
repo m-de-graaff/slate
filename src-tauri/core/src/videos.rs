@@ -91,13 +91,6 @@ pub fn list(conn: &Connection) -> rusqlite::Result<Vec<Video>> {
     rows.collect()
 }
 
-/// The sites the library's videos came from, each once.
-pub fn sites(conn: &Connection) -> rusqlite::Result<Vec<String>> {
-    let mut statement = conn.prepare("SELECT DISTINCT site FROM videos WHERE site != '' ORDER BY site")?;
-    let rows = statement.query_map([], |row| row.get(0))?;
-    rows.collect()
-}
-
 pub fn get(conn: &Connection, id: i64) -> rusqlite::Result<Option<Video>> {
     conn.query_row(&format!("SELECT {COLUMNS} FROM videos WHERE id = ?1"), [id], video).optional()
 }
@@ -160,7 +153,6 @@ mod tests {
         assert_eq!(listed[1].title, "First");
         assert_eq!((listed[1].duration_ms, listed[1].width, listed[1].bytes), (62_000, 1280, 9_000_000));
         assert!(listed[1].has_thumb && !listed[0].has_thumb);
-        assert_eq!(sites(&conn).unwrap(), ["site.example"], "each site once");
         let stored = stored(&conn, first).unwrap().unwrap();
         assert_eq!(stored.index, new_video("x").index);
         assert!(stored.mime.contains("avc1.640028"));

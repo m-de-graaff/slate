@@ -15,8 +15,12 @@ export type HapticStatus = { connected: boolean; server: string; devices: Haptic
 
 export type HapticPrefs = { address: string; offset_ms: number; low: number; high: number; folder: string; mark_pages: boolean; online: boolean };
 
-/** A video on a script site whose title fits; its script is downloaded there, signed in. */
+/** A video on a script site whose title fits; its script is downloaded there, signed in.
+ * `actions` is 0 where the site does not say (EroScripts). */
 export type Found = { site: string; title: string; url: string; actions: number; duration_ms: number; score: number };
+
+/** Whether looking online is on, and whether EroScripts is searched (the user is signed in to it). */
+export type OnlineStatus = { on: boolean; eroscripts: boolean };
 
 /** A script in the user's own folder whose name fits a video. */
 export type Suggestion = { path: string; name: string; score: number };
@@ -52,6 +56,13 @@ export type TabSync = {
   marked: number;
   /** True while the page shows only those. */
   only_marked: boolean;
+  /** Video links seen on the page, and how many were looked up online. */
+  links: number;
+  checked: number;
+  /** Video links on pages are being marked. */
+  marking: boolean;
+  /** Looking online is on. */
+  online: boolean;
 };
 
 export const hapticsApi = {
@@ -91,6 +102,7 @@ export const hapticsApi = {
   /** Scripts online for a library video or a tab's page; empty unless looking online is on. */
   lookup: (target: { video: number } | { tab: number }) =>
     invoke<Found[]>("script_lookup", { video: "video" in target ? target.video : null, tab: "tab" in target ? target.tab : null }),
+  onlineStatus: () => invoke<OnlineStatus>("script_online_status"),
   /** Opens `url` in a tab; the next script downloaded there is attached to the target. */
   openFound: (url: string, target: { video: number } | { tab: number }) =>
     invoke<number>("script_open_found", { url, video: "video" in target ? target.video : null, tab: "tab" in target ? target.tab : null }),

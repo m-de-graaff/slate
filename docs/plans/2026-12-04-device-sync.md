@@ -170,11 +170,24 @@ So the resolver **finds** automatically and the user's own sign-in **fetches**:
    - A download ending in `.funscript` is not cancelled. It is saved into the session's
      working folder, read, attached to the video or page that asked, and then deleted.
    - Every other download is still cancelled, as before.
-5. **Badges online.** With the setting on, marks also look up page thumbnails online, but
-   only on the sites the library's videos come from. Every thumbnail's title is sent, so it
-   is capped at a few new lookups per pass and 40 per page.
+5. **Badges online.** With the setting on, marks also look up page thumbnails online, on any
+   site. Every thumbnail's title is sent, so it is capped at a few new lookups per pass and
+   40 per page.
    - The folder is still checked first.
-   - A link found only online gets a badge that says "FapTap".
+   - A link found only online gets a badge naming the site: "FapTap" or "EroScripts".
+6. **EroScripts with the user's sign-in** (added 2026-12-05). While the user is signed in to
+   the forum in the app's browser (a `_t` cookie), searches go there too with that cookie
+   and the browser's user agent:
+   - `site.json` names the script categories the account can see (named for scripts, not
+     reviews or requests), read once per sign-in.
+   - `search.json?q=` with up to 5 words (the forum wants every word), at least 2.5 s apart.
+     Only topics in those categories count, scored like the rest.
+   - Open shows the topic; its `.funscript` attachment is caught as above.
+   - Signed out, nothing is sent to EroScripts; settings and the sync bar say so and offer
+     the sign-in.
+7. **Why nothing.** The sync bar says why it has no script: looking online is off; the page is
+   a list of videos (a search address, or many video links), where the marks answer and the
+   page's own title does not; or the sites had nothing, with EroScripts' sign-in offered.
 
 As built, the self-test serves a `.funscript` download while a page wants one and checks that
 it is attached, that the working copy is gone, and that the next one is cancelled again.
@@ -184,5 +197,6 @@ user opens the match again.
 ## Answered
 
 On 2026-12-05 the user chose automatic lookup, with badges first on the sites the library
-already comes from, and left the choice of script sites open. FapTap is the only one so far:
-EroScripts needs a sign-in even to search.
+already comes from, and left the choice of script sites open. Later the same day, after a
+search page on a big site said only "No script for this page", they chose badges on any site
+they visit, and EroScripts searched with their own sign-in.

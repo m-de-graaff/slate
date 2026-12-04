@@ -715,8 +715,11 @@ pub async fn script_lookup(app: AppHandle, video: Option<i64>, tab: Option<u32>)
     }
     let Some(title) = title_of(&app, video, tab)? else { return Ok(Vec::new()) };
     let proxy_url = app.state::<crate::net::Net>().proxy_url();
-    tauri::async_runtime::spawn_blocking(move || app.state::<Haptics>().online.lookup(&proxy_url, &title))
-        .await
+    tauri::async_runtime::spawn_blocking(move || {
+        let ero = eroscripts_session(&app);
+        app.state::<Haptics>().online.lookup(&proxy_url, ero.as_ref(), &title)
+    })
+    .await
         .map_err(|e| AppError::Internal(e.to_string()))?
         .map(|found| found.as_ref().clone())
         .map_err(|_| AppError::UpdateFailed)
@@ -726,8 +729,7 @@ pub async fn script_lookup(app: AppHandle, video: Option<i64>, tab: Option<u32>)
 /// library video `video` or the page in tab `tab`.
 #[tauri::command]
 pub fn script_open_found(app: AppHandle, url: String, video: Option<i64>, tab: Option<u32>) -> CmdResult<u32> {
-    let rest = url.strip_prefix("https://faptap.net/v/").ok_or(AppError::InvalidAddress)?;
-    if rest.is_empty() || !rest.chars().all(|c| c.is_ascii_digit()) {
+    if !online::is_faptap_video(&url) && !online::is_eroscripts_topic(&url) {
         return Err(AppError::InvalidAddress);
     }
     let target = match (video, tab) {
@@ -737,6 +739,33 @@ pub fn script_open_found(app: AppHandle, url: String, video: Option<i64>, tab: O
     };
     expect_script(&app, target);
     crate::browser::open_tab(&app, Some(&url), true)
+}
+
+/// The user's EroScripts sign-in in the app's browser, if they are signed in there. Read at
+/// most once a minute. Not for the main thread.
+pub(crate) fn eroscripts_session(app: &AppHandle) -> Option<online::EroSession> {
+    app.state::<Haptics>().online.session(|| {
+        let cookies = crate::browser::session_cookies(app)?;
+        let cookie = crate::capture::detect::cookies_for(&cookies, online::EROSCRIPTS, crate::browser::unix_now())?;
+        online::signed_in(&cookie).then(|| online::EroSession { cookie, agent: crate::capture::user_agent() })
+    })
+}
+
+/// Whether looking online is on, and whether EroScripts is searched too.
+#[derive(Serialize)]
+pub struct OnlineStatus {
+    pub on: bool,
+    /// Signed in to EroScripts in the app's browser: it is searched with that sign-in.
+    pub eroscripts: bool,
+}
+
+#[tauri::command]
+pub async fn script_online_status(app: AppHandle) -> CmdResult<OnlineStatus> {
+    let on = load_prefs(&app.state::<AppState>()).online;
+    let eroscripts = tauri::async_runtime::spawn_blocking(move || eroscripts_session(&app).is_some())
+        .await
+        .map_err(|e| AppError::Internal(e.to_string()))?;
+    Ok(OnlineStatus { on, eroscripts })
 }
 
 /// What the sync bar shows for a tab.
@@ -753,6 +782,15 @@ pub struct TabSync {
     pub marked: usize,
     /// True while the page shows only those.
     pub only_marked: bool,
+    /// Video links seen on the page, and how many of them were looked up online. Many links
+    /// make it a list of videos rather than one video's page.
+    pub links: usize,
+    pub checked: usize,
+    /// Links on pages are being marked: the user turned marks on, with a folder or looking
+    /// online to mark them from.
+    pub marking: bool,
+    /// Looking online is on.
+    pub online: bool,
 }
 
 fn tab_sync(app: &AppHandle, id: u32, script: Option<PageScript>) -> TabSync {
@@ -760,7 +798,12 @@ fn tab_sync(app: &AppHandle, id: u32, script: Option<PageScript>) -> TabSync {
     let following = haptics.followed_tab().is_some_and(|(followed, _)| followed == id);
     let page = web_page(app, id).map(|url| scripts::page_key(&url)).unwrap_or_default();
     let marks = haptics.marks.of(id, &page).unwrap_or_default();
+    let prefs = lock(&haptics.prefs).clone();
     TabSync {
+        links: marks.links,
+        checked: marks.asked,
+        marking: prefs.mark_pages && (prefs.online || !prefs.folder.trim().is_empty()),
+        online: prefs.online,
         marked: marks.count,
         only_marked: marks.only,
         script,

@@ -146,6 +146,7 @@ pub fn run() {
             haptics::haptics_tab_only,
             haptics::script_lookup,
             haptics::script_open_found,
+            haptics::script_online_status,
             haptics::scripts_list,
             haptics::script_attach,
             haptics::script_detach,

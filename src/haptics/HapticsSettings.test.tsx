@@ -13,8 +13,10 @@ vi.mock("./api", () => ({
     setPrefs: vi.fn(),
     test: vi.fn(),
     folderCount: vi.fn(),
+    onlineStatus: vi.fn(),
   },
 }));
+vi.mock("../browser/api", () => ({ browserApi: { open: vi.fn() } }));
 
 const api = vi.mocked(hapticsApi);
 const prefs = { address: "ws://127.0.0.1:12345", offset_ms: 0, low: 0, high: 100, folder: "", mark_pages: false, online: false };
@@ -24,6 +26,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   api.status.mockResolvedValue({ status: off, prefs });
   api.test.mockResolvedValue();
+  api.onlineStatus.mockResolvedValue({ on: false, eroscripts: false });
 });
 
 test("a failed connection says why", async () => {
@@ -66,7 +69,7 @@ test("a folder of scripts is saved and says how many it holds", async () => {
 test("looking online is off until switched on, and then pages can be marked without a folder", async () => {
   api.setPrefs.mockImplementation(async (next) => next);
   render(<HapticsSettings />);
-  const online = await screen.findByRole("checkbox", { name: "Look for scripts on FapTap" });
+  const online = await screen.findByRole("checkbox", { name: "Look for scripts online" });
   const mark = screen.getByRole("checkbox", { name: "Mark videos on web pages that have a script" });
   expect(online).not.toBeChecked();
   expect(mark).toBeDisabled();
@@ -74,4 +77,12 @@ test("looking online is off until switched on, and then pages can be marked with
   expect(api.setPrefs).toHaveBeenCalledWith({ ...prefs, online: true });
   expect(online).toBeChecked();
   expect(mark).toBeEnabled();
+});
+
+test("settings say whether EroScripts is searched, and offer its sign-in", async () => {
+  const { browserApi } = await import("../browser/api");
+  render(<HapticsSettings />);
+  expect(await screen.findByText("EroScripts: not signed in", { exact: false })).toBeInTheDocument();
+  await userEvent.click(screen.getByRole("button", { name: "Sign in in a tab" }));
+  expect(browserApi.open).toHaveBeenCalledWith("https://discuss.eroscripts.com/login");
 });

@@ -366,7 +366,7 @@ export default function Player({ queue, index, onIndex, onClose, onOpenPage, onS
                     <span className="sync-text" title={online.title}>
                       {fetching ? "Download the script on " : "Found on "}
                       {online.site}: <strong>{online.title}</strong>
-                      <span className="muted"> · {online.actions} moves</span>
+                      {online.actions > 0 && <span className="muted"> · {online.actions} moves</span>}
                     </span>
                   ) : (
                     <span className="sync-text muted">No script for this video.</span>

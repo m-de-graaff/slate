@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type ChangeEvent } from "react";
 import { errorMessage } from "../api";
+import { browserApi } from "../browser/api";
 import Icon from "../Icon";
 import { formatDuration } from "../library/api";
 import { hapticsApi, type Found, type Suggestion, type TabSync } from "./api";
@@ -20,14 +21,58 @@ function videoText(sync: TabSync): string {
   return sync.video.playing ? `Following at ${formatDuration(sync.video.time_ms)}` : `Paused at ${formatDuration(sync.video.time_ms)}`;
 }
 
+const EROSCRIPTS = "https://discuss.eroscripts.com/";
+/** With this many video links seen, a page is a list of videos rather than one video. */
+const LIST_LINKS = 6;
+
 /** True on a script site itself: its own videos are not looked up there. */
 function onScriptSite(page: string): boolean {
   try {
     const host = new URL(page).hostname;
-    return host === "faptap.net" || host.endsWith(".faptap.net");
+    return host === "faptap.net" || host.endsWith(".faptap.net") || host === "discuss.eroscripts.com";
   } catch {
     return false;
   }
+}
+
+/** True if the address looks like a search, which lists videos rather than shows one. */
+function looksLikeSearch(page: string): boolean {
+  try {
+    const url = new URL(page);
+    return ["search", "q", "query", "k"].some((key) => url.searchParams.has(key)) || /(^|\/)(search|results)(\/|$)/i.test(url.pathname);
+  } catch {
+    return false;
+  }
+}
+
+type Why = { text: string; action?: "settings" | "eroscripts" };
+
+/** Why nothing was found for the page, and what would help. `eroscripts`: signed in there. */
+export function whyNoScript(sync: TabSync | null, page: string, eroscripts: boolean | null): Why {
+  if (onScriptSite(page)) return { text: "No script for this page. Download one here and Slate attaches it." };
+  const marking = sync?.marking ?? false;
+  const online = sync?.online ?? false;
+  const list = (marking && (sync?.links ?? 0) >= LIST_LINKS) || looksLikeSearch(page);
+  if (list) {
+    if (!marking)
+      return {
+        text: online
+          ? "This page lists videos. Turn on marks in Settings to see which of them have a script."
+          : "This page lists videos. Turn on marks and looking online in Settings to see which of them have a script.",
+        action: "settings",
+      };
+    const marked = sync?.marked ?? 0;
+    if (marked > 0) return { text: `This page lists videos: ${marked === 1 ? "1 has a script and is marked" : `${marked} have a script and are marked`}.` };
+    if (!online) return { text: "None of the videos here fits a script in your folder. Turn on looking online in Settings to search script sites.", action: "settings" };
+    const checked = sync?.checked ?? 0;
+    if (checked === 0) return { text: "This page lists videos. Looking them up…" };
+    if (eroscripts === false)
+      return { text: `None of the ${checked} videos looked up here is on FapTap. Sign in to EroScripts to search there too.`, action: "eroscripts" };
+    return { text: `None of the ${checked} videos looked up here has a script online yet.` };
+  }
+  if (!online) return { text: "No script for this page. Turn on looking online in Settings to search FapTap and EroScripts.", action: "settings" };
+  if (eroscripts === false) return { text: "Nothing on FapTap for this page. Sign in to EroScripts in a tab to search it too.", action: "eroscripts" };
+  return { text: "Nothing on FapTap or EroScripts for this page." };
 }
 
 /** Under the toolbar: the script a device plays with the video in the tab. */
@@ -38,10 +83,13 @@ export default function SyncBar({ tab, page, sync, onChange, onSettings, onClose
   // that, one online (only if the user turned looking online on).
   const [found, setFound] = useState<Suggestion | null>(null);
   const [online, setOnline] = useState<Found | null>(null);
+  // Signed in to EroScripts, once asked (only when nothing was found).
+  const [eroscripts, setEroscripts] = useState<boolean | null>(null);
   const hasScript = Boolean(sync?.script);
   useEffect(() => {
     setFound(null);
     setOnline(null);
+    setEroscripts(null);
     if (hasScript) return;
     let cancelled = false;
     void hapticsApi
@@ -51,7 +99,12 @@ export default function SyncBar({ tab, page, sync, onChange, onSettings, onClose
         setFound(s);
         if (s || onScriptSite(page)) return;
         const list = await hapticsApi.lookup({ tab });
-        if (!cancelled) setOnline(list?.[0] ?? null);
+        if (cancelled) return;
+        setOnline(list?.[0] ?? null);
+        if (!list?.length) {
+          const status = await hapticsApi.onlineStatus().catch(() => null);
+          if (!cancelled && status?.on) setEroscripts(status.eroscripts);
+        }
       })
       .catch(() => {});
     return () => {
@@ -112,6 +165,8 @@ export default function SyncBar({ tab, page, sync, onChange, onSettings, onClose
   }
 
   const status = sync ? videoText(sync) : "";
+  const why = whyNoScript(sync, page, eroscripts);
+  const nothing = !sync?.script && !found && !online;
 
   return (
     <div className="sync-bar" role="region" aria-label="Device sync">
@@ -129,10 +184,12 @@ export default function SyncBar({ tab, page, sync, onChange, onSettings, onClose
       ) : online ? (
         <span className="sync-text" title={online.title}>
           Found on {online.site}: <strong>{online.title}</strong>
-          <span className="muted"> · {online.actions} moves · download it there and it is used here</span>
+          <span className="muted">
+            {online.actions > 0 && ` · ${online.actions} moves`} · download it there and it is used here
+          </span>
         </span>
       ) : (
-        <span className="sync-text muted">No script for this page. The device follows the biggest video on it.</span>
+        <span className="sync-text muted">{why.text}</span>
       )}
       {sync && sync.marked > 0 && (
         <button
@@ -142,6 +199,17 @@ export default function SyncBar({ tab, page, sync, onChange, onSettings, onClose
           onClick={() => void only(!sync.only_marked)}
         >
           Only the {sync.marked} with scripts
+        </button>
+      )}
+      {/* Without a device, "Connect a device" below opens the same settings. */}
+      {nothing && why.action === "settings" && sync?.connected !== false && (
+        <button type="button" className="small" onClick={onSettings}>
+          Settings
+        </button>
+      )}
+      {nothing && why.action === "eroscripts" && (
+        <button type="button" className="small" onClick={() => void browserApi.open(EROSCRIPTS)}>
+          Sign in to EroScripts
         </button>
       )}
       {sync && !sync.connected && (

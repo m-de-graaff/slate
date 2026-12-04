@@ -1,15 +1,16 @@
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, expect, test, vi } from "vitest";
-import SyncBar from "./SyncBar";
+import SyncBar, { whyNoScript } from "./SyncBar";
 import { hapticsApi, type TabSync } from "./api";
 
 vi.mock("./api", () => ({
-  hapticsApi: { tabAttach: vi.fn(), tabDetach: vi.fn(), suggest: vi.fn(), tabAttachFound: vi.fn(), tabOnly: vi.fn(), lookup: vi.fn(), openFound: vi.fn() },
+  hapticsApi: { tabAttach: vi.fn(), tabDetach: vi.fn(), suggest: vi.fn(), tabAttachFound: vi.fn(), tabOnly: vi.fn(), lookup: vi.fn(), openFound: vi.fn(), onlineStatus: vi.fn() },
 }));
+vi.mock("../browser/api", () => ({ browserApi: { open: vi.fn() } }));
 
 const api = vi.mocked(hapticsApi);
-const none: TabSync = { script: null, following: false, video: null, connected: true, marked: 0, only_marked: false };
+const none: TabSync = { script: null, following: false, video: null, connected: true, marked: 0, only_marked: false, links: 0, checked: 0, marking: false, online: false };
 const synced: TabSync = {
   script: { page: "https://v.example/1", name: "scene.funscript", actions: 320, duration_ms: 600_000 },
   following: true,
@@ -17,12 +18,17 @@ const synced: TabSync = {
   connected: true,
   marked: 0,
   only_marked: false,
+  links: 0,
+  checked: 0,
+  marking: false,
+  online: false,
 };
 
 beforeEach(() => {
   vi.clearAllMocks();
   api.suggest.mockResolvedValue(null);
   api.lookup.mockResolvedValue([]);
+  api.onlineStatus.mockResolvedValue({ on: true, eroscripts: false });
 });
 
 const bar = (sync: TabSync, onChange = vi.fn(), onSettings = vi.fn()) =>
@@ -101,4 +107,33 @@ test("pages on the script site itself are not looked up", async () => {
   await Promise.resolve();
   expect(api.suggest).toHaveBeenCalled();
   expect(api.lookup).not.toHaveBeenCalled();
+});
+
+test("with nothing found, the bar says why and what would help", async () => {
+  const onSettings = vi.fn();
+  bar(none, vi.fn(), onSettings);
+  expect(await screen.findByText(/Turn on looking online in Settings/)).toBeInTheDocument();
+  await userEvent.click(screen.getByRole("button", { name: "Settings" }));
+  expect(onSettings).toHaveBeenCalled();
+});
+
+test("signed out of EroScripts, the bar offers its sign-in", async () => {
+  const { browserApi } = await import("../browser/api");
+  bar({ ...none, online: true });
+  expect(await screen.findByText(/Nothing on FapTap for this page/)).toBeInTheDocument();
+  await userEvent.click(screen.getByRole("button", { name: "Sign in to EroScripts" }));
+  expect(browserApi.open).toHaveBeenCalledWith("https://discuss.eroscripts.com/");
+});
+
+test("a search page is a list of videos: the marks answer, not the page's title", () => {
+  const search = "https://videos.example/video/search?search=jane+doe";
+  expect(whyNoScript(none, search, null).text).toMatch(/Turn on marks and looking online/);
+  const marking = { ...none, marking: true, online: true, links: 40 };
+  expect(whyNoScript({ ...marking, marked: 3 }, "https://videos.example/", null).text).toBe("This page lists videos: 3 have a script and are marked.");
+  expect(whyNoScript(marking, "https://videos.example/", null).text).toBe("This page lists videos. Looking them up…");
+  expect(whyNoScript({ ...marking, checked: 12 }, "https://videos.example/", false)).toEqual({
+    text: "None of the 12 videos looked up here is on FapTap. Sign in to EroScripts to search there too.",
+    action: "eroscripts",
+  });
+  expect(whyNoScript({ ...marking, checked: 12 }, "https://videos.example/", true).text).toBe("None of the 12 videos looked up here has a script online yet.");
 });

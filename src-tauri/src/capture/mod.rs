@@ -591,7 +591,7 @@ pub fn note_user_agent(agent: String) {
     }
 }
 
-fn user_agent() -> Option<String> {
+pub(crate) fn user_agent() -> Option<String> {
     lock(&USER_AGENT).clone()
 }
 

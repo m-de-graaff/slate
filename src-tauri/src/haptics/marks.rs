@@ -1,8 +1,8 @@
 //! Marks on web pages: video links that a script in the user's own folder fits get a small
 //! "Script" badge, and the page can be narrowed to only those. Off unless the user turns it on:
 //! the page can see the marks, though never the scripts' names. With looking online on too,
-//! links on the sites the library's videos come from are also looked up on FapTap, a few at a
-//! time, and the ones found there get a "FapTap" badge.
+//! the other links are looked up online (FapTap, and EroScripts while the user is signed in to
+//! it), a few at a time, on any site, and the ones found get a badge naming the site.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
@@ -40,9 +40,10 @@ pub const SCAN: &str = "(() => {
   return out;
 })()";
 
-/// The script that badges links `ids` (a script in the folder) and `online` (one on FapTap)
-/// and narrows the page to them while `only` is on. Returns how many links are marked.
-pub fn mark_script(ids: &[u32], online: &[u32], only: bool) -> String {
+/// The script that badges links `ids` (a script in the folder) and `online` (one on the site
+/// named with it) and narrows the page to them while `only` is on. Returns how many links are
+/// marked.
+pub fn mark_script(ids: &[u32], online: &[(u32, &'static str)], only: bool) -> String {
     let ids = serde_json::to_string(ids).unwrap_or_else(|_| "[]".into());
     let online = serde_json::to_string(online).unwrap_or_else(|_| "[]".into());
     format!(
@@ -68,7 +69,7 @@ pub fn mark_script(ids: &[u32], online: &[u32], only: bool) -> String {
     host.append(mark);
   }};
   for (const id of ids) badge(id, 'Script');
-  for (const id of online) badge(id, 'FapTap');
+  for (const [id, site] of online) badge(id, site);
   for (const a of document.querySelectorAll('a[data-slate-seen]')) cardOf(a).dataset.slateCard = '1';
   document.documentElement.classList.toggle('slate-only', only);
   return document.querySelectorAll('[data-slate-match]').length;
@@ -83,10 +84,12 @@ pub struct PageMarks {
     pub page: String,
     pub count: usize,
     pub only: bool,
+    /// Video links seen on the page.
+    pub links: usize,
     /// Links the folder had nothing for, still to be looked up online.
     waiting: Vec<(u32, String)>,
     /// Lookups made for this page.
-    asked: usize,
+    pub asked: usize,
 }
 
 /// Lookups online per look at a page, and per page in all.
@@ -169,11 +172,17 @@ fn look_once(app: &AppHandle, haptics: &Haptics, prefs: &super::Prefs) {
     });
     let Ok(Some(result)) = rx.recv_timeout(Duration::from_secs(5)) else { return };
     let links: Vec<(u32, String)> = serde_json::from_str(&result).unwrap_or_default();
+    {
+        let mut marks = lock(&haptics.marks.page);
+        if marks.tab == tab && marks.page == page {
+            marks.links += links.len();
+        }
+    }
     let entries = if prefs.folder.trim().is_empty() { Default::default() } else { haptics.folder.entries(&prefs.folder) };
     let (matched, rest): (Vec<_>, Vec<_>) =
         links.into_iter().partition(|(_, text)| matching::best(text, entries.iter().map(|e| (e.words(), ()))).is_some());
     let matched: Vec<u32> = matched.into_iter().map(|(id, _)| id).collect();
-    let found = if prefs.online && from_the_library(app, &url) { look_online(app, haptics, tab, &page, rest) } else { Vec::new() };
+    let found = if prefs.online { look_online(app, haptics, tab, &page, rest) } else { Vec::new() };
     let (tx, rx) = mpsc::channel();
     crate::browser::run_script(app, tab, mark_script(&matched, &found, only), move |result| {
         let _ = tx.send(result);
@@ -186,17 +195,9 @@ fn look_once(app: &AppHandle, haptics: &Haptics, prefs: &super::Prefs) {
     }
 }
 
-/// True if `url` is on a site a video in the library came from.
-fn from_the_library(app: &AppHandle, url: &str) -> bool {
-    let Some(site) = crate::browser::blocker::site_of(url) else { return false };
-    app.state::<crate::state::AppState>()
-        .with_session(|session| Ok(slate_core::videos::sites(session.db())?))
-        .is_ok_and(|sites| sites.contains(&site))
-}
-
-/// Queues `links` for page `page` in tab `tab` and looks up the next few on FapTap.
-/// Returns the links found there.
-fn look_online(app: &AppHandle, haptics: &Haptics, tab: u32, page: &str, links: Vec<(u32, String)>) -> Vec<u32> {
+/// Queues `links` for page `page` in tab `tab` and looks up the next few online. Returns the
+/// links found, each with the site that has the best match.
+fn look_online(app: &AppHandle, haptics: &Haptics, tab: u32, page: &str, links: Vec<(u32, String)>) -> Vec<(u32, &'static str)> {
     let next: Vec<(u32, String)> = {
         let mut marks = lock(&haptics.marks.page);
         if marks.tab != tab || marks.page != page {
@@ -207,10 +208,16 @@ fn look_online(app: &AppHandle, haptics: &Haptics, tab: u32, page: &str, links: 
         marks.asked += take;
         marks.waiting.drain(..take).collect()
     };
+    if next.is_empty() {
+        return Vec::new();
+    }
     let proxy_url = app.state::<crate::net::Net>().proxy_url();
+    let ero = super::eroscripts_session(app);
     next.into_iter()
-        .filter(|(_, text)| haptics.online.lookup(&proxy_url, text).is_ok_and(|found| !found.is_empty()))
-        .map(|(id, _)| id)
+        .filter_map(|(id, text)| {
+            let found = haptics.online.lookup(&proxy_url, ero.as_ref(), &text).ok()?;
+            found.first().map(|best| (id, best.site))
+        })
         .collect()
 }
 
@@ -220,8 +227,8 @@ mod tests {
 
     #[test]
     fn the_mark_script_carries_only_numbers_and_a_switch() {
-        let script = mark_script(&[3, 17], &[5], true);
-        assert!(script.ends_with("})([3,17], [5], true)"));
+        let script = mark_script(&[3, 17], &[(5, "FapTap"), (8, "EroScripts")], true);
+        assert!(script.ends_with(r#"})([3,17], [[5,"FapTap"],[8,"EroScripts"]], true)"#), "{script}");
         assert!(mark_script(&[], &[], false).ends_with("})([], [], false)"));
         assert!(!script.contains("funscript"), "nothing of the user's scripts reaches the page");
     }
