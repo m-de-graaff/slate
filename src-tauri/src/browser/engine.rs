@@ -65,9 +65,26 @@ fn browser_args(proxy_port: u16) -> String {
 /// All tabs of one session share one in-memory profile.
 const PROFILE_NAME: &str = "session";
 
-/// True if any video in the page's main document is playing.
-const MEDIA_PROBE: &str =
-    "[...document.querySelectorAll('video')].some(v => !v.paused && !v.ended && v.readyState > 2)";
+/// True if any video or audio element is playing: in the page, inside players built from shadow
+/// DOM, and in frames of the same origin. Frames of other origins cannot be looked into; a
+/// player there that makes sound is caught by the tab being audible.
+const MEDIA_PROBE: &str = "(() => {
+  const playing = (m) => !m.paused && !m.ended && m.readyState > 2;
+  const look = (root, depth) => {
+    if (depth > 4) return false;
+    if ([...root.querySelectorAll('video, audio')].some(playing)) return true;
+    for (const el of root.querySelectorAll('*')) {
+      if (el.shadowRoot && look(el.shadowRoot, depth + 1)) return true;
+      if (el.tagName === 'IFRAME' || el.tagName === 'FRAME') {
+        let doc = null;
+        try { doc = el.contentDocument; } catch (e) {}
+        if (doc && look(doc, depth + 1)) return true;
+      }
+    }
+    return false;
+  };
+  return look(document, 0);
+})()";
 
 struct LiveTab {
     container: HWND,

@@ -40,6 +40,12 @@ pub fn decide(probe: &Probe, settings: &Settings) -> Option<LockReason> {
     None
 }
 
+/// How long nothing has happened: no input, and nothing playing. When a video stops, the idle
+/// time starts counting from then, so pausing after a long film does not lock at once.
+pub fn quiet_secs(input_idle_secs: u64, since_media_secs: Option<u64>) -> u64 {
+    since_media_secs.map_or(input_idle_secs, |since| input_idle_secs.min(since))
+}
+
 /// The single path by which the app locks: hide (for the panic key), save what the profile
 /// remembers, destroy every tab and its
 /// working folder, then close the session. A tab whose opening was already under way when the
@@ -77,6 +83,7 @@ pub fn spawn(app: AppHandle) {
     thread::spawn(move || {
         let mut last_tick = SystemTime::now();
         let mut ticks = 0u32;
+        let mut last_media: Option<SystemTime> = None;
         loop {
             thread::sleep(Duration::from_secs(POLL_SECS));
             let now = SystemTime::now();
@@ -84,11 +91,16 @@ pub fn spawn(app: AppHandle) {
             last_tick = now;
             // Answers to this probe arrive before the next tick and are read then.
             crate::browser::probe_media(&app);
+            let media_active = app.state::<crate::browser::Browser>().media_active() || crate::library::playing();
+            if media_active {
+                last_media = Some(now);
+            }
+            let since_media = last_media.and_then(|at| now.duration_since(at).ok()).map(|d| d.as_secs());
             let probe = Probe {
-                idle_secs: os::idle_secs(),
+                idle_secs: quiet_secs(os::idle_secs(), since_media),
                 tick_gap_secs,
                 os_locked: os::os_locked(),
-                media_active: app.state::<crate::browser::Browser>().media_active() || crate::library::playing(),
+                media_active,
             };
             let settings = app.state::<AppState>().settings();
             if decide(&probe, &settings).is_some() {
@@ -186,6 +198,19 @@ mod tests {
         let s = Settings::default();
         assert_eq!(decide(&Probe { idle_secs: 299, ..quiet() }, &s), None);
         assert_eq!(decide(&Probe { idle_secs: 300, ..quiet() }, &s), Some(LockReason::Idle));
+    }
+
+    #[test]
+    fn a_playing_video_holds_off_the_idle_lock_and_the_count_restarts_when_it_stops() {
+        let s = Settings::default();
+        assert_eq!(decide(&Probe { idle_secs: 99_999, media_active: true, ..quiet() }, &s), None);
+        // Untouched for an hour, but the film only ended a minute ago: not idle yet.
+        assert_eq!(quiet_secs(3600, Some(60)), 60);
+        assert_eq!(decide(&Probe { idle_secs: quiet_secs(3600, Some(60)), ..quiet() }, &s), None);
+        assert_eq!(decide(&Probe { idle_secs: quiet_secs(3600, Some(300)), ..quiet() }, &s), Some(LockReason::Idle));
+        // Recent input still counts; with nothing ever played, only input counts.
+        assert_eq!(quiet_secs(10, Some(600)), 10);
+        assert_eq!(quiet_secs(400, None), 400);
     }
 
     #[test]
