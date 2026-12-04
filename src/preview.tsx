@@ -90,6 +90,11 @@ const answers: Record<string, unknown> = {
     only_marked: false,
   },
   scripts_folder_count: 214,
+  // "Make one" in the player goes straight to shaping: the job is done.
+  script_make: { video: 2, state: "done", progress: 1, error: null, actions: 96 },
+  script_shape: { video: 2, actions: 96, graph: Array.from({ length: 300 }, (_, i) => Math.round(50 + 45 * Math.sin(i / 4) * (0.6 + 0.4 * Math.sin(i / 37)))) },
+  script_feel: true,
+  script_keep: 96,
   script_lookup: [{ site: "FapTap", title: "Short clip, the full scene", url: "https://faptap.net/v/1", actions: 640, duration_ms: 42_000, score: 0.8 }],
   scripts_list: [{ video: 1, name: "evening-walk.funscript", actions: 1240, duration_ms: 750_000 }],
   sharing_status: {
