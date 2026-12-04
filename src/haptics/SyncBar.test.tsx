@@ -5,7 +5,7 @@ import SyncBar from "./SyncBar";
 import { hapticsApi, type TabSync } from "./api";
 
 vi.mock("./api", () => ({
-  hapticsApi: { tabAttach: vi.fn(), tabDetach: vi.fn(), suggest: vi.fn(), tabAttachFound: vi.fn(), tabOnly: vi.fn() },
+  hapticsApi: { tabAttach: vi.fn(), tabDetach: vi.fn(), suggest: vi.fn(), tabAttachFound: vi.fn(), tabOnly: vi.fn(), lookup: vi.fn(), openFound: vi.fn() },
 }));
 
 const api = vi.mocked(hapticsApi);
@@ -22,6 +22,7 @@ const synced: TabSync = {
 beforeEach(() => {
   vi.clearAllMocks();
   api.suggest.mockResolvedValue(null);
+  api.lookup.mockResolvedValue([]);
 });
 
 const bar = (sync: TabSync, onChange = vi.fn(), onSettings = vi.fn()) =>
@@ -80,4 +81,24 @@ test("a page with marked videos can be narrowed to only those", async () => {
   await userEvent.click(toggle);
   expect(api.tabOnly).toHaveBeenCalledWith(5, true);
   expect(onChange).toHaveBeenCalledWith(narrowed);
+});
+
+test("a script found online for the page is offered, and opened for download", async () => {
+  api.lookup.mockResolvedValue([
+    { site: "FapTap", title: "The scene", url: "https://faptap.net/v/9", actions: 300, duration_ms: 60_000, score: 0.7 },
+  ]);
+  api.openFound.mockResolvedValue(8);
+  bar(none);
+  expect(await screen.findByText("The scene")).toBeInTheDocument();
+  expect(api.lookup).toHaveBeenCalledWith({ tab: 5 });
+  await userEvent.click(screen.getByRole("button", { name: "Open" }));
+  expect(api.openFound).toHaveBeenCalledWith("https://faptap.net/v/9", { tab: 5 });
+});
+
+test("pages on the script site itself are not looked up", async () => {
+  render(<SyncBar tab={5} page="https://faptap.net/v/9" sync={none} onChange={vi.fn()} onSettings={vi.fn()} onClose={() => {}} />);
+  await screen.findByText("No script for this page", { exact: false });
+  await Promise.resolve();
+  expect(api.suggest).toHaveBeenCalled();
+  expect(api.lookup).not.toHaveBeenCalled();
 });

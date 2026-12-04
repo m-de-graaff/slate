@@ -22,6 +22,9 @@ vi.mock("../haptics/api", () => ({
     makeCancel: vi.fn(),
     suggest: vi.fn(),
     attachFound: vi.fn(),
+    lookup: vi.fn(),
+    openFound: vi.fn(),
+    onCaught: vi.fn(),
   },
 }));
 
@@ -50,6 +53,8 @@ beforeEach(() => {
   haptics.detach.mockResolvedValue();
   haptics.makeStatus.mockResolvedValue(null);
   haptics.suggest.mockResolvedValue(null);
+  haptics.lookup.mockResolvedValue([]);
+  haptics.onCaught.mockResolvedValue(() => {});
 });
 
 test("plays the video from the app's media scheme and describes it", async () => {
@@ -175,4 +180,36 @@ test("a script in the user's folder that fits the video is offered and used", as
   expect(haptics.attachFound).toHaveBeenCalledWith(1, "D:\\Scripts\\first.funscript");
   expect(await screen.findByText("Synced to", { exact: false })).toBeInTheDocument();
   expect(screen.getByRole("button", { name: "Remove" })).toBeInTheDocument();
+});
+
+test("a script found online is opened in a tab, and attached once downloaded there", async () => {
+  haptics.lookup.mockResolvedValue([
+    { site: "FapTap", title: "First, the scene", url: "https://faptap.net/v/111", actions: 1200, duration_ms: 600_000, score: 0.8 },
+  ]);
+  haptics.openFound.mockResolvedValue(7);
+  let caught: (video: number | null) => void = () => {};
+  haptics.onCaught.mockImplementation(async (handler) => {
+    caught = handler;
+    return () => {};
+  });
+  const onShowPage = vi.fn();
+  render(<Player queue={[1]} index={0} onIndex={() => {}} onClose={() => {}} onOpenPage={() => {}} onShowPage={onShowPage} />);
+  expect(await screen.findByText("First, the scene")).toBeInTheDocument();
+  expect(screen.getByText("· 1200 moves", { exact: false })).toBeInTheDocument();
+  await userEvent.click(screen.getByRole("button", { name: "Open" }));
+  expect(haptics.openFound).toHaveBeenCalledWith("https://faptap.net/v/111", { video: 1 });
+  expect(onShowPage).toHaveBeenCalled();
+  expect(screen.getByText("Download the script on", { exact: false })).toBeInTheDocument();
+  haptics.load.mockResolvedValue(true);
+  haptics.scripts.mockResolvedValue([{ video: 1, name: "first.funscript", actions: 1200, duration_ms: 600_000 }]);
+  caught(2);
+  caught(1);
+  expect(await screen.findByText("Synced to", { exact: false })).toBeInTheDocument();
+});
+
+test("nothing is looked up online while a folder script fits", async () => {
+  haptics.suggest.mockResolvedValue({ path: "D:/s/first.funscript", name: "first.funscript", score: 0.9 });
+  render(<Player queue={[1]} index={0} onIndex={() => {}} onClose={() => {}} onOpenPage={() => {}} />);
+  expect(await screen.findByText("first.funscript")).toBeInTheDocument();
+  expect(haptics.lookup).not.toHaveBeenCalled();
 });

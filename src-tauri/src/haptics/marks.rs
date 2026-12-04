@@ -1,6 +1,8 @@
 //! Marks on web pages: video links that a script in the user's own folder fits get a small
 //! "Script" badge, and the page can be narrowed to only those. Off unless the user turns it on:
-//! the page can see the marks, though never the scripts' names.
+//! the page can see the marks, though never the scripts' names. With looking online on too,
+//! links on the sites the library's videos come from are also looked up on FapTap, a few at a
+//! time, and the ones found there get a "FapTap" badge.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
@@ -38,12 +40,13 @@ pub const SCAN: &str = "(() => {
   return out;
 })()";
 
-/// The script that badges links `ids` and narrows the page to them while `only` is on.
-/// Returns how many links on the page are marked.
-pub fn mark_script(ids: &[u32], only: bool) -> String {
+/// The script that badges links `ids` (a script in the folder) and `online` (one on FapTap)
+/// and narrows the page to them while `only` is on. Returns how many links are marked.
+pub fn mark_script(ids: &[u32], online: &[u32], only: bool) -> String {
     let ids = serde_json::to_string(ids).unwrap_or_else(|_| "[]".into());
+    let online = serde_json::to_string(online).unwrap_or_else(|_| "[]".into());
     format!(
-        "((ids, only) => {{
+        "((ids, online, only) => {{
   if (!document.getElementById('slate-marks')) {{
     const s = document.createElement('style');
     s.id = 'slate-marks';
@@ -51,23 +54,25 @@ pub fn mark_script(ids: &[u32], only: bool) -> String {
     (document.head || document.documentElement).append(s);
   }}
   const cardOf = (a) => a.closest('li, article') || a.parentElement || a;
-  for (const id of ids) {{
+  const badge = (id, label) => {{
     const a = document.querySelector('a[data-slate-seen=\"' + id + '\"]');
-    if (!a) continue;
+    if (!a) return;
     cardOf(a).dataset.slateMatch = '1';
     const pic = a.querySelector('img, video, picture');
     const host = (pic && pic.parentElement) || a;
-    if (host.querySelector(':scope > .slate-mark')) continue;
+    if (host.querySelector(':scope > .slate-mark')) return;
     if (getComputedStyle(host).position === 'static') host.style.position = 'relative';
     const mark = document.createElement('span');
     mark.className = 'slate-mark';
-    mark.textContent = 'Script';
+    mark.textContent = label;
     host.append(mark);
-  }}
+  }};
+  for (const id of ids) badge(id, 'Script');
+  for (const id of online) badge(id, 'FapTap');
   for (const a of document.querySelectorAll('a[data-slate-seen]')) cardOf(a).dataset.slateCard = '1';
   document.documentElement.classList.toggle('slate-only', only);
   return document.querySelectorAll('[data-slate-match]').length;
-}})({ids}, {only})"
+}})({ids}, {online}, {only})"
     )
 }
 
@@ -78,7 +83,15 @@ pub struct PageMarks {
     pub page: String,
     pub count: usize,
     pub only: bool,
+    /// Links the folder had nothing for, still to be looked up online.
+    waiting: Vec<(u32, String)>,
+    /// Lookups made for this page.
+    asked: usize,
 }
+
+/// Lookups online per look at a page, and per page in all.
+const ASK_PER_LOOK: usize = 3;
+const ASK_PER_PAGE: usize = 40;
 
 #[derive(Default)]
 pub struct Marks {
@@ -110,11 +123,11 @@ impl Marks {
             }
             marks.only = only;
         }
-        crate::browser::run_script(app, tab, mark_script(&[], only), |_| {});
+        crate::browser::run_script(app, tab, mark_script(&[], &[], only), |_| {});
     }
 
     /// Starts looking at pages, unless already looking. Stops by itself once the user turns
-    /// marks off or no folder is set.
+    /// marks off, or has neither a folder nor looking online.
     pub fn start(app: &AppHandle) {
         let haptics = app.state::<Haptics>();
         if haptics.marks.running.swap(true, Ordering::SeqCst) {
@@ -125,11 +138,11 @@ impl Marks {
             let haptics = app.state::<Haptics>();
             loop {
                 let prefs = super::lock(&haptics.prefs).clone();
-                if !prefs.mark_pages || prefs.folder.trim().is_empty() {
+                if !prefs.mark_pages || (prefs.folder.trim().is_empty() && !prefs.online) {
                     haptics.marks.running.store(false, Ordering::SeqCst);
                     return;
                 }
-                look_once(&app, &haptics, &prefs.folder);
+                look_once(&app, &haptics, &prefs);
                 thread::sleep(EVERY);
             }
         });
@@ -137,7 +150,7 @@ impl Marks {
 }
 
 /// Marks what is new on the page in front.
-fn look_once(app: &AppHandle, haptics: &Haptics, folder: &str) {
+fn look_once(app: &AppHandle, haptics: &Haptics, prefs: &super::Prefs) {
     let Some(tab) = crate::browser::active_tab(app) else { return };
     let Some(url) = crate::browser::tab_url(app, tab).filter(|u| u.starts_with("https://") || u.starts_with("http://")) else {
         return;
@@ -156,14 +169,13 @@ fn look_once(app: &AppHandle, haptics: &Haptics, folder: &str) {
     });
     let Ok(Some(result)) = rx.recv_timeout(Duration::from_secs(5)) else { return };
     let links: Vec<(u32, String)> = serde_json::from_str(&result).unwrap_or_default();
-    let entries = haptics.folder.entries(folder);
-    let matched: Vec<u32> = links
-        .into_iter()
-        .filter(|(_, text)| matching::best(text, entries.iter().map(|e| (e.words(), ()))).is_some())
-        .map(|(id, _)| id)
-        .collect();
+    let entries = if prefs.folder.trim().is_empty() { Default::default() } else { haptics.folder.entries(&prefs.folder) };
+    let (matched, rest): (Vec<_>, Vec<_>) =
+        links.into_iter().partition(|(_, text)| matching::best(text, entries.iter().map(|e| (e.words(), ()))).is_some());
+    let matched: Vec<u32> = matched.into_iter().map(|(id, _)| id).collect();
+    let found = if prefs.online && from_the_library(app, &url) { look_online(app, haptics, tab, &page, rest) } else { Vec::new() };
     let (tx, rx) = mpsc::channel();
-    crate::browser::run_script(app, tab, mark_script(&matched, only), move |result| {
+    crate::browser::run_script(app, tab, mark_script(&matched, &found, only), move |result| {
         let _ = tx.send(result);
     });
     if let Ok(Some(count)) = rx.recv_timeout(Duration::from_secs(5)) {
@@ -174,15 +186,43 @@ fn look_once(app: &AppHandle, haptics: &Haptics, folder: &str) {
     }
 }
 
+/// True if `url` is on a site a video in the library came from.
+fn from_the_library(app: &AppHandle, url: &str) -> bool {
+    let Some(site) = crate::browser::blocker::site_of(url) else { return false };
+    app.state::<crate::state::AppState>()
+        .with_session(|session| Ok(slate_core::videos::sites(session.db())?))
+        .is_ok_and(|sites| sites.contains(&site))
+}
+
+/// Queues `links` for page `page` in tab `tab` and looks up the next few on FapTap.
+/// Returns the links found there.
+fn look_online(app: &AppHandle, haptics: &Haptics, tab: u32, page: &str, links: Vec<(u32, String)>) -> Vec<u32> {
+    let next: Vec<(u32, String)> = {
+        let mut marks = lock(&haptics.marks.page);
+        if marks.tab != tab || marks.page != page {
+            return Vec::new();
+        }
+        marks.waiting.extend(links);
+        let take = ASK_PER_LOOK.min(ASK_PER_PAGE.saturating_sub(marks.asked)).min(marks.waiting.len());
+        marks.asked += take;
+        marks.waiting.drain(..take).collect()
+    };
+    let proxy_url = app.state::<crate::net::Net>().proxy_url();
+    next.into_iter()
+        .filter(|(_, text)| haptics.online.lookup(&proxy_url, text).is_ok_and(|found| !found.is_empty()))
+        .map(|(id, _)| id)
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn the_mark_script_carries_only_numbers_and_a_switch() {
-        let script = mark_script(&[3, 17], true);
-        assert!(script.ends_with("})([3,17], true)"));
-        assert!(mark_script(&[], false).ends_with("})([], false)"));
+        let script = mark_script(&[3, 17], &[5], true);
+        assert!(script.ends_with("})([3,17], [5], true)"));
+        assert!(mark_script(&[], &[], false).ends_with("})([], [], false)"));
         assert!(!script.contains("funscript"), "nothing of the user's scripts reaches the page");
     }
 }

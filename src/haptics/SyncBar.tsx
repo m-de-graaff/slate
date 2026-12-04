@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type ChangeEvent } from "react";
 import { errorMessage } from "../api";
 import Icon from "../Icon";
 import { formatDuration } from "../library/api";
-import { hapticsApi, type Suggestion, type TabSync } from "./api";
+import { hapticsApi, type Found, type Suggestion, type TabSync } from "./api";
 
 type Props = {
   tab: number;
@@ -20,25 +20,54 @@ function videoText(sync: TabSync): string {
   return sync.video.playing ? `Following at ${formatDuration(sync.video.time_ms)}` : `Paused at ${formatDuration(sync.video.time_ms)}`;
 }
 
+/** True on a script site itself: its own videos are not looked up there. */
+function onScriptSite(page: string): boolean {
+  try {
+    const host = new URL(page).hostname;
+    return host === "faptap.net" || host.endsWith(".faptap.net");
+  } catch {
+    return false;
+  }
+}
+
 /** Under the toolbar: the script a device plays with the video in the tab. */
 export default function SyncBar({ tab, page, sync, onChange, onSettings, onClose }: Props) {
   const fileRef = useRef<HTMLInputElement>(null);
   const [error, setError] = useState("");
-  // Without a script, one from the user's folder whose name fits the page's title.
+  // Without a script, one from the user's folder whose name fits the page's title; failing
+  // that, one online (only if the user turned looking online on).
   const [found, setFound] = useState<Suggestion | null>(null);
+  const [online, setOnline] = useState<Found | null>(null);
   const hasScript = Boolean(sync?.script);
   useEffect(() => {
     setFound(null);
+    setOnline(null);
     if (hasScript) return;
     let cancelled = false;
     void hapticsApi
       .suggest({ tab })
-      .then((s) => !cancelled && setFound(s))
+      .then(async (s) => {
+        if (cancelled) return;
+        setFound(s);
+        if (s || onScriptSite(page)) return;
+        const list = await hapticsApi.lookup({ tab });
+        if (!cancelled) setOnline(list?.[0] ?? null);
+      })
       .catch(() => {});
     return () => {
       cancelled = true;
     };
   }, [tab, hasScript, page]);
+
+  async function openOnline() {
+    if (!online) return;
+    setError("");
+    try {
+      await hapticsApi.openFound(online.url, { tab });
+    } catch (e) {
+      setError(errorMessage(e));
+    }
+  }
 
   async function useFound() {
     if (!found) return;
@@ -97,6 +126,11 @@ export default function SyncBar({ tab, page, sync, onChange, onSettings, onClose
         <span className="sync-text">
           Found in your folder: <strong>{found.name}</strong>
         </span>
+      ) : online ? (
+        <span className="sync-text" title={online.title}>
+          Found on {online.site}: <strong>{online.title}</strong>
+          <span className="muted"> · {online.actions} moves · download it there and it is used here</span>
+        </span>
       ) : (
         <span className="sync-text muted">No script for this page. The device follows the biggest video on it.</span>
       )}
@@ -131,7 +165,12 @@ export default function SyncBar({ tab, page, sync, onChange, onSettings, onClose
               Use it
             </button>
           )}
-          <button type="button" className={found ? "ghost small" : "small"} onClick={() => fileRef.current?.click()}>
+          {!found && online && (
+            <button type="button" className="small" onClick={() => void openOnline()}>
+              Open
+            </button>
+          )}
+          <button type="button" className={found || online ? "ghost small" : "small"} onClick={() => fileRef.current?.click()}>
             Add a script…
           </button>
         </>

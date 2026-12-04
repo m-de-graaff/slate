@@ -97,6 +97,7 @@ fn page(path: &str, port: u16) -> (&'static str, String) {
         "/thumbs" => ("text/html",
             "<!doctype html><title>Selftest Thumbs</title><body><ul>             <li><a href=\"/v/1\"><img alt=\"Morning Swim with Jane Doe\" width=120 height=68></a><p>Morning Swim with Jane Doe</p></li>             <li><a href=\"/v/2\"><img alt=\"Evening Run\" width=120 height=68></a><p>Evening Run</p></li>             <li><a href=\"/v/3\"><img alt=\"Cooking Show\" width=120 height=68></a><p>Cooking Show</p></li></ul>".into()),
         "/download" => ("application/octet-stream", "binary".into()),
+        "/get-script" => ("application/octet-stream", r#"{"actions":[{"at":0,"pos":0},{"at":500,"pos":100},{"at":1000,"pos":0}]}"#.into()),
         // A page on one site that pulls a script from an "ad" site, an image from a third
         // site and an image from itself.
         "/blocktest" => ("text/html", format!(
@@ -156,6 +157,7 @@ fn serve() -> u16 {
                 let (content_type, body) = page(&path, port);
                 let extra = match path.as_str() {
                     "/download" => "Content-Disposition: attachment; filename=\"selftest.bin\"\r\n".to_string(),
+                    "/get-script" => "Content-Disposition: attachment; filename=\"Morning Swim.funscript\"\r\n".to_string(),
                     // A login: one cookie that lasts until the browser closes and that scripts
                     // cannot read, one with an expiry.
                     "/login" => format!(
@@ -907,6 +909,37 @@ pub fn run(app: AppHandle) {
     report.check("only the badged video is shown when asked", wait_for(5, || shown() == "1"), shown());
     let _ = crate::haptics::haptics_tab_only(app.clone(), a, false);
     report.check("everything is shown again", wait_for(5, || shown() == "3"), shown());
+
+    // A script downloaded while one is wanted for a page is attached to it, not cancelled; the
+    // working copy is gone afterwards.
+    let thumbs = format!("{base}/thumbs");
+    crate::haptics::expect_script(&app, crate::haptics::Target::Page { tab: a, url: thumbs.clone() });
+    let cancelled_before = engine::DOWNLOADS_CANCELLED.load(Ordering::Relaxed);
+    engine::eval(&app, a, "location.href = '/get-script'; 1");
+    let script = || crate::haptics::haptics_tab(app.clone(), app.state::<AppState>(), a).ok().and_then(|s| s.script);
+    let caught = wait_for(20, || script().is_some());
+    report.check(
+        "a script downloaded for a page is attached to it",
+        caught && script().is_some_and(|s| s.name == "Morning Swim.funscript" && s.actions == 3),
+        format!("{:?}", script().map(|s| (s.name, s.actions))),
+    );
+    report.check("it was not cancelled", engine::DOWNLOADS_CANCELLED.load(Ordering::Relaxed) == cancelled_before, "");
+    let leftovers = || {
+        fs::read_dir(browser.work_root())
+            .map(|d| d.filter_map(Result::ok).filter(|e| e.file_name().to_string_lossy().starts_with("caught-")).count())
+            .unwrap_or(0)
+    };
+    report.check("the downloaded copy is removed", wait_for(5, || leftovers() == 0), leftovers());
+    let _ = crate::haptics::haptics_tab_detach(app.clone(), app.state::<AppState>(), a);
+    // A fresh page: Chromium holds back a second automatic download from the same one.
+    let _ = browser::navigate(&app, a, &format!("{base}/"));
+    wait_for(30, || loaded(a, "Selftest One"));
+    engine::eval(&app, a, "location.href = '/get-script'; 1");
+    report.check(
+        "once caught, the next script download is cancelled again",
+        wait_for(10, || engine::DOWNLOADS_CANCELLED.load(Ordering::Relaxed) > cancelled_before),
+        "",
+    );
     let _ = crate::haptics::haptics_set_prefs(app.clone(), app.state(), app.state::<AppState>(), crate::haptics::Prefs::default());
     let _ = fs::remove_dir_all(&folder);
 

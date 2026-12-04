@@ -299,6 +299,7 @@ export default function Browser({ profile, onProfileChange, onLocked }: Props) {
                 setView("page");
                 void browserApi.open(url);
               }}
+              onShowPage={() => setView("page")}
             />
           )}
           {view === "downloads" && (

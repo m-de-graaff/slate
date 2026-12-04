@@ -25,7 +25,7 @@ use webview2_com::{
     HistoryChangedEventHandler,
     IsDocumentPlayingAudioChangedEventHandler, NavigationCompletedEventHandler,
     NavigationStartingEventHandler, NewWindowRequestedEventHandler,
-    PermissionRequestedEventHandler, SourceChangedEventHandler, WebResourceRequestedEventHandler,
+    PermissionRequestedEventHandler, SourceChangedEventHandler, StateChangedEventHandler, WebResourceRequestedEventHandler,
 };
 use windows::core::{w, Interface, BOOL, HSTRING, PCWSTR, PWSTR};
 use windows::Win32::Foundation::{E_POINTER, E_UNEXPECTED, HWND, RECT};
@@ -365,6 +365,73 @@ unsafe fn harden(core: &ICoreWebView2) -> windows::core::Result<()> {
     Ok(())
 }
 
+/// The name of a download, as the page or the server gives it.
+fn names_a_script(texts: &[&str]) -> bool {
+    texts.iter().any(|text| {
+        let text = text.to_ascii_lowercase();
+        text.split(['?', '#']).next().is_some_and(|path| path.ends_with(".funscript")) || text.contains(".funscript\"") || text.ends_with(".funscript")
+    })
+}
+
+/// Main thread only. While the user is fetching a script for a video, a `.funscript` download
+/// is saved into the session's working folder, read, handed to whoever asked and deleted.
+/// False for anything else: that is cancelled, as every download is.
+fn catch_script(app: &AppHandle, args: &ICoreWebView2DownloadStartingEventArgs) -> bool {
+    if !app.state::<crate::haptics::Haptics>().wants_script() {
+        return false;
+    }
+    let Ok(operation) = (unsafe { args.DownloadOperation() }) else { return false };
+    let uri = unsafe { read_text(|p| operation.Uri(p)) };
+    let disposition = unsafe { read_text(|p| operation.ContentDisposition(p)) };
+    let suggested = unsafe { read_text(|p| args.ResultFilePath(p)) };
+    let name = Path::new(&suggested).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    if !names_a_script(&[&uri, &disposition, &name]) {
+        return false;
+    }
+    // Straight in the working folder, which is emptied when the session locks.
+    let dir = app.state::<Browser>().work_root().to_path_buf();
+    if fs::create_dir_all(&dir).is_err() {
+        return false;
+    }
+    let path = dir.join(format!("caught-{}.funscript", hex::encode(rand::random::<[u8; 8]>())));
+    let target = HSTRING::from(path.as_os_str());
+    if unsafe { args.SetResultFilePath(PCWSTR(target.as_ptr())) }.is_err() {
+        return false;
+    }
+    let _ = unsafe { args.SetHandled(true) };
+    let handle = app.clone();
+    let mut token = 0i64;
+    let watched = unsafe {
+        operation.add_StateChanged(
+            &StateChangedEventHandler::create(Box::new(move |sender, _| {
+                let Some(operation) = sender else { return Ok(()) };
+                let mut state = COREWEBVIEW2_DOWNLOAD_STATE::default();
+                operation.State(&mut state)?;
+                if state == COREWEBVIEW2_DOWNLOAD_STATE_IN_PROGRESS {
+                    return Ok(());
+                }
+                let (app, path, name) = (handle.clone(), path.clone(), name.clone());
+                let completed = state == COREWEBVIEW2_DOWNLOAD_STATE_COMPLETED;
+                thread::spawn(move || {
+                    let text = completed
+                        .then(|| fs::metadata(&path).ok().filter(|m| m.len() <= 32 * 1024 * 1024).and_then(|_| fs::read_to_string(&path).ok()))
+                        .flatten();
+                    let _ = fs::remove_file(&path);
+                    if let Some(text) = text {
+                        crate::haptics::deliver(&app, &name, &text);
+                    }
+                });
+                Ok(())
+            })),
+            &mut token,
+        )
+    };
+    if watched.is_err() {
+        let _ = unsafe { args.SetCancel(true) };
+    }
+    true
+}
+
 unsafe fn read_text(read: impl FnOnce(*mut PWSTR) -> windows::core::Result<()>) -> String {
     let mut text = PWSTR::null();
     if read(&mut text).is_ok() {
@@ -649,9 +716,13 @@ unsafe fn wire(
         &mut token,
     )?;
 
+    let catcher = app.clone();
     core.cast::<ICoreWebView2_4>()?.add_DownloadStarting(
         &DownloadStartingEventHandler::create(Box::new(move |_sender, args| {
             let Some(args) = args else { return Ok(()) };
+            if catch_script(&catcher, &args) {
+                return Ok(());
+            }
             DOWNLOADS_CANCELLED.fetch_add(1, Ordering::Relaxed);
             args.SetCancel(true)
         })),
@@ -1138,4 +1209,18 @@ pub(super) fn tracking_is_strict(app: &AppHandle, id: u32) -> Option<bool> {
         Some(level == COREWEBVIEW2_TRACKING_PREVENTION_LEVEL_STRICT)
     })
     .flatten()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::names_a_script;
+
+    #[test]
+    fn script_downloads_are_known_by_their_name() {
+        assert!(names_a_script(&["https://cdn.example/s/Scene.FunScript?sig=1", "", ""]));
+        assert!(names_a_script(&["https://cdn.example/dl/9", "attachment; filename=\"Scene one.funscript\"", ""]));
+        assert!(names_a_script(&["", "", "Scene one.funscript"]));
+        assert!(!names_a_script(&["https://cdn.example/video.mp4", "attachment; filename=\"a.funscript.exe\"", "a.funscript.exe"]));
+        assert!(!names_a_script(&["", "", ""]));
+    }
 }

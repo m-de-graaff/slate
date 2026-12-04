@@ -6,6 +6,7 @@ pub mod buttplug;
 pub mod folder;
 pub mod make;
 pub mod marks;
+pub mod online;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -14,7 +15,7 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use slate_core::scripts::{self, Attached, PageScript, Script};
-use tauri::{AppHandle, Manager, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 
 use crate::browser::VideoClock;
 use crate::error::AppError;
@@ -38,11 +39,13 @@ pub struct Prefs {
     pub folder: String,
     /// Badge video links on web pages that a script in the folder fits.
     pub mark_pages: bool,
+    /// Look for scripts online by the video's title. Off unless the user turns it on.
+    pub online: bool,
 }
 
 impl Default for Prefs {
     fn default() -> Self {
-        Self { address: "ws://127.0.0.1:12345".to_string(), offset_ms: 0, low: 0, high: 100, folder: String::new(), mark_pages: false }
+        Self { address: "ws://127.0.0.1:12345".to_string(), offset_ms: 0, low: 0, high: 100, folder: String::new(), mark_pages: false, online: false }
     }
 }
 
@@ -98,7 +101,20 @@ pub struct Haptics {
     making: make::Making,
     folder: folder::Folder,
     marks: marks::Marks,
+    online: online::Online,
+    /// Who asked for the script the user is fetching from a site, until when.
+    catch: Mutex<Option<(Target, Instant)>>,
 }
+
+/// What a script fetched from a site is for.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Target {
+    Video(i64),
+    Page { tab: u32, url: String },
+}
+
+/// How long after opening a match a downloaded script is still taken for it.
+const CATCH_FOR: Duration = Duration::from_secs(15 * 60);
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|p| p.into_inner())
@@ -118,6 +134,8 @@ impl Default for Haptics {
             making: make::Making::default(),
             folder: folder::Folder::default(),
             marks: marks::Marks::default(),
+            online: online::Online::default(),
+            catch: Mutex::new(None),
         }
     }
 }
@@ -142,6 +160,8 @@ impl Haptics {
         self.making.cancel();
         self.folder.clear();
         self.marks.clear();
+        self.online.clear();
+        *lock(&self.catch) = None;
         *lock(&self.source) = Source::Nothing;
         *lock(&self.tab_clock) = None;
         *lock(&self.script) = None;
@@ -159,6 +179,12 @@ impl Haptics {
             clock.jumps += 1;
         }
         *clock = Clock { video_ms, at: Instant::now(), playing, rate: if rate > 0.0 { rate } else { 1.0 }, jumps: clock.jumps };
+    }
+
+    /// True while the user is fetching a script from a site for a video or page: a script
+    /// download is then taken instead of cancelled.
+    pub fn wants_script(&self) -> bool {
+        lock(&self.catch).as_ref().is_some_and(|(_, until)| Instant::now() < *until)
     }
 
     /// Stops following tab `id`, if it is the one followed.
@@ -342,7 +368,7 @@ pub fn haptics_status(app: AppHandle, haptics: State<'_, Haptics>, state: State<
     state.with_session(|_| Ok(()))?;
     let prefs = load_prefs(&state);
     *lock(&haptics.prefs) = prefs.clone();
-    if prefs.mark_pages {
+    if prefs.mark_pages && (prefs.online || !prefs.folder.trim().is_empty()) {
         marks::Marks::start(&app);
     }
     Ok(Overview { status: haptics.status(), prefs })
@@ -402,7 +428,7 @@ pub fn haptics_set_prefs(app: AppHandle, haptics: State<'_, Haptics>, state: Sta
     save_prefs(&state, &prefs)?;
     haptics.folder.clear();
     *lock(&haptics.prefs) = prefs.clone();
-    if prefs.mark_pages {
+    if prefs.mark_pages && (prefs.online || !prefs.folder.trim().is_empty()) {
         marks::Marks::start(&app);
     }
     Ok(prefs)
@@ -553,6 +579,94 @@ pub fn haptics_tab_attach_found(app: AppHandle, state: State<'_, AppState>, tab:
         return Ok(tab_sync(&app, tab, None));
     };
     haptics_tab_attach(app, state, tab, name, text)
+}
+
+/// A script downloaded in a tab, for whoever asked for it: attached to the video or page that
+/// asked, and followed if it is playing. False if nobody asked or it is not a script.
+pub fn deliver(app: &AppHandle, name: &str, text: &str) -> bool {
+    let haptics = app.state::<Haptics>();
+    let Some((target, until)) = lock(&haptics.catch).take() else { return false };
+    if Instant::now() >= until {
+        return false;
+    }
+    let state = app.state::<AppState>();
+    let name: String = name.trim().chars().take(200).collect();
+    let delivered = match &target {
+        Target::Video(video) => state
+            .with_session(|session| Ok(scripts::attach(session.db(), *video, &name, text)?))
+            .ok()
+            .flatten()
+            .is_some(),
+        Target::Page { tab, url } => match state.with_session(|session| Ok(scripts::attach_page(session.db(), url, &name, text)?)) {
+            Ok(Some((info, script))) => {
+                let here = crate::browser::tab_url(app, *tab).map(|u| scripts::page_key(&u));
+                if here.as_deref() == Some(info.page.as_str()) {
+                    Haptics::follow_tab(app, *tab, info, script);
+                }
+                true
+            }
+            _ => false,
+        },
+    };
+    if delivered {
+        let video = match target {
+            Target::Video(video) => Some(video),
+            Target::Page { .. } => None,
+        };
+        let _ = app.emit("script-caught", video);
+    } else {
+        // Not a script after all: whoever asked is still waiting for one.
+        *lock(&haptics.catch) = Some((target, until));
+    }
+    delivered
+}
+
+/// Takes the next script downloaded in any tab, for the next while, for `target`.
+pub fn expect_script(app: &AppHandle, target: Target) {
+    *lock(&app.state::<Haptics>().catch) = Some((target, Instant::now() + CATCH_FOR));
+}
+
+fn title_of(app: &AppHandle, video: Option<i64>, tab: Option<u32>) -> CmdResult<Option<String>> {
+    let state = app.state::<AppState>();
+    let title = match (video, tab) {
+        (Some(video), _) => state.with_session(|session| Ok(slate_core::videos::get(session.db(), video)?))?.map(|v| v.title),
+        (None, Some(tab)) => crate::browser::tab_title(app, tab),
+        (None, None) => None,
+    };
+    Ok(title.filter(|t| !t.trim().is_empty()))
+}
+
+/// Scripts online for library video `video`, or the page in tab `tab`, if the user has
+/// turned looking online on.
+#[tauri::command]
+pub async fn script_lookup(app: AppHandle, video: Option<i64>, tab: Option<u32>) -> CmdResult<Vec<online::Found>> {
+    if !load_prefs(&app.state::<AppState>()).online {
+        return Ok(Vec::new());
+    }
+    let Some(title) = title_of(&app, video, tab)? else { return Ok(Vec::new()) };
+    let proxy_url = app.state::<crate::net::Net>().proxy_url();
+    tauri::async_runtime::spawn_blocking(move || app.state::<Haptics>().online.lookup(&proxy_url, &title))
+        .await
+        .map_err(|e| AppError::Internal(e.to_string()))?
+        .map(|found| found.as_ref().clone())
+        .map_err(|_| AppError::UpdateFailed)
+}
+
+/// Opens a match found online in a new tab, and takes the next script downloaded there for
+/// library video `video` or the page in tab `tab`.
+#[tauri::command]
+pub fn script_open_found(app: AppHandle, url: String, video: Option<i64>, tab: Option<u32>) -> CmdResult<u32> {
+    let rest = url.strip_prefix("https://faptap.net/v/").ok_or(AppError::InvalidAddress)?;
+    if rest.is_empty() || !rest.chars().all(|c| c.is_ascii_digit()) {
+        return Err(AppError::InvalidAddress);
+    }
+    let target = match (video, tab) {
+        (Some(video), _) => Target::Video(video),
+        (None, Some(tab)) => Target::Page { tab, url: web_page(&app, tab).ok_or(AppError::NoSuchTab)? },
+        (None, None) => return Err(AppError::NoSuchTab),
+    };
+    expect_script(&app, target);
+    crate::browser::open_tab(&app, Some(&url), true)
 }
 
 /// What the sync bar shows for a tab.

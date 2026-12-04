@@ -153,7 +153,7 @@ export default function HapticsSettings() {
         <h2 id="script-folder">Your scripts</h2>
         <p className="note">
           A folder of <code>.funscript</code> files on this computer. Slate looks through it by name and offers the script that fits
-          the video you watch. Nothing is looked up online.
+          the video you watch.
         </p>
         <form className="haptics-connect" onSubmit={(e) => void saveFolder(e)}>
           <label htmlFor="script-folder-path">Folder</label>
@@ -178,12 +178,28 @@ export default function HapticsSettings() {
           <input
             type="checkbox"
             checked={prefs.mark_pages}
-            disabled={!prefs.folder}
+            disabled={!prefs.folder && !prefs.online}
             onChange={(e) => void savePrefs({ ...prefs, mark_pages: e.target.checked })}
           />
-          Mark videos on web pages that have a script here
+          Mark videos on web pages that have a script
         </label>
-        <p className="note">The page can see these marks, but never your scripts' names.</p>
+        <p className="note">
+          The page can see these marks, but never your scripts' names.
+          {prefs.online && " With looking online on, videos on the sites your library comes from are looked up too, a few at a time."}
+        </p>
+      </section>
+
+      <section aria-labelledby="script-online">
+        <h2 id="script-online">Online</h2>
+        <label className="check">
+          <input type="checkbox" checked={prefs.online} onChange={(e) => void savePrefs({ ...prefs, online: e.target.checked })} />
+          Look for scripts on FapTap
+        </label>
+        <p className="note">
+          When no script of yours fits, Slate searches FapTap by the video's title. FapTap sees that title and your internet
+          address, as any site you visit does. To get a script, open the match, sign in to FapTap and download it there: Slate attaches it to the
+          video for you.
+        </p>
       </section>
 
       <section aria-labelledby="haptic-feel">

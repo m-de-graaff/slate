@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 
 /** A device Intiface has connected. */
 export type HapticDevice = {
@@ -12,7 +13,10 @@ export type HapticDevice = {
 
 export type HapticStatus = { connected: boolean; server: string; devices: HapticDevice[]; error: string | null };
 
-export type HapticPrefs = { address: string; offset_ms: number; low: number; high: number; folder: string; mark_pages: boolean };
+export type HapticPrefs = { address: string; offset_ms: number; low: number; high: number; folder: string; mark_pages: boolean; online: boolean };
+
+/** A video on a script site whose title fits; its script is downloaded there, signed in. */
+export type Found = { site: string; title: string; url: string; actions: number; duration_ms: number; score: number };
 
 /** A script in the user's own folder whose name fits a video. */
 export type Suggestion = { path: string; name: string; score: number };
@@ -66,4 +70,13 @@ export const hapticsApi = {
   tabAttach: (tab: number, name: string, text: string) => invoke<TabSync>("haptics_tab_attach", { tab, name, text }),
   tabOnly: (tab: number, only: boolean) => invoke<TabSync>("haptics_tab_only", { tab, only }),
   tabDetach: (tab: number) => invoke<TabSync>("haptics_tab_detach", { tab }),
+  /** Scripts online for a library video or a tab's page; empty unless looking online is on. */
+  lookup: (target: { video: number } | { tab: number }) =>
+    invoke<Found[]>("script_lookup", { video: "video" in target ? target.video : null, tab: "tab" in target ? target.tab : null }),
+  /** Opens `url` in a tab; the next script downloaded there is attached to the target. */
+  openFound: (url: string, target: { video: number } | { tab: number }) =>
+    invoke<number>("script_open_found", { url, video: "video" in target ? target.video : null, tab: "tab" in target ? target.tab : null }),
+  /** A script downloaded in a tab was attached: to library video `video`, or to a page (null). */
+  onCaught: (handler: (video: number | null) => void): Promise<UnlistenFn> =>
+    listen<number | null>("script-caught", (event) => handler(event.payload)),
 };

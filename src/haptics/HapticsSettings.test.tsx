@@ -17,7 +17,7 @@ vi.mock("./api", () => ({
 }));
 
 const api = vi.mocked(hapticsApi);
-const prefs = { address: "ws://127.0.0.1:12345", offset_ms: 0, low: 0, high: 100, folder: "", mark_pages: false };
+const prefs = { address: "ws://127.0.0.1:12345", offset_ms: 0, low: 0, high: 100, folder: "", mark_pages: false, online: false };
 const off: HapticStatus = { connected: false, server: "", devices: [], error: null };
 
 beforeEach(() => {
@@ -61,4 +61,17 @@ test("a folder of scripts is saved and says how many it holds", async () => {
   await userEvent.click(screen.getByRole("button", { name: "Save" }));
   expect(api.setPrefs).toHaveBeenCalledWith({ ...prefs, folder: "D:\Scripts" });
   expect(await screen.findByText("12 scripts found.")).toBeInTheDocument();
+});
+
+test("looking online is off until switched on, and then pages can be marked without a folder", async () => {
+  api.setPrefs.mockImplementation(async (next) => next);
+  render(<HapticsSettings />);
+  const online = await screen.findByRole("checkbox", { name: "Look for scripts on FapTap" });
+  const mark = screen.getByRole("checkbox", { name: "Mark videos on web pages that have a script" });
+  expect(online).not.toBeChecked();
+  expect(mark).toBeDisabled();
+  await userEvent.click(online);
+  expect(api.setPrefs).toHaveBeenCalledWith({ ...prefs, online: true });
+  expect(online).toBeChecked();
+  expect(mark).toBeEnabled();
 });

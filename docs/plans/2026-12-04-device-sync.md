@@ -1,7 +1,8 @@
 # Device sync: design
 
-Status: phases 1 (library sync), 2 (website sync) and 3 (local making) are built. Phase 4
-waits on the open questions.
+Status: phases 1 (library sync), 2 (website sync) and 3 (local making) are built, along with
+local matching against the user's folder and online lookup on FapTap (off by default).
+Android is deferred.
 
 ## What the user asked for
 
@@ -142,9 +143,46 @@ An option under the folder, off by default.
 - The page can see the marks, because they are in its own document. It never sees the scripts'
   names: only link numbers and an on/off switch go into the page.
 
-## Open questions for the user
+### Online lookup (built)
 
-1. Which script sites do you use? Do you have accounts there, and should Slate use them?
-2. Which video sites should get badges first?
-3. Is sending a video's title to a script site acceptable, given each lookup tells that site
-   what you are watching?
+The user chose an automatic resolver, with badges first on the sites their library videos
+come from. What the script sites allow, checked on 2026-12-05:
+
+- **FapTap**: its public search (`/api/videos?q=`) answers without an account, with each
+  match's title, length and number of moves. The script itself needs the user's FapTap
+  sign-in.
+- **EroScripts**: the forum's search is public, but its script categories are hidden unless
+  signed in, so an anonymous search finds no scripts.
+
+So the resolver **finds** automatically and the user's own sign-in **fetches**:
+
+1. **Setting.** "Look for scripts online" in Settings → Sync, off by default. Its note says
+   what it sends: the video's title, to FapTap, through the app's proxy.
+2. **Search.**
+   - The query is up to 8 meaningful words of the title.
+   - Results are scored with the same matcher as the folder.
+   - One request at a time, at least 700 ms apart.
+   - Answers are kept in memory for the session and forgotten on lock.
+3. **Offer.** When neither the video nor the folder has a script, the player and the sync bar
+   say "Found on FapTap: …" with Open. Open shows the match in a new tab and remembers which
+   video or page asked.
+4. **Catch.** While that request is open (15 minutes):
+   - A download ending in `.funscript` is not cancelled. It is saved into the session's
+     working folder, read, attached to the video or page that asked, and then deleted.
+   - Every other download is still cancelled, as before.
+5. **Badges online.** With the setting on, marks also look up page thumbnails online, but
+   only on the sites the library's videos come from. Every thumbnail's title is sent, so it
+   is capped at a few new lookups per pass and 40 per page.
+   - The folder is still checked first.
+   - A link found only online gets a badge that says "FapTap".
+
+As built, the self-test serves a `.funscript` download while a page wants one and checks that
+it is attached, that the working copy is gone, and that the next one is cancelled again.
+Chromium holds back a second automatic download from the same page, so to fetch again the
+user opens the match again.
+
+## Answered
+
+On 2026-12-05 the user chose automatic lookup, with badges first on the sites the library
+already comes from, and left the choice of script sites open. FapTap is the only one so far:
+EroScripts needs a sign-in even to search.

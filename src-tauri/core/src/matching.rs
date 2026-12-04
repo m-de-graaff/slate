@@ -12,8 +12,7 @@ const NOISE: &[&str] = &[
     "free", "watch", "porn", "xxx", "com", "www", "script", "pt",
 ];
 
-/// The meaningful words of a name, lower case, without its file extension.
-pub fn words(name: &str) -> HashSet<String> {
+fn meaningful(name: &str) -> impl Iterator<Item = String> + '_ {
     let stem = match name.rsplit_once('.') {
         Some((stem, ext)) if ext.len() <= 9 && !ext.contains(' ') => stem,
         _ => name,
@@ -22,7 +21,17 @@ pub fn words(name: &str) -> HashSet<String> {
         .map(str::to_lowercase)
         .filter(|w| w.chars().count() > 1 && !NOISE.contains(&w.as_str()))
         .filter(|w| !(w.chars().all(|c| c.is_ascii_digit()) && w.len() < 3))
-        .collect()
+}
+
+/// The meaningful words of a name, lower case, without its file extension.
+pub fn words(name: &str) -> HashSet<String> {
+    meaningful(name).collect()
+}
+
+/// A search for a title: its first `max` meaningful words, in order, each once.
+pub fn query(title: &str, max: usize) -> String {
+    let mut seen = HashSet::new();
+    meaningful(title).filter(|w| seen.insert(w.clone())).take(max).collect::<Vec<_>>().join(" ")
 }
 
 /// How well a script named with `script` words fits a video titled with `title` words, from 0
@@ -70,6 +79,13 @@ mod tests {
         assert_eq!(words("morning_swim.v2.mp4"), set(&["morning", "swim", "v2"]), "underscores and dots split words");
         assert!(words("01 - 2 - .funscript").is_empty(), "bare small numbers say nothing");
         assert!(words("Scene 4821").contains("4821"), "long numbers are often ids");
+    }
+
+    #[test]
+    fn a_search_keeps_the_title_s_order_without_noise() {
+        assert_eq!(query("Jane Doe - Morning Swim [1080p] - Jane Doe", 8), "jane doe morning swim");
+        assert_eq!(query("one two three four", 2), "one two");
+        assert_eq!(query("HD 720p", 8), "");
     }
 
     #[test]

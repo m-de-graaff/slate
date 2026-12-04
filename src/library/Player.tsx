@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type ChangeEvent, type FormEvent } from "react";
 import { errorMessage } from "../api";
 import { formatBytes } from "../capture/api";
-import { hapticsApi, type Attached, type MakeStatus, type Suggestion } from "../haptics/api";
+import { hapticsApi, type Attached, type Found, type MakeStatus, type Suggestion } from "../haptics/api";
 import Icon from "../Icon";
 import { formatDuration, libraryApi, posterUrl, videoUrl, type Video } from "./api";
 
@@ -13,9 +13,11 @@ type Props = {
   onClose: () => void;
   /** Opens the page the video was saved from. */
   onOpenPage: (url: string) => void;
+  /** Shows the browser, where a tab was just opened. */
+  onShowPage?: () => void;
 };
 
-export default function Player({ queue, index, onIndex, onClose, onOpenPage }: Props) {
+export default function Player({ queue, index, onIndex, onClose, onOpenPage, onShowPage }: Props) {
   const [videos, setVideos] = useState<Video[]>([]);
   const [renaming, setRenaming] = useState<string | null>(null);
   const [error, setError] = useState("");
@@ -60,22 +62,65 @@ export default function Player({ queue, index, onIndex, onClose, onOpenPage }: P
     };
   }, [queue, index]);
 
-  // Without a script, one from the user's folder whose name fits.
+  // Without a script, one from the user's folder whose name fits; failing that, one online
+  // (only if the user turned looking online on).
   const [found, setFound] = useState<Suggestion | null>(null);
+  const [online, setOnline] = useState<Found | null>(null);
+  const [fetching, setFetching] = useState(false);
   const currentId = queue[index];
   const hasScript = script !== null;
   useEffect(() => {
     setFound(null);
+    setOnline(null);
+    setFetching(false);
     if (currentId === undefined || hasScript) return;
     let cancelled = false;
     void hapticsApi
       .suggest({ video: currentId })
-      .then((s) => !cancelled && setFound(s))
+      .then(async (s) => {
+        if (cancelled) return;
+        setFound(s);
+        if (s) return;
+        const list = await hapticsApi.lookup({ video: currentId });
+        if (!cancelled) setOnline(list?.[0] ?? null);
+      })
       .catch(() => {});
     return () => {
       cancelled = true;
     };
   }, [currentId, hasScript]);
+
+  // A script downloaded in a tab opened from here is attached by the app; show it.
+  useEffect(() => {
+    if (currentId === undefined) return;
+    let cancelled = false;
+    let unlisten: (() => void) | undefined;
+    void hapticsApi
+      .onCaught(async (video) => {
+        if (video !== currentId) return;
+        await hapticsApi.load(video);
+        const attached = (await hapticsApi.scripts()).find((s) => s.video === video) ?? null;
+        if (!cancelled) setScript(attached);
+      })
+      .then((stop) => (cancelled ? stop() : (unlisten = stop)))
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+      unlisten?.();
+    };
+  }, [currentId]);
+
+  async function openOnline() {
+    if (!online || currentId === undefined) return;
+    setError("");
+    try {
+      await hapticsApi.openFound(online.url, { video: currentId });
+      setFetching(true);
+      onShowPage?.();
+    } catch (e) {
+      setError(errorMessage(e));
+    }
+  }
 
   async function useFound() {
     if (!found || currentId === undefined) return;
@@ -305,12 +350,23 @@ export default function Player({ queue, index, onIndex, onClose, onOpenPage }: P
                     <span className="sync-text">
                       Found in your folder: <strong>{found.name}</strong>
                     </span>
+                  ) : online ? (
+                    <span className="sync-text" title={online.title}>
+                      {fetching ? "Download the script on " : "Found on "}
+                      {online.site}: <strong>{online.title}</strong>
+                      <span className="muted"> · {online.actions} moves</span>
+                    </span>
                   ) : (
                     <span className="sync-text muted">No script for this video.</span>
                   )}
                   {found && (
                     <button type="button" className="small" onClick={() => void useFound()}>
                       Use it
+                    </button>
+                  )}
+                  {!found && online && (
+                    <button type="button" className="small" onClick={() => void openOnline()}>
+                      {fetching ? "Open again" : "Open"}
                     </button>
                   )}
                   <button type="button" className="ghost small" onClick={() => void makeScript()}>
