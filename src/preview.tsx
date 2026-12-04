@@ -29,6 +29,7 @@ const snapshot = {
 };
 const answers: Record<string, unknown> = {
   session_status: locked ? null : { id: "a".repeat(32), name: "Quiet Harbor", ephemeral: false },
+  list_profiles: ["a".repeat(32), "b".repeat(32)],
   browser_restore: snapshot,
   browser_tabs: snapshot,
   bookmarks_list: [

@@ -15,6 +15,10 @@ export type Settings = {
 export const api = {
   sessionStatus: () => invoke<ProfileInfo | null>("session_status"),
   unlock: (passcode: string) => invoke<ProfileInfo>("unlock", { passcode }),
+  /** The profiles' ids, oldest first. Their names are encrypted, so the launch screen numbers them. */
+  listProfiles: () => invoke<string[]>("list_profiles"),
+  unlockProfile: (id: string, passcode: string) => invoke<ProfileInfo>("unlock_profile", { id, passcode }),
+  createAndOpenProfile: (passcode: string) => invoke<ProfileInfo>("create_and_open_profile", { passcode }),
   startEphemeral: () => invoke<ProfileInfo>("start_ephemeral"),
   lock: () => invoke<void>("lock"),
   createProfile: (passcode: string) => invoke<void>("create_profile", { passcode }),

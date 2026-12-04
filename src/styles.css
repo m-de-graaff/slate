@@ -116,6 +116,33 @@ main.launch {
 .launch form .row button + button { margin-top: 8px; }
 .launch section { text-align: left; margin-top: 16px; padding: 16px; border: 1px solid var(--border); border-radius: var(--radius-lg); background: var(--panel); }
 .launch > button.link { margin: 28px auto 0; font-size: 12px; }
+main.launch:has(.profile-tiles) { max-width: 560px; }
+.profile-tiles { list-style: none; margin: 4px 0 0; padding: 0; display: flex; flex-wrap: wrap; justify-content: center; gap: 14px; }
+.profile-tile {
+  height: auto; margin: 0; padding: 8px; flex-direction: column; gap: 10px; border-radius: var(--radius-lg);
+  background: transparent; border-color: transparent; font-weight: 400; color: var(--text-2);
+}
+.profile-tile:hover:not(:disabled) { background: transparent; border-color: transparent; color: var(--text); }
+.profile-tile-face {
+  width: 84px; height: 84px; display: flex; align-items: center; justify-content: center;
+  border: 1px solid var(--border); border-radius: 14px; background: var(--raised);
+  color: var(--text); font-size: 28px; font-weight: 600; letter-spacing: -0.02em; font-variant-numeric: tabular-nums;
+  transition: border-color 0.12s, background 0.12s, transform 0.12s;
+}
+.profile-tile:hover:not(:disabled) .profile-tile-face { border-color: var(--border-strong); background: #1c1d21; }
+.profile-tile:active:not(:disabled) .profile-tile-face { transform: scale(0.97); }
+.profile-tile.add .profile-tile-face, .profile-tile-face.add { background: transparent; border-style: dashed; border-color: rgba(255, 255, 255, 0.2); color: var(--text-2); }
+.profile-tile.add:hover:not(:disabled) .profile-tile-face { color: var(--text); background: var(--hover); }
+.profile-tile-label { font-size: 12px; }
+.profile-tile-face.large { width: 56px; height: 56px; margin: 0 auto 16px; border-radius: 12px; font-size: 20px; }
+.ephemeral-button {
+  width: 100%; max-width: 320px; margin: 28px auto 0; height: 36px; gap: 8px;
+  background: transparent; color: var(--text-2);
+}
+.ephemeral-button:hover:not(:disabled) { color: var(--text); }
+.ephemeral-hint { color: var(--text-3); font-weight: 400; font-size: 12px; }
+.ephemeral-hint::before { content: "·"; margin-right: 8px; }
+.launch-back { align-self: flex-start; height: 28px; margin: 0 0 28px -8px; padding: 0 8px; }
 
 /* Browser shell */
 .browser { display: flex; height: 100vh; overflow: hidden; }

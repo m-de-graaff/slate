@@ -15,7 +15,7 @@ vi.mock("@tauri-apps/api/event", () => ({
 
 vi.mock("./api", async () => {
   const actual = await vi.importActual<typeof import("./api")>("./api");
-  return { ...actual, api: { sessionStatus: vi.fn(), getSettings: vi.fn() } };
+  return { ...actual, api: { sessionStatus: vi.fn(), getSettings: vi.fn(), listProfiles: vi.fn().mockResolvedValue([]) } };
 });
 
 vi.mock("./browser/api", () => ({
@@ -57,7 +57,7 @@ beforeEach(() => {
 test("shows the launch screen when no session is open", async () => {
   mocked.sessionStatus.mockResolvedValue(null);
   render(<App />);
-  expect(await screen.findByLabelText("Passcode")).toBeInTheDocument();
+  expect(await screen.findByRole("button", { name: "New profile" })).toBeInTheDocument();
   expect(screen.queryByRole("navigation", { name: "Tabs" })).not.toBeInTheDocument();
 });
 
@@ -67,6 +67,6 @@ test("an open session shows the browser, and a backend lock returns to launch", 
   expect(await screen.findByRole("navigation", { name: "Tabs" })).toBeInTheDocument();
   expect(screen.getByLabelText("Address or search")).toBeInTheDocument();
   act(() => lockedHandler?.());
-  expect(await screen.findByLabelText("Passcode")).toBeInTheDocument();
+  expect(await screen.findByRole("button", { name: "New profile" })).toBeInTheDocument();
   expect(screen.queryByRole("navigation", { name: "Tabs" })).not.toBeInTheDocument();
 });

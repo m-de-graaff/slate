@@ -144,6 +144,28 @@ impl Vault {
         Err(VaultError::WrongPasscode)
     }
 
+    /// The profiles on this PC, oldest first, so that each keeps its place in the list.
+    pub fn profiles(&self) -> io::Result<Vec<String>> {
+        let mut found: Vec<(std::time::SystemTime, String)> = self
+            .profile_ids()?
+            .into_iter()
+            .map(|id| {
+                let made = fs::metadata(self.profiles_dir().join(&id))
+                    .and_then(|m| m.created().or_else(|_| m.modified()))
+                    .unwrap_or(std::time::UNIX_EPOCH);
+                (made, id)
+            })
+            .collect();
+        found.sort();
+        Ok(found.into_iter().map(|(_, id)| id).collect())
+    }
+
+    /// Opens profile `id` if `passcode` is its passcode.
+    pub fn unlock_profile(&self, id: &str, passcode: &str) -> Result<Unlocked, VaultError> {
+        let master = self.try_open(id, passcode).ok_or(VaultError::WrongPasscode)?;
+        Ok(Unlocked { id: id.to_string(), dir: self.profiles_dir().join(id), master, ephemeral: false })
+    }
+
     pub fn verify(&self, id: &str, passcode: &str) -> bool {
         self.try_open(id, passcode).is_some()
     }
@@ -210,6 +232,21 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let vault = Vault::new(dir.path().to_path_buf(), KdfParams::TEST);
         (dir, vault)
+    }
+
+    #[test]
+    fn profiles_are_listed_oldest_first_and_each_opens_only_with_its_own_passcode() {
+        let (_d, v) = vault();
+        assert!(v.profiles().unwrap().is_empty());
+        let a = v.create_profile("aaaa").unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        let b = v.create_profile("bbbb").unwrap();
+        assert_eq!(v.profiles().unwrap(), [a.id.clone(), b.id.clone()]);
+        assert_eq!(v.unlock_profile(&b.id, "bbbb").unwrap().master, b.master);
+        assert!(matches!(v.unlock_profile(&b.id, "aaaa"), Err(VaultError::WrongPasscode)), "another profile's passcode");
+        assert!(matches!(v.unlock_profile("../x", "aaaa"), Err(VaultError::WrongPasscode)));
+        v.delete_profile(&a.id, "aaaa").unwrap();
+        assert_eq!(v.profiles().unwrap(), [b.id]);
     }
 
     #[test]

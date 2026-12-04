@@ -65,6 +65,29 @@ impl AppState {
         }
     }
 
+    pub fn profiles(&self) -> Result<Vec<String>, AppError> {
+        Ok(self.vault.profiles()?)
+    }
+
+    pub fn unlock_profile(&self, id: &str, passcode: &str) -> Result<ProfileInfo, AppError> {
+        match self.vault.unlock_profile(id, passcode) {
+            Ok(unlocked) => {
+                self.failed_unlocks.store(0, Ordering::Relaxed);
+                self.install(unlocked)
+            }
+            Err(e) => {
+                self.failed_unlocks.fetch_add(1, Ordering::Relaxed);
+                Err(e.into())
+            }
+        }
+    }
+
+    /// Makes a new profile from the launch screen and opens it.
+    pub fn create_and_open(&self, passcode: &str) -> Result<ProfileInfo, AppError> {
+        let unlocked = self.vault.create_profile(passcode)?;
+        self.install(unlocked)
+    }
+
     pub fn start_ephemeral(&self) -> Result<ProfileInfo, AppError> {
         let unlocked = self.vault.start_ephemeral()?;
         self.install(unlocked)

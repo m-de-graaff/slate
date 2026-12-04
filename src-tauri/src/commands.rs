@@ -36,6 +36,29 @@ pub fn unlock(app: AppHandle, state: State<'_, AppState>, passcode: String) -> C
     result
 }
 
+/// The profiles to offer on the launch screen: their ids, oldest first. Names stay encrypted.
+#[tauri::command]
+pub fn list_profiles(state: State<'_, AppState>) -> CmdResult<Vec<String>> {
+    state.profiles()
+}
+
+#[tauri::command(async)]
+pub fn unlock_profile(app: AppHandle, state: State<'_, AppState>, id: String, passcode: String) -> CmdResult<ProfileInfo> {
+    crate::browser::shutdown(&app);
+    let result = state.unlock_profile(&id, &passcode);
+    if matches!(result, Err(AppError::WrongPasscode)) {
+        let delay = u64::from(state.failed_unlocks()).min(MAX_BACKOFF_SECS);
+        thread::sleep(Duration::from_secs(delay));
+    }
+    result
+}
+
+#[tauri::command(async)]
+pub fn create_and_open_profile(app: AppHandle, state: State<'_, AppState>, passcode: String) -> CmdResult<ProfileInfo> {
+    crate::browser::shutdown(&app);
+    state.create_and_open(&passcode)
+}
+
 #[tauri::command(async)]
 pub fn start_ephemeral(app: AppHandle, state: State<'_, AppState>) -> CmdResult<ProfileInfo> {
     crate::browser::shutdown(&app);
