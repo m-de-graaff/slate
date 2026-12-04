@@ -1,0 +1,86 @@
+# Device sync: design
+
+Status: proposed, awaiting approval of the phase order and the open questions.
+
+## What the user asked for
+
+Play a funscript on a connected device (the Handy, the Svakom Sam Neo 2 Pro, others) in time
+with a video. That covers both videos in the library and videos playing on websites. Scripts
+should be found online automatically, or made locally by analysing the video. On websites a
+badge should mark videos that have a script, with an option to show only those.
+
+Decided with the user (2026-12-04):
+
+- Devices are reached through **Intiface Central**, which the user runs. Slate speaks the
+  Buttplug protocol to it over a local WebSocket. Intiface handles Bluetooth and USB pairing
+  and the per-brand details.
+- Scripts come from **online script sites** and from **local generation**.
+- Websites get **badges plus a filter**.
+
+## Findings that shape the design
+
+- **No script site has a public search API.** That covers EroScripts, FapTap, ScriptAxis and the
+  Handy's script database. Finding a script for a video online means reading each site's
+  pages or using the user's login there, site by site, within that site's terms. It also
+  sends the video's title or address to that site, which is a privacy cost in an app built
+  to keep browsing private.
+- **Matching a web video to a script is fuzzy.** Scripts are published per scene, named by
+  title and performer. A page's title is the only key. Badges on a page of thumbnails mean
+  one lookup per thumbnail.
+- **Local generation is feasible.** Open-source tools do it:
+  - Python-Funscript-Editor's motion tracker tracks a region the user marks.
+  - FunGen and VR-Funscript-AI-Generator use YOLO object detection.
+  - funscript-ai works from the audio.
+
+  Tracking a static or POV scene works well. A moving camera works poorly without AI.
+- **Device commands differ by kind.** A stroker (the Handy) takes position-over-time moves
+  (`LinearCmd`). The Sam Neo 2 Pro is driven by intensity (`ScalarCmd`: vibrate, suction).
+  A funscript is positions over time, so for intensity devices the speed of movement becomes
+  the intensity.
+
+## Architecture
+
+- `sync::buttplug`: a small client for Buttplug spec v3 over `ws://127.0.0.1:12345`. It
+  handles the handshake, scanning, the device list, `LinearCmd`, `ScalarCmd` and `StopAllDevices`.
+  It is written directly against the JSON messages rather than the heavy `buttplug` crate,
+  and is local only, never through the proxy.
+- `sync::funscript`: pure code that parses `.funscript` JSON and answers "where should the
+  device be at time t, and where next", with the offset and range the user sets.
+- `sync::player`: a clock-follower. Given the video's time and paused state, it sends the next
+  move ahead of time. It re-seeks on jumps and stops everything on pause, on lock and on the
+  panic key.
+- Video time comes from:
+  - **the library player:** the app's own `<video>`, which reports its time directly.
+  - **websites:** a small script in the tab reports the playing `<video>`'s time and pause
+    state about every 100 ms. It is the same idea as the media probe used for the idle lock.
+- Scripts are stored encrypted in the profile, like videos, and linked to a library video or
+  a page address.
+
+## Phases
+
+1. **Library sync.** Connect to Intiface, list devices, attach a `.funscript` to a library
+   video (pick a file, or auto-match by name in a folder), and play in sync. Settings gets a
+   Devices section with an offset (latency), a stroke range and Test. The panic key, lock and
+   pause stop the device.
+2. **Website sync.** A Sync button in the toolbar for the video playing in the tab, with a
+   script chosen by hand. Sync follows seeking and pausing.
+3. **Local generation.** "Make a script" for a library video, or a saved stream:
+   - ffmpeg decodes small grey frames.
+   - Slate tracks vertical motion in a region the user marks, or the whole frame.
+   - Slate turns peaks and troughs into actions and lets the user preview and adjust.
+
+   This starts as plain motion tracking, which runs on any PC; an AI model could come later.
+4. **Online lookup, badges, filter.** Per-site adapters, only for sites the user names and
+   switches on. Each one searches by title and offers matches for the user to confirm.
+   Badges and the "only with scripts" filter work on top of the adapters, one supported site
+   at a time.
+
+Phases 1 and 2 are useful on their own and need no third party. Phase 4 depends on the open
+questions.
+
+## Open questions for the user
+
+1. Which script sites do you use? Do you have accounts there, and should Slate use them?
+2. Which video sites should get badges first?
+3. Is sending a video's title to a script site acceptable, given each lookup tells that site
+   what you are watching?
