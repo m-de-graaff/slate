@@ -84,6 +84,13 @@ impl Making {
         Some(Shaped { video: *video, actions: actions.len(), graph: graph(&actions, duration_ms, GRAPH) })
     }
 
+    /// The last made script shaped with `tuning`, with the video it was made for.
+    pub fn shaped_actions(&self, tuning: Tuning) -> Option<(i64, Vec<scripts::Action>)> {
+        let kept = lock(&self.signal);
+        let (video, signal) = kept.as_ref()?;
+        Some((*video, motion::shape(signal, tuning)))
+    }
+
     /// Attaches the last made script, shaped with `tuning`, in place of the one made first.
     /// The number of actions, or why not.
     pub fn keep(&self, app: &AppHandle, tuning: Tuning) -> Result<usize, String> {

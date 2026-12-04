@@ -566,6 +566,23 @@ pub fn script_shape(haptics: State<'_, Haptics>, tuning: TuningArg) -> Option<ma
     haptics.making.shape(tuning.into())
 }
 
+/// Lets the device play the last made script as shaped, while the player shows its video,
+/// without attaching it. `haptics_load` for the video goes back to the attached one. The player
+/// calls it only for the video the script was made for. False if
+/// no video plays in the player or the script was forgotten.
+#[tauri::command]
+pub fn script_feel(app: AppHandle, tuning: TuningArg) -> bool {
+    let haptics = app.state::<Haptics>();
+    let Some((_, actions)) = haptics.making.shaped_actions(tuning.into()) else { return false };
+    if *lock(&haptics.source) != Source::Library {
+        return false;
+    }
+    let Some(script) = scripts::parse(&make::funscript(&actions)) else { return false };
+    *lock(&haptics.script) = Some(Arc::new(script));
+    Haptics::drive(&app);
+    true
+}
+
 /// Attaches the last made script as shaped, in place of the one made first.
 #[tauri::command]
 pub fn script_keep(app: AppHandle, state: State<'_, AppState>, tuning: TuningArg) -> CmdResult<usize> {

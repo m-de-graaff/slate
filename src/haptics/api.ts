@@ -77,6 +77,8 @@ export const hapticsApi = {
   make: (video: number, area?: Area) => invoke<MakeStatus>("script_make", { video, area: area ?? null }),
   /** The last made script shaped again; null once forgotten (on lock). */
   shape: (tuning: Tuning) => invoke<Shaped | null>("script_shape", { tuning }),
+  /** The device plays the last made script as shaped, without attaching it; `load` undoes it. */
+  feel: (tuning: Tuning) => invoke<boolean>("script_feel", { tuning }),
   /** Attaches the last made script as shaped. Its number of actions. */
   keep: (tuning: Tuning) => invoke<number>("script_keep", { tuning }),
   makeStatus: () => invoke<MakeStatus | null>("script_make_status"),
