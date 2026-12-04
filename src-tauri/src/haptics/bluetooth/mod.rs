@@ -25,6 +25,8 @@ pub const FIRST_INDEX: u32 = 1_000_000;
 /// How long a search runs once started.
 const SEARCH_FOR: Duration = Duration::from_secs(30);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
+/// How often a search looks over every device seen so far.
+const SWEEP_EVERY: Duration = Duration::from_secs(1);
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
 pub struct BluetoothStatus {
@@ -134,6 +136,7 @@ async fn run(mut inbox: mpsc::UnboundedReceiver<Order>, status: Arc<Mutex<Blueto
     let mut numbers: HashMap<PeripheralId, u32> = HashMap::new();
     let (joined_tx, mut joined) = mpsc::unbounded_channel::<Joined>();
     let mut tick = tokio::time::interval(Duration::from_millis(250));
+    let mut last_sweep = Instant::now();
 
     loop {
         if quit.load(Ordering::SeqCst) {
@@ -159,19 +162,9 @@ async fn run(mut inbox: mpsc::UnboundedReceiver<Order>, status: Arc<Mutex<Blueto
                             continue;
                         }
                         let Ok(peripheral) = adapter.peripheral(&id).await else { continue };
-                        let name = match peripheral.properties().await {
-                            Ok(Some(properties)) => properties.local_name.or(properties.advertisement_name),
-                            _ => None,
-                        };
-                        let Some((kind, name)) = name.and_then(|name| protocol::identify(&name).map(|kind| (kind, name))) else { continue };
-                        let next = FIRST_INDEX + numbers.len() as u32;
-                        let index = *numbers.entry(id.clone()).or_insert(next);
-                        connecting.push(id.clone());
-                        let report = joined_tx.clone();
-                        tokio::spawn(async move {
-                            let result = join(peripheral, kind, &name, index).await;
-                            let _ = report.send((id, result));
-                        });
+                        if let Some(found) = drivable(peripheral).await {
+                            start_join(found, &mut numbers, &mut connecting, &joined_tx);
+                        }
                     }
                     CentralEvent::DeviceDisconnected(id) if linked.remove(&id).is_some() => {
                         let gone = numbers.get(&id).copied();
@@ -201,6 +194,20 @@ async fn run(mut inbox: mpsc::UnboundedReceiver<Order>, status: Arc<Mutex<Blueto
                     let _ = adapter.stop_scan().await;
                     lock(&status).searching = false;
                 }
+                // A name can arrive without an event saying so (Windows, after the first sighting):
+                // while searching, everything seen is looked over again now and then.
+                if search_until.is_some() && last_sweep.elapsed() >= SWEEP_EVERY {
+                    last_sweep = Instant::now();
+                    for peripheral in adapter.peripherals().await.unwrap_or_default() {
+                        let id = peripheral.id();
+                        if linked.contains_key(&id) || connecting.contains(&id) {
+                            continue;
+                        }
+                        if let Some(found) = drivable(peripheral).await {
+                            start_join(found, &mut numbers, &mut connecting, &joined_tx);
+                        }
+                    }
+                }
             },
         }
     }
@@ -217,6 +224,32 @@ async fn run(mut inbox: mpsc::UnboundedReceiver<Order>, status: Arc<Mutex<Blueto
     let mut now = lock(&status);
     *now = BluetoothStatus { on: false, ..BluetoothStatus::default() };
     Ok(())
+}
+
+/// A device seen in a search that Slate can drive: it, its kind and the name it advertised.
+async fn drivable(peripheral: Peripheral) -> Option<(Peripheral, Kind, String)> {
+    let properties = peripheral.properties().await.ok()??;
+    let name = properties.local_name.or(properties.advertisement_name)?;
+    let kind = protocol::identify(&name)?;
+    Some((peripheral, kind, name))
+}
+
+/// Connects a found device in a task of its own; the result comes back on `report`.
+fn start_join(
+    (peripheral, kind, name): (Peripheral, Kind, String),
+    numbers: &mut HashMap<PeripheralId, u32>,
+    connecting: &mut Vec<PeripheralId>,
+    report: &mpsc::UnboundedSender<Joined>,
+) {
+    let id = peripheral.id();
+    let next = FIRST_INDEX + numbers.len() as u32;
+    let index = *numbers.entry(id.clone()).or_insert(next);
+    connecting.push(id.clone());
+    let report = report.clone();
+    tokio::spawn(async move {
+        let result = join(peripheral, kind, &name, index).await;
+        let _ = report.send((id, result));
+    });
 }
 
 /// Starts a search; when it ends.
@@ -340,4 +373,44 @@ fn bluetooth_on_this_computer() {
         thread::sleep(Duration::from_secs(1));
         println!("{:?}", bluetooth.status());
     }
+}
+
+/// On real hardware: `cargo test --lib bluetooth_drives_devices_on_this_computer -- --ignored --nocapture`.
+/// Connects whatever it finds within thirty seconds, then strokes each stroker twice and runs
+/// each other device at half and full for a second each.
+#[cfg(test)]
+#[test]
+#[ignore]
+fn bluetooth_drives_devices_on_this_computer() {
+    let bluetooth = Bluetooth::start();
+    let end = Instant::now() + Duration::from_secs(30);
+    let mut seen = 0;
+    while Instant::now() < end {
+        thread::sleep(Duration::from_secs(1));
+        let status = bluetooth.status();
+        if status.devices.len() != seen || status.error.is_some() {
+            seen = status.devices.len();
+            println!("{status:?}");
+        }
+        if seen >= 2 {
+            break;
+        }
+    }
+    for device in bluetooth.devices() {
+        println!("driving {} ({})", device.name, device.index);
+        if device.can_move() {
+            for position in [1.0, 0.0, 1.0, 0.0] {
+                bluetooth.send(Command::Linear { device: device.index, position, duration_ms: 500 });
+                thread::sleep(Duration::from_millis(600));
+            }
+        } else {
+            for value in [0.5, 1.0, 0.0] {
+                bluetooth.send(Command::Scalar { device: device.index, value });
+                thread::sleep(Duration::from_secs(1));
+            }
+        }
+    }
+    println!("final {:?}", bluetooth.status());
+    drop(bluetooth);
+    thread::sleep(Duration::from_secs(1));
 }
