@@ -72,6 +72,30 @@ test("the search narrows the list by title or site", async () => {
   expect(screen.getByText("No video matches.")).toBeInTheDocument();
 });
 
+test("the list can be sorted, and playing follows the order shown", async () => {
+  mocked.videos.mockResolvedValue([
+    video(3, "Rain", { duration_ms: 10_000, bytes: 9 }),
+    video(2, "river walk", { duration_ms: 90_000, bytes: 1 }),
+    video(1, "Old clip", { duration_ms: 30_000, bytes: 50 }),
+  ]);
+  const onPlay = vi.fn();
+  const user = userEvent.setup();
+  render(<Library onPlay={onPlay} />);
+  await screen.findByRole("button", { name: "Play Rain" });
+  const order = () => screen.getAllByRole("button", { name: /^Play / }).map((card) => card.getAttribute("aria-label"));
+  const sort = screen.getByRole("combobox", { name: "Sort videos" });
+  await user.selectOptions(sort, "oldest");
+  expect(order()).toEqual(["Play Old clip", "Play river walk", "Play Rain"]);
+  await user.selectOptions(sort, "title");
+  expect(order()).toEqual(["Play Old clip", "Play Rain", "Play river walk"]);
+  await user.selectOptions(sort, "longest");
+  expect(order()).toEqual(["Play river walk", "Play Old clip", "Play Rain"]);
+  await user.selectOptions(sort, "largest");
+  expect(order()).toEqual(["Play Old clip", "Play Rain", "Play river walk"]);
+  await user.click(screen.getByRole("button", { name: "Play Rain" }));
+  expect(onPlay).toHaveBeenCalledWith([1, 3, 2], 1);
+});
+
 test("a playlist shows its videos in its order and plays them all", async () => {
   const onPlay = vi.fn();
   render(<Library onPlay={onPlay} />);

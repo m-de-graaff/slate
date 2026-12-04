@@ -16,6 +16,7 @@ export default function Library({ onPlay }: Props) {
   const [playlists, setPlaylists] = useState<Playlist[]>([]);
   const [shown, setShown] = useState<Shown>("all");
   const [query, setQuery] = useState("");
+  const [sort, setSort] = useState<Sort>("default");
   const [newName, setNewName] = useState("");
   const [renaming, setRenaming] = useState<string | null>(null);
   const [confirming, setConfirming] = useState<number | null>(null);
@@ -50,9 +51,10 @@ export default function Library({ onPlay }: Props) {
     ? playlist.videos.map((id) => byId.get(id)).filter((video): video is Video => video !== undefined)
     : (videos ?? []);
   const needle = query.trim().toLowerCase();
-  const listed = needle
+  const found = needle
     ? inView.filter((video) => `${video.title} ${video.site}`.toLowerCase().includes(needle))
     : inView;
+  const listed = sorted(found, sort);
 
   function createPlaylist(event: FormEvent) {
     event.preventDefault();
@@ -171,6 +173,13 @@ export default function Library({ onPlay }: Props) {
                 </button>
               </>
             )}
+            <select className="sort-select" aria-label="Sort videos" value={sort} onChange={(e) => setSort(e.target.value as Sort)}>
+              <option value="default">{playlist ? "Playlist order" : "Newest first"}</option>
+              <option value="oldest">Oldest first</option>
+              <option value="title">Title</option>
+              <option value="longest">Longest</option>
+              <option value="largest">Largest</option>
+            </select>
             <div className="search-wrap">
               <Icon name="search" size={14} />
               <input
@@ -303,4 +312,24 @@ export default function Library({ onPlay }: Props) {
       </div>
     </div>
   );
+}
+
+/** How the videos are ordered. "default" keeps the list as it comes: newest first, or a
+ * playlist's own order. */
+type Sort = "default" | "oldest" | "title" | "longest" | "largest";
+
+function sorted(videos: Video[], sort: Sort): Video[] {
+  const list = [...videos];
+  switch (sort) {
+    case "default":
+      return list;
+    case "oldest":
+      return list.sort((a, b) => a.added_at - b.added_at);
+    case "title":
+      return list.sort((a, b) => (a.title || a.site).localeCompare(b.title || b.site, undefined, { sensitivity: "base", numeric: true }));
+    case "longest":
+      return list.sort((a, b) => b.duration_ms - a.duration_ms);
+    case "largest":
+      return list.sort((a, b) => b.bytes - a.bytes);
+  }
 }

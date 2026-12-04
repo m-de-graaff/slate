@@ -397,6 +397,7 @@ button.small { height: 26px; margin-top: 0; padding: 0 10px; font-size: 12px; }
 .library-head form.row { align-items: center; }
 .library-head form input { width: 240px; height: 28px; }
 .library-tools { display: flex; align-items: center; gap: 6px; }
+.library-tools .sort-select { height: 28px; width: auto; margin: 0; padding: 0 8px; font-size: 12px; color: var(--text-2); background: var(--panel); border: 1px solid var(--border); border-radius: var(--radius); }
 .search-wrap { display: flex; align-items: center; gap: 6px; height: 28px; width: 200px; padding: 0 8px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--panel); color: var(--text-3); }
 .search-wrap:focus-within { border-color: rgba(110, 121, 214, 0.7); }
 .search-wrap input { height: 100%; padding: 0; border: none; background: transparent; box-shadow: none; font-size: 12px; }
