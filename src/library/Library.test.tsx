@@ -3,6 +3,9 @@ import userEvent from "@testing-library/user-event";
 import { beforeEach, expect, test, vi } from "vitest";
 import Library from "./Library";
 import { libraryApi, type Playlist, type Video } from "./api";
+import { hapticsApi } from "../haptics/api";
+
+vi.mock("../haptics/api", () => ({ hapticsApi: { scripts: vi.fn() } }));
 
 vi.mock("./api", async () => {
   const actual = await vi.importActual<typeof import("./api")>("./api");
@@ -47,6 +50,7 @@ const evenings: Playlist = { id: 9, name: "Evenings", videos: [1, 3] };
 beforeEach(() => {
   vi.clearAllMocks();
   mocked.videos.mockResolvedValue(videos);
+  vi.mocked(hapticsApi.scripts).mockResolvedValue([]);
   mocked.playlists.mockResolvedValue([evenings]);
 });
 
@@ -146,4 +150,14 @@ test("an empty library says how to save a video", async () => {
   mocked.playlists.mockResolvedValue([]);
   render(<Library onPlay={() => {}} />);
   expect(await screen.findByText(/Saved videos appear here/)).toBeInTheDocument();
+});
+
+test("videos with a script are marked, and can be the only ones shown", async () => {
+  vi.mocked(hapticsApi.scripts).mockResolvedValue([{ video: 2, name: "walk.funscript", actions: 40, duration_ms: 60_000 }]);
+  render(<Library onPlay={() => {}} />);
+  const river = await screen.findByRole("button", { name: "Play River walk" });
+  expect(await within(river).findByText("Script")).toBeInTheDocument();
+  expect(within(screen.getByRole("button", { name: "Play Rain" })).queryByText("Script")).not.toBeInTheDocument();
+  await userEvent.click(screen.getByRole("button", { name: "With scripts" }));
+  expect(screen.getAllByRole("button", { name: /^Play / }).map((b) => b.getAttribute("aria-label"))).toEqual(["Play River walk"]);
 });

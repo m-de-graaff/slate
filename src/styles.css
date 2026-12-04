@@ -442,6 +442,12 @@ button.small.danger { color: var(--danger); }
   position: absolute; right: 6px; bottom: 6px; padding: 1px 5px; border-radius: 4px; background: rgba(0, 0, 0, 0.75);
   color: #fff; font-size: 11px; font-variant-numeric: tabular-nums;
 }
+.video-script {
+  position: absolute; left: 6px; top: 6px; display: inline-flex; align-items: center; gap: 4px; padding: 1px 6px 1px 5px;
+  border-radius: 4px; background: rgba(0, 0, 0, 0.75); color: var(--accent); font-size: 11px; font-weight: 500;
+}
+.filter-toggle { display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 10px; font-size: 13px; color: var(--text-2); }
+.filter-toggle.on { color: var(--accent); border-color: var(--accent); }
 .video-title { margin-top: 8px; color: var(--text); font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .video-meta { margin: 2px 0 0; font-size: 12px; color: var(--text-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .video-actions { display: flex; align-items: center; gap: 4px; margin-top: 6px; min-height: 26px; opacity: 0; transition: opacity 0.12s; }

@@ -2,6 +2,7 @@ import { useEffect, useState, type FormEvent } from "react";
 import { errorMessage } from "../api";
 import { formatBytes } from "../capture/api";
 import Icon from "../Icon";
+import { hapticsApi } from "../haptics/api";
 import { formatDuration, libraryApi, posterUrl, type Playlist, type Video } from "./api";
 
 type Props = {
@@ -21,12 +22,19 @@ export default function Library({ onPlay }: Props) {
   const [renaming, setRenaming] = useState<string | null>(null);
   const [confirming, setConfirming] = useState<number | null>(null);
   const [error, setError] = useState("");
+  // Videos with a script attached, and whether only those are shown.
+  const [scripted, setScripted] = useState<Set<number>>(new Set());
+  const [onlyScripted, setOnlyScripted] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
     const load = () => {
       void libraryApi.videos().then((all) => !cancelled && setVideos(all ?? []));
       void libraryApi.playlists().then((all) => !cancelled && setPlaylists(all ?? []));
+      void hapticsApi
+        .scripts()
+        .then((all) => !cancelled && setScripted(new Set((all ?? []).map((s) => s.video))))
+        .catch(() => {});
     };
     load();
     const stop = libraryApi.onChanged(load);
@@ -51,9 +59,10 @@ export default function Library({ onPlay }: Props) {
     ? playlist.videos.map((id) => byId.get(id)).filter((video): video is Video => video !== undefined)
     : (videos ?? []);
   const needle = query.trim().toLowerCase();
-  const found = needle
+  const matching = needle
     ? inView.filter((video) => `${video.title} ${video.site}`.toLowerCase().includes(needle))
     : inView;
+  const found = onlyScripted ? matching.filter((video) => scripted.has(video.id)) : matching;
   const listed = sorted(found, sort);
 
   function createPlaylist(event: FormEvent) {
@@ -173,6 +182,16 @@ export default function Library({ onPlay }: Props) {
                 </button>
               </>
             )}
+            <button
+              type="button"
+              className={onlyScripted ? "filter-toggle on" : "filter-toggle"}
+              aria-pressed={onlyScripted}
+              title="Show only videos a device can follow"
+              onClick={() => setOnlyScripted((on) => !on)}
+            >
+              <Icon name="pulse" size={14} />
+              With scripts
+            </button>
             <select className="sort-select" aria-label="Sort videos" value={sort} onChange={(e) => setSort(e.target.value as Sort)}>
               <option value="default">{playlist ? "Playlist order" : "Newest first"}</option>
               <option value="oldest">Oldest first</option>
@@ -201,7 +220,9 @@ export default function Library({ onPlay }: Props) {
           <div className="library-empty">
             <Icon name="film" size={28} />
             <p>
-              {needle
+              {onlyScripted && !needle
+                ? "No video here has a script yet. Add or make one from the player."
+                : needle || onlyScripted
                 ? "No video matches."
                 : playlist
                   ? "This playlist is empty. Add videos from All videos."
@@ -221,6 +242,12 @@ export default function Library({ onPlay }: Props) {
                 <span className="video-poster">
                   {video.has_thumb ? <img src={posterUrl(video.id)} alt="" loading="lazy" /> : <Icon name="film" size={24} />}
                   <span className="video-duration">{formatDuration(video.duration_ms)}</span>
+                  {scripted.has(video.id) && (
+                    <span className="video-script" title="A device can follow this video">
+                      <Icon name="pulse" size={12} />
+                      Script
+                    </span>
+                  )}
                 </span>
                 <span className="video-title">{video.title}</span>
                 <span className="video-meta">
