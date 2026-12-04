@@ -1,0 +1,31 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "identifier": "app.slate.phone",
+  "build": {
+    "beforeDevCommand": "pnpm dev",
+    "devUrl": "http://localhost:1420/mobile.html",
+    "beforeBuildCommand": "pnpm build:mobile",
+    "frontendDist": "../dist-mobile"
+  },
+  "app": {
+    "windows": [
+      {
+        "label": "main",
+        "title": "Slate",
+        "theme": "Dark",
+        "backgroundColor": "#08090a"
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self'; style-src 'self' 'unsafe-inline'; media-src 'self' http://media.localhost; img-src 'self' http://media.localhost; connect-src 'self' ipc: http://ipc.localhost",
+      "capabilities": [
+        {
+          "identifier": "phone",
+          "description": "The phone app's window: its own commands and the camera for the pairing code",
+          "windows": ["main"],
+          "permissions": ["core:default", "barcode-scanner:default"]
+        }
+      ]
+    }
+  }
+}

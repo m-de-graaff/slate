@@ -6,11 +6,13 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
+    "build:mobile": "tsc --noEmit && vite build --mode mobile && node -e \"require('fs').renameSync('dist-mobile/mobile.html','dist-mobile/index.html')\"",
     "test": "vitest run",
     "tauri": "tauri"
   },
   "dependencies": {
     "@tauri-apps/api": "^2.13.0",
+    "@tauri-apps/plugin-barcode-scanner": "^2.5.3",
     "react": "^19.3.1",
     "react-dom": "^19.3.1"
   },

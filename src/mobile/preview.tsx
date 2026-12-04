@@ -27,7 +27,11 @@ const answers: Record<string, (args: Record<string, unknown>) => unknown> = {
   phone_create: () => void (state.vault = "open"),
   phone_unlock: (a) => (a.passcode === "123456" ? ((state.vault = "open"), true) : false),
   phone_lock: () => void (state.vault = "locked"),
-  phone_scan: () => null,
+  // The camera, as the barcode scanner plugin answers: allowed, then backed out of.
+  "plugin:barcode-scanner|check_permissions": () => ({ camera: "granted" }),
+  "plugin:barcode-scanner|scan": () => {
+    throw new Error("cancelled");
+  },
   phone_pair: () => (state.desktop = desktop),
   phone_forget: () => void (state.desktop = null),
   phone_videos: () => ({ reachable: !away, videos: away ? videos.filter((v) => v.on_phone) : videos }),

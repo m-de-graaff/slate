@@ -9,6 +9,47 @@ import SettingsScreen from "./SettingsScreen";
 
 type Tab = "library" | "settings";
 
+/** Background events that count as use: a touch, a key, a video playing. */
+const ACTIVITY = ["pointerdown", "keydown", "timeupdate"] as const;
+
+/**
+ * Locks when the app goes to the background, and after the settings' idle time with no touch
+ * and no video playing.
+ */
+function useAutoLock(open: boolean, tab: string, lock: () => Promise<void>) {
+  useEffect(() => {
+    if (!open) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let after = 0;
+    let gone = false;
+    const arm = () => {
+      clearTimeout(timer);
+      if (after > 0) timer = setTimeout(() => void lock(), after * 1000);
+    };
+    phoneApi
+      .settings()
+      .then((settings) => {
+        if (gone) return;
+        after = settings.lock_after_secs;
+        arm();
+      })
+      .catch(() => {});
+    const hidden = () => {
+      if (document.visibilityState === "hidden") void lock();
+    };
+    document.addEventListener("visibilitychange", hidden);
+    // Capturing: media events do not bubble.
+    for (const name of ACTIVITY) document.addEventListener(name, arm, true);
+    return () => {
+      gone = true;
+      clearTimeout(timer);
+      document.removeEventListener("visibilitychange", hidden);
+      for (const name of ACTIVITY) document.removeEventListener(name, arm, true);
+    };
+    // The tab is a dependency so that a new idle time from Settings is read on leaving it.
+  }, [open, tab, lock]);
+}
+
 /** The phone app: locked, then paired with a desktop, then its library and settings. */
 export default function PhoneApp() {
   const [status, setStatus] = useState<PhoneStatus | null>(null);
@@ -28,11 +69,13 @@ export default function PhoneApp() {
     void refresh();
   }, [refresh]);
 
-  async function lock() {
+  const lock = useCallback(async () => {
     await phoneApi.lock().catch(() => {});
     setTab("library");
     await refresh();
-  }
+  }, [refresh]);
+
+  useAutoLock(status?.vault === "open", tab, lock);
 
   if (!status) {
     return (

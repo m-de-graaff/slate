@@ -1,0 +1,124 @@
+# Builds the phone app as an installable APK, on GitHub's runners: the Android SDK and NDK are
+# the ones the Ubuntu image already has. The APK is a workflow artifact.
+name: Android
+
+on:
+  push:
+    branches: [capture]
+  workflow_dispatch:
+
+concurrency:
+  group: android-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    env:
+      HAS_SIGNING_SECRET: ${{ secrets.ANDROID_KEYSTORE != '' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Android NDK from the runner image
+        run: |
+          echo "NDK_HOME=$ANDROID_NDK_LATEST_HOME" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_HOME=$ANDROID_NDK_LATEST_HOME" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_ROOT=$ANDROID_NDK_LATEST_HOME" >> "$GITHUB_ENV"
+          echo "SDK: $ANDROID_HOME, NDK: $ANDROID_NDK_LATEST_HOME"
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+          key: android
+
+      - run: pnpm install --frozen-lockfile
+
+      # The project is kept in the repository; this only makes it where it is missing.
+      - name: Android project
+        run: |
+          if [ ! -d src-tauri/gen/android ]; then
+            pnpm tauri android init --ci
+          fi
+
+      - name: Upload the Android project
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-project
+          path: |
+            src-tauri/gen/android
+            !src-tauri/gen/android/**/build/**
+            !src-tauri/gen/android/.gradle/**
+          include-hidden-files: true
+          retention-days: 3
+
+      - name: Build the APK
+        run: pnpm tauri android build --apk --target aarch64 --ci
+
+      # One signing key for every build, so that a new APK installs over the last one. The
+      # repository secrets ANDROID_KEYSTORE (base64 of a PKCS12 keystore, key alias "slate")
+      # and ANDROID_KEYSTORE_PASSWORD win; without them a key made here is kept in the cache.
+      - name: Cached signing key
+        if: ${{ env.HAS_SIGNING_SECRET != 'true' }}
+        uses: actions/cache@v4
+        with:
+          path: ~/slate-signing
+          key: slate-android-signing-v1
+
+      - name: Signing key
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          mkdir -p "$HOME/slate-signing"
+          cd "$HOME/slate-signing"
+          if [ -n "$KEYSTORE_B64" ]; then
+            echo "$KEYSTORE_B64" | base64 -d > slate.p12
+            printf '%s' "$KEYSTORE_PASSWORD" > password
+          elif [ ! -f slate.p12 ]; then
+            openssl rand -hex 16 > password
+            pass=$(cat password)
+            keytool -genkeypair -storetype PKCS12 -keystore slate.p12 -alias slate \
+              -keyalg RSA -keysize 3072 -validity 10000 -dname "CN=Slate" \
+              -storepass "$pass" -keypass "$pass"
+          fi
+
+      - name: Sign the APK
+        run: |
+          find src-tauri/gen/android/app/build/outputs/apk -name '*.apk'
+          apk=$(find src-tauri/gen/android/app/build/outputs/apk -name '*release*.apk' | head -n 1)
+          test -n "$apk"
+          build_tools=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n 1)
+          mkdir -p out
+          "$build_tools/zipalign" -P 16 -f 4 "$apk" aligned.apk
+          "$build_tools/apksigner" sign --ks "$HOME/slate-signing/slate.p12" --ks-key-alias slate \
+            --ks-pass "pass:$(tr -d '\n' < "$HOME/slate-signing/password")" --out "out/slate-${GITHUB_SHA::7}.apk" aligned.apk
+          "$build_tools/apksigner" verify --print-certs "out/slate-${GITHUB_SHA::7}.apk"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: slate-apk
+          path: out/*.apk
+          if-no-files-found: error

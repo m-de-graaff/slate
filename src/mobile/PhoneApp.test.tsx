@@ -125,3 +125,27 @@ test("Lock locks and shows the lock screen", async () => {
   expect(api.lock).toHaveBeenCalled();
   expect(await screen.findByText("Slate is locked")).toBeInTheDocument();
 });
+
+test("going to the background locks", async () => {
+  render(<PhoneApp />);
+  await screen.findByText("First");
+  api.status.mockResolvedValue({ vault: "locked", desktop });
+  const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
+  document.dispatchEvent(new Event("visibilitychange"));
+  expect(await screen.findByText("Slate is locked")).toBeInTheDocument();
+  expect(api.lock).toHaveBeenCalled();
+  visibility.mockRestore();
+});
+
+test("the idle time from settings locks when nothing is touched", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  api.settings.mockResolvedValue({ lock_after_secs: 60 });
+  render(<PhoneApp />);
+  await screen.findByText("First");
+  await vi.advanceTimersByTimeAsync(59_000);
+  expect(api.lock).not.toHaveBeenCalled();
+  api.status.mockResolvedValue({ vault: "locked", desktop });
+  await vi.advanceTimersByTimeAsync(2_000);
+  expect(api.lock).toHaveBeenCalled();
+  vi.useRealTimers();
+});

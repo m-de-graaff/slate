@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { checkPermissions, Format, requestPermissions, scan } from "@tauri-apps/plugin-barcode-scanner";
 
 /** The desktop this phone is paired with. */
 export type Desktop = { profile: string; address: string };
@@ -39,7 +40,7 @@ export const phoneApi = {
   unlock: (passcode: string) => invoke<boolean>("phone_unlock", { passcode }),
   lock: () => invoke<void>("phone_lock"),
   /** Opens the camera; the QR code's text, or null if the user backed out. */
-  scan: () => invoke<string | null>("phone_scan"),
+  scan: scanCode,
   pair: (code: string) => invoke<Desktop>("phone_pair", { code }),
   forget: () => invoke<void>("phone_forget"),
   videos: () => invoke<PhoneLibrary>("phone_videos"),
@@ -58,3 +59,17 @@ export const phoneApi = {
 // The app's private `media` scheme, as Android's WebView serves it (as on Windows).
 export const phoneVideoUrl = (id: number) => `http://media.localhost/video/${id}`;
 export const phonePosterUrl = (id: number) => `http://media.localhost/poster/${id}`;
+
+/** The camera, through the barcode scanner plugin. Asks for the camera the first time. */
+async function scanCode(): Promise<string | null> {
+  if ((await checkPermissions()) !== "granted" && (await requestPermissions()) !== "granted") {
+    throw new Error("The camera is not allowed. Paste the code instead, or allow the camera in Android's settings.");
+  }
+  try {
+    const found = await scan({ windowed: false, formats: [Format.QRCode] });
+    return found.content || null;
+  } catch (e) {
+    if (String(e).toLowerCase().includes("cancel")) return null;
+    throw e;
+  }
+}

@@ -2,6 +2,7 @@
 //! storage, the saved-video library, and the encrypted channel a phone talks to the desktop
 //! over. Nothing here depends on Windows, a webview or Tauri.
 
+pub mod copies;
 pub mod crypto;
 pub mod db;
 pub mod error;
@@ -9,6 +10,7 @@ pub mod fmp4;
 pub mod kept;
 pub mod matching;
 pub mod media;
+pub mod mediapath;
 pub mod motion;
 pub mod names;
 pub mod places;
