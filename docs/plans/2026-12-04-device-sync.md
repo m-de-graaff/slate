@@ -1,6 +1,6 @@
 # Device sync: design
 
-Status: phases 1 (library sync) and 2 (website sync) are built. Phase 3 is next. Phase 4
+Status: phases 1 (library sync), 2 (website sync) and 3 (local making) are built. Phase 4
 waits on the open questions.
 
 ## What the user asked for
@@ -89,6 +89,36 @@ questions.
   takes over again when it is in front once the player has closed.
 - **Limit:** a player inside a frame from another site, an embedded player, cannot be read.
   WebView2 does not let a page script look into it.
+
+### Local script making: design
+
+Made for a library video from the player, with "Make a script". One video at a time. Locking
+the app cancels it.
+
+1. **Reading the video.** Videos are encrypted at rest. A server bound to 127.0.0.1, with a
+   random path, serves the decrypted video by range for as long as the job runs. ffmpeg reads
+   it from there with no proxy, so no plaintext copy is written to disk.
+2. **Frames.** ffmpeg decodes 96×96 grey frames at 24 per second to a pipe.
+3. **Motion** (`slate_core::motion`, pure).
+   - The frame is split into 8×8 blocks.
+   - For each textured block, block matching finds its vertical shift since the last frame,
+     with sub-pixel refinement.
+   - Camera motion is not subtracted per frame: in a close-up the action fills most of the
+     frame, so its median would be the action itself. Slow pans go with the drift (step 5).
+4. **Region.** In each window of a few seconds, the blocks that move most are taken as the
+   action. Their mean shift is the motion signal, so no region needs marking in the
+   common case.
+5. **Positions.**
+   - The signal is integrated into a position.
+   - Drift is removed with a high-pass filter, and the result is smoothed.
+   - Turning points are kept when they reverse by enough of the local range.
+   - Each turning point is scaled to 0–100 against its neighbourhood.
+   - Quiet stretches produce no actions.
+6. The result is attached as "Made by Slate". It is offered only for a video with no script,
+   so it never replaces one the user added.
+
+Limits: it follows visible up-and-down motion. A moving camera, cuts and off-screen action
+make it worse; a marked region or an AI model could improve on it later.
 
 ## Open questions for the user
 

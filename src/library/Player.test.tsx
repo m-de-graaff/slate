@@ -11,7 +11,16 @@ vi.mock("./api", async () => {
 });
 
 vi.mock("../haptics/api", () => ({
-  hapticsApi: { load: vi.fn(), scripts: vi.fn(), attach: vi.fn(), detach: vi.fn(), clock: vi.fn() },
+  hapticsApi: {
+    load: vi.fn(),
+    scripts: vi.fn(),
+    attach: vi.fn(),
+    detach: vi.fn(),
+    clock: vi.fn(),
+    make: vi.fn(),
+    makeStatus: vi.fn(),
+    makeCancel: vi.fn(),
+  },
 }));
 
 const mocked = vi.mocked(libraryApi);
@@ -37,6 +46,7 @@ beforeEach(() => {
   haptics.scripts.mockResolvedValue([]);
   haptics.clock.mockResolvedValue();
   haptics.detach.mockResolvedValue();
+  haptics.makeStatus.mockResolvedValue(null);
 });
 
 test("plays the video from the app's media scheme and describes it", async () => {
@@ -123,4 +133,31 @@ test("a script file is attached to the video, and a file that is not one is refu
   await userEvent.upload(input, new File([script], "good.funscript"));
   expect(await screen.findByText("good.funscript")).toBeInTheDocument();
   expect(haptics.attach).toHaveBeenLastCalledWith(1, "good.funscript", script);
+});
+
+test("a script is made from the video, with progress, and then plays", async () => {
+  const made = { video: 1, name: "Made by Slate", actions: 80, duration_ms: 120_000 };
+  haptics.make.mockResolvedValue({ video: 1, state: "running", progress: 0.1, error: null, actions: 0 });
+  render(<Player queue={[1]} index={0} onIndex={() => {}} onClose={() => {}} onOpenPage={() => {}} />);
+  await userEvent.click(await screen.findByRole("button", { name: "Make one" }));
+  expect(haptics.make).toHaveBeenCalledWith(1);
+  expect(await screen.findByText("10%")).toBeInTheDocument();
+  haptics.makeStatus.mockResolvedValue({ video: 1, state: "done", progress: 1, error: null, actions: 80 });
+  haptics.load.mockResolvedValue(true);
+  haptics.scripts.mockResolvedValue([made]);
+  expect(await screen.findByText("Made by Slate", {}, { timeout: 3000 })).toBeInTheDocument();
+});
+
+test("a script that could not be made says why", async () => {
+  haptics.make.mockResolvedValue({ video: 1, state: "running", progress: 0, error: null, actions: 0 });
+  haptics.makeStatus.mockResolvedValueOnce(null).mockResolvedValue({
+    video: 1,
+    state: "failed",
+    progress: 0,
+    error: "No clear up-and-down movement was found in this video.",
+    actions: 0,
+  });
+  render(<Player queue={[1]} index={0} onIndex={() => {}} onClose={() => {}} onOpenPage={() => {}} />);
+  await userEvent.click(await screen.findByRole("button", { name: "Make one" }));
+  expect(await screen.findByText("No clear up-and-down movement was found in this video.", {}, { timeout: 3000 })).toBeInTheDocument();
 });

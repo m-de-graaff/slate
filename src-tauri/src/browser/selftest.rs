@@ -461,6 +461,21 @@ fn capture_checks(app: &AppHandle, report: &mut Report, port: u16) {
     let unknown = crate::library::serve::respond(app, "/video/99999", None);
     report.check("an unknown video is not found", unknown.status() == 404, unknown.status());
 
+    // A script is made from a saved video: ffmpeg reads it, decrypted, from the loopback
+    // server. A clip without up-and-down movement is still read; only then is it turned down.
+    let haptics = app.state::<crate::haptics::Haptics>();
+    let _ = crate::haptics::script_make(app.clone(), app.state::<AppState>(), clip);
+    let finished = || crate::haptics::script_make_status(haptics.clone()).filter(|s| s.state != "running");
+    wait_for(90, || finished().is_some());
+    let made = finished();
+    report.check(
+        "a script is made from a saved video's frames",
+        made.as_ref().is_some_and(|s| {
+            s.video == clip && (s.state == "done" || s.error.as_deref().is_some_and(|e| e.starts_with("No clear")))
+        }),
+        format!("{made:?}"),
+    );
+
     // Real playback in the app's window: load, seek to 5 s, and have a picture there.
     crate::library::NOTES.lock().unwrap_or_else(|p| p.into_inner()).clear();
     let script = format!(

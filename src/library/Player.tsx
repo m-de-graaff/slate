@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type ChangeEvent, type FormEvent } from "react";
 import { errorMessage } from "../api";
 import { formatBytes } from "../capture/api";
-import { hapticsApi, type Attached } from "../haptics/api";
+import { hapticsApi, type Attached, type MakeStatus } from "../haptics/api";
 import Icon from "../Icon";
 import { formatDuration, libraryApi, posterUrl, videoUrl, type Video } from "./api";
 
@@ -59,6 +59,40 @@ export default function Player({ queue, index, onIndex, onClose, onOpenPage }: P
       cancelled = true;
     };
   }, [queue, index]);
+
+  // A script being made for this video: asked about every second until it is finished.
+  const [making, setMaking] = useState<MakeStatus | null>(null);
+  const makingVideo = making?.state === "running" ? making.video : null;
+  useEffect(() => {
+    void hapticsApi
+      .makeStatus()
+      .then((status) => status?.state === "running" && setMaking(status))
+      .catch(() => {});
+  }, []);
+  useEffect(() => {
+    if (makingVideo === null) return;
+    const timer = window.setInterval(() => {
+      void hapticsApi.makeStatus().then(async (status) => {
+        setMaking(status);
+        if (status?.state === "done" && status.video === queue[index]) {
+          await hapticsApi.load(status.video);
+          setScript((await hapticsApi.scripts()).find((s) => s.video === status.video) ?? null);
+        }
+      });
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [makingVideo, queue, index]);
+
+  async function makeScript() {
+    const id = queue[index];
+    if (id === undefined) return;
+    setError("");
+    try {
+      setMaking(await hapticsApi.make(id));
+    } catch (e) {
+      setError(errorMessage(e));
+    }
+  }
 
   /** Tells the device where the video is. */
   function report() {
@@ -220,15 +254,35 @@ export default function Player({ queue, index, onIndex, onClose, onOpenPage }: P
                 </button>
               </>
             ) : (
-              <>
-                <span className="sync-text muted">No script for this video.</span>
-                <button type="button" className="ghost small" onClick={() => fileRef.current?.click()}>
-                  Add a script…
-                </button>
-              </>
+              making?.state === "running" && making.video === current.id ? (
+                <>
+                  <span className="sync-text">
+                    Making a script from the video's motion…
+                    <span className="muted"> {Math.round(making.progress * 100)}%</span>
+                  </span>
+                  <button type="button" className="ghost small" onClick={() => void hapticsApi.makeCancel()}>
+                    Stop
+                  </button>
+                </>
+              ) : (
+                <>
+                  <span className="sync-text muted">No script for this video.</span>
+                  <button type="button" className="ghost small" onClick={() => void makeScript()}>
+                    Make one
+                  </button>
+                  <button type="button" className="ghost small" onClick={() => fileRef.current?.click()}>
+                    Add a script…
+                  </button>
+                </>
+              )
             )}
             <input ref={fileRef} type="file" accept=".funscript,.json" hidden aria-label="Script file" onChange={(e) => void addScript(e)} />
           </div>
+          {making?.state === "failed" && making.video === current.id && (
+            <p className="error" role="alert">
+              {making.error}
+            </p>
+          )}
           {error && (
             <p className="error" role="alert">
               {error}

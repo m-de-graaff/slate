@@ -7,6 +7,7 @@ pub mod db;
 pub mod error;
 pub mod fmp4;
 pub mod media;
+pub mod motion;
 pub mod names;
 pub mod places;
 pub mod playlists;

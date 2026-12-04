@@ -3,6 +3,7 @@
 //! `docs/plans/2026-12-04-device-sync.md`.
 
 pub mod buttplug;
+pub mod make;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -88,6 +89,7 @@ pub struct Haptics {
     /// The last clock read from the followed tab, for the sync bar.
     tab_clock: Mutex<Option<VideoClock>>,
     following: AtomicBool,
+    making: make::Making,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -105,6 +107,7 @@ impl Default for Haptics {
             source: Mutex::new(Source::Nothing),
             tab_clock: Mutex::new(None),
             following: AtomicBool::new(false),
+            making: make::Making::default(),
         }
     }
 }
@@ -126,6 +129,7 @@ impl Haptics {
 
     /// Stops every device and forgets the script and the connection. On lock and panic.
     pub fn shut(&self) {
+        self.making.cancel();
         *lock(&self.source) = Source::Nothing;
         *lock(&self.tab_clock) = None;
         *lock(&self.script) = None;
@@ -462,6 +466,24 @@ pub fn haptics_clock(haptics: State<'_, Haptics>, time_ms: f64, playing: bool, r
     if *lock(&haptics.source) == Source::Library {
         haptics.set_clock(time_ms.max(0.0), playing, rate);
     }
+}
+
+/// Starts making a script for library video `video` from its motion.
+#[tauri::command]
+pub fn script_make(app: AppHandle, state: State<'_, AppState>, video: i64) -> CmdResult<make::MakeStatus> {
+    state.with_session(|_| Ok(()))?;
+    Ok(app.state::<Haptics>().making.start(&app, video))
+}
+
+/// The script being made, or the last one made, if any.
+#[tauri::command]
+pub fn script_make_status(haptics: State<'_, Haptics>) -> Option<make::MakeStatus> {
+    haptics.making.status()
+}
+
+#[tauri::command]
+pub fn script_make_cancel(haptics: State<'_, Haptics>) {
+    haptics.making.cancel();
 }
 
 /// What the sync bar shows for a tab.
