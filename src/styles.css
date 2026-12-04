@@ -591,3 +591,32 @@ button.small.danger { color: var(--danger); }
 .hotkey-action { flex: none; font-size: 12px; color: var(--text-3); padding: 3px 8px; border-radius: 4px; background: var(--hover); }
 @keyframes hotkey-pulse { 50% { opacity: 0.45; } }
 @media (prefers-reduced-motion: reduce) { .hotkey-prompt { animation: none; } }
+
+/* Extensions */
+.sidebar-extensions { display: flex; flex-direction: column; gap: 1px; margin-top: 6px; padding-top: 6px; border-top: 1px solid var(--border); }
+.extension-icon { flex: none; display: block; border-radius: 4px; }
+.extension-icon.letter {
+  display: inline-flex; align-items: center; justify-content: center; background: var(--active);
+  color: var(--text-2); font-size: 10px; font-weight: 600; line-height: 1;
+}
+.extension-frame { display: block; width: 100%; height: 100%; border: 0; background: var(--bg); color-scheme: dark; }
+.extension-frame.fit { height: 240px; margin-top: 12px; border: 1px solid var(--border); border-radius: var(--radius); background: transparent; }
+.extension-frame.background { width: 0; height: 0; }
+.extension-list { list-style: none; margin: 16px 0 0; padding: 0; border: 1px solid var(--border); border-radius: var(--radius); }
+.extension-list > li { padding: 12px; }
+.extension-list > li + li { border-top: 1px solid var(--border); }
+.extension-row { display: flex; align-items: center; gap: 12px; }
+.extension-row .check { margin: 0; }
+.extension-about { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.extension-about .note { margin: 0; }
+.extension-name { font-weight: 500; }
+.extension-actions { align-items: center; margin-top: 4px; }
+.extension-actions button { margin-top: 4px; height: 26px; padding: 0 8px; }
+.extension-actions .note { margin: 4px 0 0; }
+.extension-offer { margin-top: 16px; padding: 14px; border: 1px solid var(--border-strong); border-radius: var(--radius-lg); background: var(--raised); }
+.extension-offered + .extension-offered { margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--border); }
+.extension-offered h3 { margin: 0; font-size: 13px; font-weight: 600; }
+.extension-asks { color: var(--text); }
+.permission-list { margin: 6px 0 0; padding-left: 18px; color: var(--text); }
+.permission-list li + li { margin-top: 2px; }
+.permission-new { color: var(--warn); }

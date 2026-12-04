@@ -152,3 +152,31 @@ test("the open section is marked as current", () => {
   expect(screen.getByRole("button", { name: "History" })).not.toHaveAttribute("aria-current");
   expect(screen.getByRole("button", { name: "Settings" })).not.toHaveAttribute("aria-current");
 });
+
+test("extensions with a view of their own sit at the bottom, above where they are managed", async () => {
+  const user = userEvent.setup();
+  const onExtension = vi.fn();
+  const onExtensions = vi.fn();
+  render(
+    <Sidebar
+      tabs={[]}
+      active={null}
+      collapsed={false}
+      held={[]}
+      onToggleCollapsed={() => {}}
+      onSettings={() => {}}
+      onLock={() => {}}
+      section="ext:notes"
+      extensions={[{ manifest: 1, id: "notes", name: "Notes", version: "1", description: "", permissions: [], needs: [], provides: [], entries: {} }]}
+      onExtension={onExtension}
+      onExtensions={onExtensions}
+    />,
+  );
+  const area = screen.getByRole("navigation", { name: "Extensions" });
+  const notes = within(area).getByRole("button", { name: "Notes" });
+  expect(notes).toHaveAttribute("aria-current", "page");
+  await user.click(notes);
+  expect(onExtension).toHaveBeenCalledWith("notes");
+  await user.click(within(area).getByRole("button", { name: "Extensions" }));
+  expect(onExtensions).toHaveBeenCalled();
+});
