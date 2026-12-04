@@ -80,16 +80,42 @@ fn fire(app: &AppHandle) {
     std::thread::spawn(move || crate::lockwatch::toggle_panic(&app));
 }
 
+/// How soon after a press a page may still open a window because of it. A page opening one in
+/// its click handler does so within a few hundred milliseconds; timed and late popups, which
+/// the engine still counts as caused by the click for seconds after, come later.
+pub const PRESS_WINDOW_MS: u64 = 1500;
+
+/// True when `last` (a press, in milliseconds of the system clock) was no more than `window`
+/// before `now`.
+pub fn recent(now: u64, last: u64, window: u64) -> bool {
+    last != 0 && now >= last && now - last <= window
+}
+
+/// True when the user clicked, or pressed Enter or Space, in the app just now.
+pub fn pressed_recently() -> bool {
+    mouse::pressed_recently()
+}
+
+/// Starts watching for presses in the app. Records only when one happened, never what was
+/// pressed beyond that. Also serves a mouse-button panic key.
+pub fn watch(app: &AppHandle) {
+    let _ = mouse::install(app.clone());
+}
+
 #[cfg(windows)]
 mod mouse {
     use super::{fire, MouseCombo, MOUSE_TARGET, PAUSED};
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
     use std::sync::OnceLock;
     use tauri::AppHandle;
     use windows::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
-    use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_CONTROL, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT};
+    use windows::Win32::System::SystemInformation::GetTickCount64;
+    use windows::Win32::UI::Input::KeyboardAndMouse::{
+        GetAsyncKeyState, VK_CONTROL, VK_LWIN, VK_MENU, VK_RETURN, VK_RWIN, VK_SHIFT, VK_SPACE,
+    };
     use windows::Win32::UI::WindowsAndMessaging::{
-        CallNextHookEx, GetMessageW, SetWindowsHookExW, MSG, MSLLHOOKSTRUCT, WH_MOUSE_LL, WM_MBUTTONDOWN, WM_MBUTTONUP,
+        CallNextHookEx, GetForegroundWindow, GetMessageW, GetWindowThreadProcessId, SetWindowsHookExW, KBDLLHOOKSTRUCT, MSG,
+        MSLLHOOKSTRUCT, WH_KEYBOARD_LL, WH_MOUSE_LL, WM_KEYDOWN, WM_LBUTTONDOWN, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_RBUTTONDOWN,
         WM_XBUTTONDOWN, WM_XBUTTONUP,
     };
 
@@ -97,6 +123,34 @@ mod mouse {
     static INSTALLED: AtomicBool = AtomicBool::new(false);
     /// A press that was taken; its release is taken too, so no program sees half a click.
     static SWALLOWING: AtomicBool = AtomicBool::new(false);
+    /// When the user last clicked or pressed Enter or Space in the app: system clock, ms.
+    static LAST_PRESS: AtomicU64 = AtomicU64::new(0);
+
+    fn ours_in_front() -> bool {
+        let mut process = 0u32;
+        unsafe { GetWindowThreadProcessId(GetForegroundWindow(), Some(&mut process)) };
+        process == std::process::id()
+    }
+
+    fn note_press() {
+        if ours_in_front() {
+            LAST_PRESS.store(unsafe { GetTickCount64() }, Ordering::SeqCst);
+        }
+    }
+
+    pub fn pressed_recently() -> bool {
+        super::recent(unsafe { GetTickCount64() }, LAST_PRESS.load(Ordering::SeqCst), super::PRESS_WINDOW_MS)
+    }
+
+    unsafe extern "system" fn key_hook(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+        if code >= 0 && wparam.0 as u32 == WM_KEYDOWN {
+            let info = unsafe { &*(lparam.0 as *const KBDLLHOOKSTRUCT) };
+            if info.vkCode == VK_RETURN.0 as u32 || info.vkCode == VK_SPACE.0 as u32 {
+                note_press();
+            }
+        }
+        unsafe { CallNextHookEx(None, code, wparam, lparam) }
+    }
 
     fn held(key: windows::Win32::UI::Input::KeyboardAndMouse::VIRTUAL_KEY) -> bool {
         unsafe { GetAsyncKeyState(key.0 as i32) as u16 & 0x8000 != 0 }
@@ -113,6 +167,9 @@ mod mouse {
     unsafe extern "system" fn hook(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
         if code >= 0 {
             let message = wparam.0 as u32;
+            if matches!(message, WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN | WM_XBUTTONDOWN) {
+                note_press();
+            }
             let info = unsafe { &*(lparam.0 as *const MSLLHOOKSTRUCT) };
             let button = match message {
                 WM_MBUTTONDOWN | WM_MBUTTONUP => 3,
@@ -141,8 +198,8 @@ mod mouse {
         unsafe { CallNextHookEx(None, code, wparam, lparam) }
     }
 
-    /// Installs the hook once, on a thread of its own that pumps messages for it. It stays for
-    /// the life of the app; it ignores everything while no mouse button is the panic key.
+    /// Installs the hooks once, on a thread of their own that pumps messages for them. They stay
+    /// for the life of the app.
     pub fn install(app: AppHandle) -> Result<(), ()> {
         let _ = APP.set(app);
         if INSTALLED.swap(true, Ordering::SeqCst) {
@@ -152,6 +209,8 @@ mod mouse {
         std::thread::spawn(move || {
             let installed = unsafe { SetWindowsHookExW(WH_MOUSE_LL, Some(hook), None, 0) };
             let ok = installed.is_ok();
+            // Without it, Enter on a link just does not count as a press: popups are held.
+            let _ = unsafe { SetWindowsHookExW(WH_KEYBOARD_LL, Some(key_hook), None, 0) };
             let _ = tx.send(ok);
             if !ok {
                 return;
@@ -173,6 +232,10 @@ mod mouse {
     pub fn install(_app: tauri::AppHandle) -> Result<(), ()> {
         Err(())
     }
+
+    pub fn pressed_recently() -> bool {
+        true
+    }
 }
 
 #[cfg(test)]
@@ -184,6 +247,15 @@ mod tests {
         assert_eq!(parse_mouse("Mouse4"), Some(MouseCombo { button: 4, ctrl: false, shift: false, alt: false, win: false }));
         assert_eq!(parse_mouse("Ctrl+Shift+Mouse5"), Some(MouseCombo { button: 5, ctrl: true, shift: true, alt: false, win: false }));
         assert_eq!(parse_mouse("alt + mouse3").map(|c| (c.button, c.alt)), Some((3, true)));
+    }
+
+    #[test]
+    fn a_press_counts_only_for_a_moment() {
+        assert!(recent(10_000, 9_000, PRESS_WINDOW_MS));
+        assert!(recent(10_000, 10_000, PRESS_WINDOW_MS));
+        assert!(!recent(10_000, 8_000, PRESS_WINDOW_MS), "a timed popup two seconds on");
+        assert!(!recent(10_000, 0, PRESS_WINDOW_MS), "never pressed");
+        assert!(!recent(10_000, 11_000, PRESS_WINDOW_MS));
     }
 
     #[test]

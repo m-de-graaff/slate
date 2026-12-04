@@ -68,6 +68,7 @@ pub fn run() {
             app.state::<net::Net>().gate().set_relaxed(move || handle.state::<Browser>().blocking_off_in_a_tab());
             browser::start_blocker(app.handle());
             // A hotkey already taken by another program must not stop the app starting.
+            hotkey::watch(app.handle());
             let _ = hotkey::apply(app.handle(), &hotkey);
             lockwatch::spawn(app.handle().clone());
             #[cfg(debug_assertions)]

@@ -475,7 +475,10 @@ unsafe fn wire(
             let opener = browser.with_list(|list| list.get(id).map(|tab| tab.url.clone())).unwrap_or_default();
             let filtered = !browser.blocking_off_for(&opener)
                 && with_blocker(|blocker| blocker.should_block(&url, &opener, Kind::Other)).unwrap_or(false);
-            match policy::popup_action(&url, blocker::same_site(&opener, &url), user_initiated.as_bool(), filtered) {
+            // The engine counts a popup as the user's for seconds after a click, which lets
+            // timed, late and pop-under windows through. Only one opened right on a press is.
+            let user_initiated = user_initiated.as_bool() && crate::hotkey::pressed_recently();
+            match policy::popup_action(&url, blocker::same_site(&opener, &url), user_initiated, filtered) {
                 PopupAction::Drop => {
                     POPUPS_DROPPED.fetch_add(1, Ordering::Relaxed);
                 }
