@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { errorMessage } from "../api";
+import { phoneErrorMessage } from "./errors";
 import Icon from "../Icon";
 import { formatDuration } from "../library/api";
 import { phoneApi, phonePosterUrl, phoneVideoUrl, type Desktop, type PhoneLibrary, type PhonePlaylist, type PhoneVideo } from "./api";
@@ -20,7 +20,7 @@ export default function LibraryScreen({ desktop }: { desktop: Desktop }) {
       setPlaylists(next.reachable ? await phoneApi.playlists() : []);
       setError("");
     } catch (e) {
-      setError(errorMessage(e));
+      setError(phoneErrorMessage(e));
     }
   }
 
@@ -52,7 +52,7 @@ export default function LibraryScreen({ desktop }: { desktop: Desktop }) {
       await phoneApi.keep(id);
     } catch (e) {
       setCopying(({ [id]: _, ...rest }) => rest);
-      setError(errorMessage(e));
+      setError(phoneErrorMessage(e));
     }
   }
 

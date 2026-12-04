@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { errorMessage } from "../api";
+import { phoneErrorMessage } from "./errors";
 import Icon from "../Icon";
 import { phoneApi, type PhoneStatus } from "./api";
 import LibraryScreen from "./LibraryScreen";
@@ -61,7 +61,7 @@ export default function PhoneApp() {
       setStatus(await phoneApi.status());
       setError("");
     } catch (e) {
-      setError(errorMessage(e));
+      setError(phoneErrorMessage(e));
     }
   }, []);
 

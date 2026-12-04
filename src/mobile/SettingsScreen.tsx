@@ -1,5 +1,5 @@
 import { useEffect, useState, type FormEvent } from "react";
-import { errorMessage } from "../api";
+import { phoneErrorMessage } from "./errors";
 import { MIN_PASSCODE } from "./LockScreen";
 import { phoneApi, type Desktop, type PhoneSettings } from "./api";
 
@@ -20,7 +20,7 @@ export default function SettingsScreen({ desktop, onForgotten, onLock }: Props) 
   const [confirm, setConfirm] = useState<"forget" | "delete" | null>(null);
 
   useEffect(() => {
-    void phoneApi.settings().then(setSettings).catch((e) => setError(errorMessage(e)));
+    void phoneApi.settings().then(setSettings).catch((e) => setError(phoneErrorMessage(e)));
   }, []);
 
   async function run(action: () => Promise<string | void>) {
@@ -30,7 +30,7 @@ export default function SettingsScreen({ desktop, onForgotten, onLock }: Props) 
       const said = await action();
       if (said) setNote(said);
     } catch (e) {
-      setError(errorMessage(e));
+      setError(phoneErrorMessage(e));
     }
   }
 

@@ -77,6 +77,31 @@ test("without a desktop, a pasted code pairs", async () => {
   expect(await screen.findByRole("heading", { name: "Library" })).toBeInTheDocument();
 });
 
+test("a pairing that fails says why", async () => {
+  api.status.mockResolvedValueOnce({ vault: "open", desktop: null });
+  api.pair.mockRejectedValue("Could not pair with the desktop: connection timed out");
+  render(<PhoneApp />);
+  await userEvent.type(await screen.findByLabelText("Pairing code"), "slate:abc");
+  await userEvent.click(screen.getByRole("button", { name: "Pair" }));
+  expect(await screen.findByRole("alert")).toHaveTextContent("Could not pair with the desktop: connection timed out");
+});
+
+test("a camera that is not allowed says so", async () => {
+  api.status.mockResolvedValueOnce({ vault: "open", desktop: null });
+  api.scan.mockRejectedValue(new Error("The camera is not allowed."));
+  render(<PhoneApp />);
+  await userEvent.click(await screen.findByRole("button", { name: "Scan the code" }));
+  expect(await screen.findByRole("alert")).toHaveTextContent("The camera is not allowed.");
+});
+
+test("an error that is only a code, not a sentence, is not shown as it is", async () => {
+  api.status.mockResolvedValueOnce({ vault: "open", desktop: null });
+  api.scan.mockRejectedValue("cancelled_internally");
+  render(<PhoneApp />);
+  await userEvent.click(await screen.findByRole("button", { name: "Scan the code" }));
+  expect(await screen.findByRole("alert")).toHaveTextContent("Something went wrong.");
+});
+
 test("the library marks copies on the phone, keeps others, and filters by playlist", async () => {
   api.keep.mockResolvedValue();
   render(<PhoneApp />);

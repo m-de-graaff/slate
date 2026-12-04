@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from "react";
-import { errorMessage } from "../api";
+import { phoneErrorMessage } from "./errors";
 import Icon from "../Icon";
 import { phoneApi } from "./api";
 
@@ -16,7 +16,7 @@ export default function PairScreen({ onPaired }: { onPaired: () => void }) {
       await phoneApi.pair(text.trim());
       onPaired();
     } catch (e) {
-      setError(errorMessage(e));
+      setError(phoneErrorMessage(e));
     } finally {
       setBusy(false);
     }
@@ -28,7 +28,7 @@ export default function PairScreen({ onPaired }: { onPaired: () => void }) {
       const text = await phoneApi.scan();
       if (text) await pair(text);
     } catch (e) {
-      setError(errorMessage(e));
+      setError(phoneErrorMessage(e));
     }
   }
 

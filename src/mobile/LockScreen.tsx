@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from "react";
-import { errorMessage } from "../api";
+import { phoneErrorMessage } from "./errors";
 import { phoneApi } from "./api";
 
 /** The shortest passcode accepted. */
@@ -36,7 +36,7 @@ export default function LockScreen({ create, onOpen }: Props) {
         setError("Wrong passcode.");
       }
     } catch (e) {
-      setError(errorMessage(e));
+      setError(phoneErrorMessage(e));
     } finally {
       setBusy(false);
     }
