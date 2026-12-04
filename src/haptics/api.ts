@@ -16,6 +16,14 @@ export type HapticPrefs = { address: string; offset_ms: number; low: number; hig
 
 export type Attached = { video: number; name: string; actions: number; duration_ms: number };
 
+/** A script remembered for a web page. */
+export type PageScript = { page: string; name: string; actions: number; duration_ms: number };
+
+export type VideoClock = { time_ms: number; playing: boolean; rate: number };
+
+/** Sync for one tab: its page's script, and whether the device follows it now. */
+export type TabSync = { script: PageScript | null; following: boolean; video: VideoClock | null; connected: boolean };
+
 export const hapticsApi = {
   status: () => invoke<{ status: HapticStatus; prefs: HapticPrefs }>("haptics_status"),
   connect: (address: string) => invoke<HapticStatus>("haptics_connect", { address }),
@@ -29,4 +37,8 @@ export const hapticsApi = {
   /** The player opened `video` (or closed with null). True if it has a script. */
   load: (video: number | null) => invoke<boolean>("haptics_load", { video }),
   clock: (timeMs: number, playing: boolean, rate: number) => invoke<void>("haptics_clock", { timeMs, playing, rate }),
+  /** Tab `tab` is in front: the device follows it if its page has a script. */
+  tab: (tab: number) => invoke<TabSync>("haptics_tab", { tab }),
+  tabAttach: (tab: number, name: string, text: string) => invoke<TabSync>("haptics_tab_attach", { tab, name, text }),
+  tabDetach: (tab: number) => invoke<TabSync>("haptics_tab_detach", { tab }),
 };

@@ -10,9 +10,10 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
-use slate_core::scripts::{self, Attached, Script};
+use slate_core::scripts::{self, Attached, PageScript, Script};
 use tauri::{AppHandle, Manager, State};
 
+use crate::browser::VideoClock;
 use crate::error::AppError;
 use crate::state::AppState;
 use buttplug::{Client, Command, Device, Status};
@@ -65,12 +66,28 @@ impl Clock {
 /// as a jump (a seek) rather than drift.
 const JUMP_MS: f64 = 400.0;
 
+/// Whose clock the device follows: the app's player, or the video in a tab.
+#[derive(Clone, Debug, Default, PartialEq)]
+enum Source {
+    #[default]
+    Nothing,
+    Library,
+    Tab { id: u32, info: PageScript },
+}
+
+/// How often a followed tab's video is asked where it is; the clock runs on between answers.
+const TAB_POLL_MS: u64 = 100;
+
 pub struct Haptics {
     client: Mutex<Option<Client>>,
     script: Mutex<Option<Arc<Script>>>,
     clock: Mutex<Clock>,
     prefs: Mutex<Prefs>,
     driving: AtomicBool,
+    source: Mutex<Source>,
+    /// The last clock read from the followed tab, for the sync bar.
+    tab_clock: Mutex<Option<VideoClock>>,
+    following: AtomicBool,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -85,6 +102,9 @@ impl Default for Haptics {
             clock: Mutex::new(Clock { video_ms: 0.0, at: Instant::now(), playing: false, rate: 1.0, jumps: 0 }),
             prefs: Mutex::new(Prefs::default()),
             driving: AtomicBool::new(false),
+            source: Mutex::new(Source::Nothing),
+            tab_clock: Mutex::new(None),
+            following: AtomicBool::new(false),
         }
     }
 }
@@ -106,6 +126,8 @@ impl Haptics {
 
     /// Stops every device and forgets the script and the connection. On lock and panic.
     pub fn shut(&self) {
+        *lock(&self.source) = Source::Nothing;
+        *lock(&self.tab_clock) = None;
         *lock(&self.script) = None;
         lock(&self.clock).playing = false;
         if let Some(client) = lock(&self.client).take() {
@@ -121,6 +143,73 @@ impl Haptics {
             clock.jumps += 1;
         }
         *clock = Clock { video_ms, at: Instant::now(), playing, rate: if rate > 0.0 { rate } else { 1.0 }, jumps: clock.jumps };
+    }
+
+    /// Stops following tab `id`, if it is the one followed.
+    fn stop_tab(&self, id: u32) {
+        let mut source = lock(&self.source);
+        if matches!(&*source, Source::Tab { id: followed, .. } if *followed == id) {
+            *source = Source::Nothing;
+            *lock(&self.script) = None;
+            *lock(&self.tab_clock) = None;
+        }
+    }
+
+    /// The tab followed now, and the script it plays.
+    fn followed_tab(&self) -> Option<(u32, PageScript)> {
+        match &*lock(&self.source) {
+            Source::Tab { id, info } => Some((*id, info.clone())),
+            _ => None,
+        }
+    }
+
+    /// Plays `script` in step with the video in tab `id`, until the tab goes elsewhere.
+    fn follow_tab(app: &AppHandle, id: u32, info: PageScript, script: Script) {
+        let haptics = app.state::<Haptics>();
+        *lock(&haptics.source) = Source::Tab { id, info };
+        *lock(&haptics.script) = Some(Arc::new(script));
+        *lock(&haptics.tab_clock) = None;
+        haptics.set_clock(0.0, false, 1.0);
+        Haptics::drive(app);
+        if haptics.following.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let app = app.clone();
+        thread::spawn(move || {
+            let haptics = app.state::<Haptics>();
+            loop {
+                thread::sleep(Duration::from_millis(TAB_POLL_MS));
+                let Some((id, info)) = haptics.followed_tab() else {
+                    haptics.following.store(false, Ordering::SeqCst);
+                    // A tab may have been followed again just as this thread was ending.
+                    if haptics.followed_tab().is_some() && !haptics.following.swap(true, Ordering::SeqCst) {
+                        continue;
+                    }
+                    return;
+                };
+                // Going to another page, or closing the tab, ends it.
+                let here = crate::browser::tab_url(&app, id).map(|url| scripts::page_key(&url));
+                if here.as_deref() != Some(info.page.as_str()) {
+                    haptics.stop_tab(id);
+                    continue;
+                }
+                let answer = app.clone();
+                crate::browser::video_clock(&app, id, move |clock| {
+                    let haptics = answer.state::<Haptics>();
+                    if haptics.followed_tab().map(|(followed, _)| followed) != Some(id) {
+                        return;
+                    }
+                    *lock(&haptics.tab_clock) = clock;
+                    match clock {
+                        Some(clock) => haptics.set_clock(clock.time_ms.max(0.0), clock.playing, clock.rate),
+                        None => {
+                            let at = lock(&haptics.clock).now_ms();
+                            haptics.set_clock(at, false, 1.0);
+                        }
+                    }
+                });
+            }
+        });
     }
 
     /// Starts the thread that turns the script and the clock into device commands, once.
@@ -349,6 +438,16 @@ pub fn haptics_load(app: AppHandle, state: State<'_, AppState>, video: Option<i6
         None => None,
     };
     let found = script.is_some();
+    {
+        let mut source = lock(&haptics.source);
+        match (video, &*source) {
+            // The player closing leaves a tab that is being followed alone.
+            (None, Source::Library) => *source = Source::Nothing,
+            (None, _) => return Ok(false),
+            (Some(_), _) => *source = Source::Library,
+        }
+    }
+    *lock(&haptics.tab_clock) = None;
     *lock(&haptics.script) = script;
     haptics.set_clock(0.0, false, 1.0);
     if found {
@@ -360,7 +459,87 @@ pub fn haptics_load(app: AppHandle, state: State<'_, AppState>, video: Option<i6
 /// The player's clock: where the video is, whether it plays, and how fast.
 #[tauri::command]
 pub fn haptics_clock(haptics: State<'_, Haptics>, time_ms: f64, playing: bool, rate: f64) {
-    haptics.set_clock(time_ms.max(0.0), playing, rate);
+    if *lock(&haptics.source) == Source::Library {
+        haptics.set_clock(time_ms.max(0.0), playing, rate);
+    }
+}
+
+/// What the sync bar shows for a tab.
+#[derive(Serialize)]
+pub struct TabSync {
+    /// The script remembered for the tab's page, if any.
+    pub script: Option<PageScript>,
+    /// True while the device follows this tab.
+    pub following: bool,
+    /// Where the tab's video was when last asked, while it is followed.
+    pub video: Option<VideoClock>,
+    pub connected: bool,
+}
+
+fn tab_sync(haptics: &Haptics, id: u32, script: Option<PageScript>) -> TabSync {
+    let following = haptics.followed_tab().is_some_and(|(followed, _)| followed == id);
+    TabSync {
+        script,
+        following,
+        video: if following { *lock(&haptics.tab_clock) } else { None },
+        connected: haptics.status().connected,
+    }
+}
+
+/// The page that tab `id` shows, if it is a web page a script can belong to.
+fn web_page(app: &AppHandle, id: u32) -> Option<String> {
+    crate::browser::tab_url(app, id).filter(|url| url.starts_with("https://") || url.starts_with("http://"))
+}
+
+/// Tab `id` is in front or went somewhere: if its page has a script, the device follows it.
+#[tauri::command]
+pub fn haptics_tab(app: AppHandle, state: State<'_, AppState>, tab: u32) -> CmdResult<TabSync> {
+    let haptics = app.state::<Haptics>();
+    let Some(url) = web_page(&app, tab) else {
+        return Ok(tab_sync(&haptics, tab, None));
+    };
+    if let Some((followed, info)) = haptics.followed_tab() {
+        if followed == tab && info.page == scripts::page_key(&url) {
+            return Ok(tab_sync(&haptics, tab, Some(info)));
+        }
+    }
+    let found = state.with_session(|session| Ok(scripts::get_page(session.db(), &url)?))?;
+    let info = found.map(|(info, script)| {
+        Haptics::follow_tab(&app, tab, info.clone(), script);
+        info
+    });
+    Ok(tab_sync(&haptics, tab, info))
+}
+
+/// Remembers a funscript for the page tab `id` shows and starts following it. `None` in
+/// `script` if the text is not a funscript.
+#[tauri::command]
+pub fn haptics_tab_attach(app: AppHandle, state: State<'_, AppState>, tab: u32, name: String, text: String) -> CmdResult<TabSync> {
+    let haptics = app.state::<Haptics>();
+    let Some(url) = web_page(&app, tab) else {
+        return Ok(tab_sync(&haptics, tab, None));
+    };
+    if text.len() > 32 * 1024 * 1024 {
+        return Ok(tab_sync(&haptics, tab, None));
+    }
+    let name: String = name.trim().chars().take(200).collect();
+    let attached = state.with_session(|session| Ok(scripts::attach_page(session.db(), &url, &name, &text)?))?;
+    let info = attached.map(|(info, script)| {
+        Haptics::follow_tab(&app, tab, info.clone(), script);
+        info
+    });
+    Ok(tab_sync(&haptics, tab, info))
+}
+
+/// Forgets the script for the page tab `id` shows, and stops the device.
+#[tauri::command]
+pub fn haptics_tab_detach(app: AppHandle, state: State<'_, AppState>, tab: u32) -> CmdResult<TabSync> {
+    let haptics = app.state::<Haptics>();
+    haptics.stop_tab(tab);
+    if let Some(url) = web_page(&app, tab) {
+        state.with_session(|session| Ok(scripts::detach_page(session.db(), &url)?))?;
+    }
+    Ok(tab_sync(&haptics, tab, None))
 }
 
 #[cfg(test)]
@@ -420,6 +599,19 @@ mod tests {
         let mut plan = Plan::default();
         assert!(plan.step(None, &at(100.0, true, 0), &Prefs::default(), &[stroker()]).is_empty());
         assert!(plan.step(Some(&script()), &at(100.0, false, 0), &Prefs::default(), &[stroker()]).is_empty());
+    }
+
+    #[test]
+    fn only_the_followed_tab_can_stop_the_device() {
+        let haptics = Haptics::default();
+        let info = PageScript { page: "https://v.example/1".into(), name: "a".into(), actions: 4, duration_ms: 1150 };
+        *lock(&haptics.source) = Source::Tab { id: 3, info };
+        *lock(&haptics.script) = Some(Arc::new(script()));
+        haptics.stop_tab(4);
+        assert!(lock(&haptics.script).is_some(), "another tab leaves it alone");
+        haptics.stop_tab(3);
+        assert!(lock(&haptics.script).is_none());
+        assert_eq!(haptics.followed_tab(), None);
     }
 
     #[test]

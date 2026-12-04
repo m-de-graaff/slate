@@ -1,0 +1,52 @@
+import { render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { beforeEach, expect, test, vi } from "vitest";
+import SyncBar from "./SyncBar";
+import { hapticsApi, type TabSync } from "./api";
+
+vi.mock("./api", () => ({ hapticsApi: { tabAttach: vi.fn(), tabDetach: vi.fn() } }));
+
+const api = vi.mocked(hapticsApi);
+const none: TabSync = { script: null, following: false, video: null, connected: true };
+const synced: TabSync = {
+  script: { page: "https://v.example/1", name: "scene.funscript", actions: 320, duration_ms: 600_000 },
+  following: true,
+  video: { time_ms: 83_000, playing: true, rate: 1 },
+  connected: true,
+};
+
+beforeEach(() => vi.clearAllMocks());
+
+const bar = (sync: TabSync, onChange = vi.fn(), onSettings = vi.fn()) =>
+  render(<SyncBar tab={5} sync={sync} onChange={onChange} onSettings={onSettings} onClose={() => {}} />);
+
+test("a followed page says which script plays and where the video is", () => {
+  bar(synced);
+  expect(screen.getByText("scene.funscript")).toBeInTheDocument();
+  expect(screen.getByText(/Following at 1:23/)).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Connect a device" })).not.toBeInTheDocument();
+});
+
+test("a script is added for the page, and a file that is not one is refused", async () => {
+  const onChange = vi.fn();
+  api.tabAttach.mockResolvedValueOnce(none).mockResolvedValueOnce(synced);
+  bar(none, onChange);
+  const input = screen.getByLabelText("Script file");
+  await userEvent.upload(input, new File(["nope"], "bad.json"));
+  expect(await screen.findByRole("alert")).toHaveTextContent("That file is not a funscript.");
+  await userEvent.upload(input, new File(['{"actions":[{"at":0,"pos":0}]}'], "scene.funscript"));
+  expect(api.tabAttach).toHaveBeenLastCalledWith(5, "scene.funscript", '{"actions":[{"at":0,"pos":0}]}');
+  expect(onChange).toHaveBeenLastCalledWith(synced);
+});
+
+test("removing forgets the page's script, and with no device it offers to connect one", async () => {
+  const onChange = vi.fn();
+  const onSettings = vi.fn();
+  api.tabDetach.mockResolvedValue(none);
+  bar({ ...synced, connected: false }, onChange, onSettings);
+  await userEvent.click(screen.getByRole("button", { name: "Remove" }));
+  expect(api.tabDetach).toHaveBeenCalledWith(5);
+  expect(onChange).toHaveBeenCalledWith(none);
+  await userEvent.click(screen.getByRole("button", { name: "Connect a device" }));
+  expect(onSettings).toHaveBeenCalled();
+});

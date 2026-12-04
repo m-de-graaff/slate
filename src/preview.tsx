@@ -81,6 +81,12 @@ const answers: Record<string, unknown> = {
     prefs: { address: "ws://127.0.0.1:12345", offset_ms: 60, low: 10, high: 90 },
   },
   haptics_load: true,
+  haptics_tab: {
+    script: { page: "https://example.com/", name: "evening-walk.funscript", actions: 1240, duration_ms: 750_000 },
+    following: true,
+    video: { time_ms: 83_000, playing: true, rate: 1 },
+    connected: true,
+  },
   scripts_list: [{ video: 1, name: "evening-walk.funscript", actions: 1240, duration_ms: 750_000 }],
   sharing_status: {
     on: true,

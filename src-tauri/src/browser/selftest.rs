@@ -773,6 +773,47 @@ pub fn run(app: AppHandle) {
         }),
         browser.media_active(),
     );
+
+    // Device sync reads the video's clock and follows the page while it stays there.
+    let read_clock = |app: &AppHandle| {
+        let (tx, rx) = std::sync::mpsc::channel();
+        browser::video_clock(app, a, move |clock| {
+            let _ = tx.send(clock);
+        });
+        rx.recv_timeout(Duration::from_secs(5)).ok().flatten()
+    };
+    let first = read_clock(&app);
+    thread::sleep(Duration::from_millis(600));
+    let later = read_clock(&app);
+    report.check(
+        "the playing video's clock is read and moves on",
+        matches!((first, later), (Some(f), Some(l)) if f.playing && l.time_ms > f.time_ms),
+        format!("{first:?} then {later:?}"),
+    );
+    let script = r#"{"actions":[{"at":0,"pos":0},{"at":500,"pos":100}]}"#;
+    let attached = crate::haptics::haptics_tab_attach(app.clone(), app.state::<AppState>(), a, "selftest.funscript".into(), script.into());
+    report.check(
+        "a script attached to the page is followed",
+        attached.as_ref().is_ok_and(|s| s.following && s.script.is_some()),
+        format!("{:?}", attached.as_ref().map(|s| (s.following, s.script.is_some())).map_err(|e| e.to_string())),
+    );
+    let followed = wait_for(5, || {
+        crate::haptics::haptics_tab(app.clone(), app.state::<AppState>(), a).is_ok_and(|s| s.video.is_some_and(|v| v.playing))
+    });
+    report.check("the followed tab reports its video playing", followed, followed);
+    let _ = browser::navigate(&app, a, &format!("{base}/two"));
+    wait_for(30, || loaded(a, "Selftest Two"));
+    let left = wait_for(5, || crate::haptics::haptics_tab(app.clone(), app.state::<AppState>(), a).is_ok_and(|s| !s.following));
+    report.check("going to another page stops following", left, left);
+    let _ = browser::navigate(&app, a, &format!("{base}/video"));
+    wait_for(30, || loaded(a, "Selftest Video"));
+    let back = crate::haptics::haptics_tab(app.clone(), app.state::<AppState>(), a);
+    report.check(
+        "coming back to the page follows its remembered script",
+        back.as_ref().is_ok_and(|s| s.following),
+        format!("{:?}", back.as_ref().map(|s| s.following).map_err(|e| e.to_string())),
+    );
+    let _ = crate::haptics::haptics_tab_detach(app.clone(), app.state::<AppState>(), a);
     let _ = browser::navigate(&app, a, &format!("{base}/two"));
     wait_for(30, || loaded(a, "Selftest Two"));
     report.check(

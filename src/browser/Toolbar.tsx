@@ -13,9 +13,24 @@ type Props = {
   onSave?: () => void;
   /** The user went somewhere in the tab: the page should be in front again. */
   onBrowse?: () => void;
+  /** Opens or closes the sync bar; `syncing` while a device follows this tab. */
+  onSync?: () => void;
+  syncOpen?: boolean;
+  syncing?: boolean;
 };
 
-export default function Toolbar({ tab, addressRef, sitesOff, bookmarked, onToggleBookmark, onSave, onBrowse }: Props) {
+export default function Toolbar({
+  tab,
+  addressRef,
+  sitesOff,
+  bookmarked,
+  onToggleBookmark,
+  onSave,
+  onBrowse,
+  onSync,
+  syncOpen = false,
+  syncing = false,
+}: Props) {
   // While the field has focus it shows what the user is typing; otherwise the tab's address.
   const [draft, setDraft] = useState<string | null>(null);
   const [error, setError] = useState("");
@@ -192,6 +207,19 @@ export default function Toolbar({ tab, addressRef, sitesOff, bookmarked, onToggl
           >
             <Icon name="download" />
             {(tab?.media.length ?? 0) > 0 && <span aria-hidden="true">{tab?.media.length}</span>}
+          </button>
+        )}
+        {onSync && (
+          <button
+            type="button"
+            className={syncing ? "sync on" : "sync"}
+            aria-label={syncing ? "Device sync, following this video" : "Device sync"}
+            aria-expanded={syncOpen}
+            title={syncing ? "A device follows this video" : "Sync a device to this video"}
+            disabled={!tab}
+            onClick={onSync}
+          >
+            <Icon name="pulse" />
           </button>
         )}
         <button

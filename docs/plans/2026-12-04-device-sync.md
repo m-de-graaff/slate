@@ -1,6 +1,7 @@
 # Device sync: design
 
-Status: proposed, awaiting approval of the phase order and the open questions.
+Status: phases 1 (library sync) and 2 (website sync) are built. Phase 3 is next. Phase 4
+waits on the open questions.
 
 ## What the user asked for
 
@@ -77,6 +78,17 @@ Decided with the user (2026-12-04):
 
 Phases 1 and 2 are useful on their own and need no third party. Phase 4 depends on the open
 questions.
+
+### Website sync as built
+
+- A script is remembered per page address, without the `#` part. The device follows the page
+  whenever it is in front, until the tab goes to another page.
+- The tab is asked about ten times a second for its main video. That is the biggest video
+  playing, or else the biggest that has started, and the clock runs on between answers.
+- Only one source drives the device. The library player takes over from a tab, and a tab
+  takes over again when it is in front once the player has closed.
+- **Limit:** a player inside a frame from another site, an embedded player, cannot be read.
+  WebView2 does not let a page script look into it.
 
 ## Open questions for the user
 

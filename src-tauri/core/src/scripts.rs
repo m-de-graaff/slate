@@ -122,8 +122,58 @@ pub fn init(conn: &Connection) -> rusqlite::Result<()> {
             video INTEGER PRIMARY KEY,
             name TEXT NOT NULL,
             script TEXT NOT NULL
+        ) STRICT;
+        CREATE TABLE IF NOT EXISTS page_scripts (
+            page TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            script TEXT NOT NULL
         ) STRICT;",
     )
+}
+
+/// The address a page script is kept under: the page without its `#` part, which players
+/// change as the video plays.
+pub fn page_key(url: &str) -> String {
+    url.split('#').next().unwrap_or(url).to_string()
+}
+
+/// A script remembered for a web page.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct PageScript {
+    pub page: String,
+    pub name: String,
+    pub actions: usize,
+    pub duration_ms: u64,
+}
+
+/// Remembers `text`, a funscript, for the page at `url`. `None` if it is not a script.
+pub fn attach_page(conn: &Connection, url: &str, name: &str, text: &str) -> rusqlite::Result<Option<(PageScript, Script)>> {
+    let Some(script) = parse(text) else { return Ok(None) };
+    let page = page_key(url);
+    conn.execute(
+        "INSERT INTO page_scripts (page, name, script) VALUES (?1, ?2, ?3)
+         ON CONFLICT (page) DO UPDATE SET name = excluded.name, script = excluded.script",
+        params![page, name, text],
+    )?;
+    let info = PageScript { page, name: name.to_string(), actions: script.actions.len(), duration_ms: script.duration_ms() };
+    Ok(Some((info, script)))
+}
+
+/// The script remembered for the page at `url`, if any.
+pub fn get_page(conn: &Connection, url: &str) -> rusqlite::Result<Option<(PageScript, Script)>> {
+    let page = page_key(url);
+    let row: Option<(String, String)> = conn
+        .query_row("SELECT name, script FROM page_scripts WHERE page = ?1", [&page], |r| Ok((r.get(0)?, r.get(1)?)))
+        .optional()?;
+    Ok(row.and_then(|(name, text)| {
+        parse(&text).map(|script| {
+            (PageScript { page, name, actions: script.actions.len(), duration_ms: script.duration_ms() }, script)
+        })
+    }))
+}
+
+pub fn detach_page(conn: &Connection, url: &str) -> rusqlite::Result<()> {
+    conn.execute("DELETE FROM page_scripts WHERE page = ?1", [page_key(url)]).map(|_| ())
 }
 
 /// Attaches `text`, a funscript, to `video`, replacing one already there. `None` if the text
@@ -227,5 +277,19 @@ mod tests {
         assert_eq!(list(&conn).unwrap().len(), 1);
         detach(&conn, 7).unwrap();
         assert_eq!(get(&conn, 7).unwrap(), None);
+    }
+
+    #[test]
+    fn page_scripts_are_kept_by_address_without_the_fragment() {
+        let conn = Connection::open_in_memory().unwrap();
+        init(&conn).unwrap();
+        assert_eq!(attach_page(&conn, "https://v.example/watch?v=1", "x", "nope").unwrap(), None);
+        let (info, _) = attach_page(&conn, "https://v.example/watch?v=1#t=30", "a.funscript", SCRIPT).unwrap().unwrap();
+        assert_eq!(info.page, "https://v.example/watch?v=1");
+        let (found, script) = get_page(&conn, "https://v.example/watch?v=1#comments").unwrap().unwrap();
+        assert_eq!((found.name.as_str(), script.actions.len()), ("a.funscript", 4));
+        assert_eq!(get_page(&conn, "https://v.example/watch?v=2").unwrap(), None, "another video");
+        detach_page(&conn, "https://v.example/watch?v=1").unwrap();
+        assert_eq!(get_page(&conn, "https://v.example/watch?v=1").unwrap(), None);
     }
 }

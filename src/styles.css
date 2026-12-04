@@ -398,6 +398,10 @@ button.small { height: 26px; margin-top: 0; padding: 0 10px; font-size: 12px; }
 .library-head form input { width: 240px; height: 28px; }
 .library-tools { display: flex; align-items: center; gap: 6px; }
 .sync-row { display: flex; align-items: center; gap: 8px; margin-top: 14px; padding: 8px 10px; border: 1px solid var(--border); border-radius: var(--radius-lg); background: rgba(255, 255, 255, 0.02); color: var(--accent); font-size: 13px; }
+.toolbar .sync.on { color: var(--accent); }
+.sync-bar { display: flex; align-items: center; gap: 8px; min-height: 40px; padding: 0 10px 0 14px; border-bottom: 1px solid var(--border); background: rgba(255, 255, 255, 0.02); color: var(--accent); font-size: 13px; }
+.sync-bar .error { margin: 0; font-size: 12px; }
+.sync-bar .icon-only { width: 28px; padding: 0; justify-content: center; }
 .sync-text { flex: 1; min-width: 0; color: var(--text-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sync-text strong { color: var(--text); font-weight: 500; }
 .muted { color: var(--text-3); }

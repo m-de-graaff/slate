@@ -86,6 +86,61 @@ const MEDIA_PROBE: &str = "(() => {
   return look(document, 0);
 })()";
 
+/// Where the page's main video is: the biggest one playing, or else the biggest one that has
+/// started. Looks where MEDIA_PROBE looks. `null` when there is none.
+const VIDEO_CLOCK: &str = "(() => {
+  const found = [];
+  const look = (root, depth) => {
+    if (depth > 4) return;
+    found.push(...root.querySelectorAll('video'));
+    for (const el of root.querySelectorAll('*')) {
+      if (el.shadowRoot) look(el.shadowRoot, depth + 1);
+      if (el.tagName === 'IFRAME' || el.tagName === 'FRAME') {
+        let doc = null;
+        try { doc = el.contentDocument; } catch (e) {}
+        if (doc) look(doc, depth + 1);
+      }
+    }
+  };
+  look(document, 0);
+  const size = (v) => { const r = v.getBoundingClientRect(); return r.width * r.height; };
+  const playing = (v) => !v.paused && !v.ended;
+  const pick = (list) => list.sort((a, b) => size(b) - size(a))[0];
+  const video = pick(found.filter(playing)) || pick(found.filter((v) => v.currentTime > 0)) || pick(found.filter((v) => size(v) > 0));
+  if (!video) return null;
+  return { time_ms: video.currentTime * 1000, playing: playing(video) && video.readyState > 2, rate: video.playbackRate };
+})()";
+
+/// The clock of a tab's main video, as `VIDEO_CLOCK` reads it.
+#[derive(Clone, Copy, Debug, PartialEq, serde::Deserialize, serde::Serialize)]
+pub struct VideoClock {
+    pub time_ms: f64,
+    pub playing: bool,
+    pub rate: f64,
+}
+
+/// Main thread only. Reads tab `id`'s video clock; `done` gets it later, on the main thread
+/// (`None` if the tab is gone or has no video).
+pub(super) fn video_clock(id: u32, done: impl FnOnce(Option<VideoClock>) + 'static) {
+    let Some(core) = engine(|e| e.tabs.get(&id).map(|t| t.core.clone())) else {
+        done(None);
+        return;
+    };
+    let done = RefCell::new(Some(done));
+    let _ = unsafe {
+        core.ExecuteScript(
+            &HSTRING::from(VIDEO_CLOCK),
+            &ExecuteScriptCompletedHandler::create(Box::new(move |err, result| {
+                let clock = if err.is_ok() { serde_json::from_str::<Option<VideoClock>>(&result).ok().flatten() } else { None };
+                if let Some(done) = done.borrow_mut().take() {
+                    done(clock);
+                }
+                Ok(())
+            })),
+        )
+    };
+}
+
 struct LiveTab {
     container: HWND,
     controller: ICoreWebView2Controller,

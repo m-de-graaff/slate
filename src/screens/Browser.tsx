@@ -11,6 +11,8 @@ import History from "../browser/History";
 import Player from "../library/Player";
 import Settings from "./Settings";
 import Icon from "../Icon";
+import { hapticsApi, type TabSync } from "../haptics/api";
+import SyncBar from "../haptics/SyncBar";
 
 type Props = {
   profile: ProfileInfo;
@@ -36,6 +38,29 @@ export default function Browser({ profile, onProfileChange, onLocked }: Props) {
   activeRef.current = snapshot.active;
 
   const activeTab = snapshot.tabs.find((tab) => tab.id === snapshot.active) ?? null;
+  const [sync, setSync] = useState<TabSync | null>(null);
+  const [syncOpen, setSyncOpen] = useState(false);
+  const activeId = activeTab?.id ?? null;
+  const activeUrl = activeTab?.url ?? "";
+
+  // A page with a remembered script is followed as soon as it is in front; while it is, the
+  // bar shows where the video is.
+  useEffect(() => {
+    setSync(null);
+    if (activeId === null || view !== "page") return;
+    let cancelled = false;
+    const check = () =>
+      void hapticsApi
+        .tab(activeId)
+        .then((next) => !cancelled && setSync(next))
+        .catch(() => {});
+    check();
+    const timer = window.setInterval(check, 1000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [activeId, activeUrl, view]);
   const bookmarked = activeTab !== null && bookmarks.some((bookmark) => bookmark.url === activeTab.url);
 
   async function toggleBookmark() {
@@ -220,7 +245,22 @@ export default function Browser({ profile, onProfileChange, onLocked }: Props) {
           onToggleBookmark={() => void toggleBookmark()}
           onSave={() => toggle("downloads")}
           onBrowse={() => setView("page")}
+          onSync={() => {
+            setView("page");
+            setSyncOpen((open) => view !== "page" || !open);
+          }}
+          syncOpen={syncOpen && view === "page"}
+          syncing={sync?.following ?? false}
         />
+        {syncOpen && view === "page" && activeId !== null && (
+          <SyncBar
+            tab={activeId}
+            sync={sync}
+            onChange={setSync}
+            onSettings={() => toggle("settings")}
+            onClose={() => setSyncOpen(false)}
+          />
+        )}
         <div className="page-area" ref={pageRef}>
           {view === "settings" && (
             <Settings

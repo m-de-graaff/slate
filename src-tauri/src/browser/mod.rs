@@ -708,6 +708,19 @@ pub fn probe_media(app: &AppHandle) {
     on_main(app, move || engine::probe_media(&handle));
 }
 
+pub use engine::VideoClock;
+
+/// Reads the clock of tab `id`'s main video. `done` runs later on the main thread, with
+/// `None` if the tab is gone or shows no video.
+pub fn video_clock(app: &AppHandle, id: u32, done: impl FnOnce(Option<VideoClock>) + Send + 'static) {
+    on_main(app, move || engine::video_clock(id, done));
+}
+
+/// The address tab `id` shows, if it is open.
+pub fn tab_url(app: &AppHandle, id: u32) -> Option<String> {
+    app.state::<Browser>().with_list(|list| list.get(id).map(|tab| tab.url.clone()))
+}
+
 /// Deletions still running in the background, so that exit can wait for them.
 static REMOVALS: Mutex<Vec<thread::JoinHandle<()>>> = Mutex::new(Vec::new());
 
