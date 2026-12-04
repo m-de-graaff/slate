@@ -33,6 +33,11 @@ jobs:
           echo "NDK_HOME=$ANDROID_NDK_LATEST_HOME" >> "$GITHUB_ENV"
           echo "ANDROID_NDK_HOME=$ANDROID_NDK_LATEST_HOME" >> "$GITHUB_ENV"
           echo "ANDROID_NDK_ROOT=$ANDROID_NDK_LATEST_HOME" >> "$GITHUB_ENV"
+          # SQLCipher's vendored OpenSSL looks for aarch64-linux-android-ranlib, which the
+          # NDK no longer has; its LLVM tools do the same job.
+          llvm="$ANDROID_NDK_LATEST_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          echo "RANLIB_aarch64_linux_android=$llvm/llvm-ranlib" >> "$GITHUB_ENV"
+          echo "AR_aarch64_linux_android=$llvm/llvm-ar" >> "$GITHUB_ENV"
           echo "SDK: $ANDROID_HOME, NDK: $ANDROID_NDK_LATEST_HOME"
 
       - uses: pnpm/action-setup@v4
