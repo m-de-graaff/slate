@@ -76,6 +76,23 @@ fn page(path: &str, port: u16) -> (&'static str, String) {
              const c=document.getElementById('c');const x=c.getContext('2d');\
              setInterval(()=>{x.fillStyle='#'+Math.floor(Math.random()*4095).toString(16).padStart(3,'0');x.fillRect(0,0,64,64)},50);\
              const v=document.getElementById('v');v.srcObject=c.captureStream(20);v.play();</script>".into()),
+        // The same muted video, inside a player built from shadow DOM.
+        "/video-shadow" => ("text/html",
+            "<!doctype html><title>Selftest Shadow</title><body><div id=host></div><script>\
+             const root=document.getElementById('host').attachShadow({mode:'open'});\
+             const c=document.createElement('canvas');c.width=64;c.height=64;const x=c.getContext('2d');\
+             setInterval(()=>{x.fillStyle='#'+Math.floor(Math.random()*4095).toString(16).padStart(3,'0');x.fillRect(0,0,64,64)},50);\
+             const v=document.createElement('video');v.muted=true;root.append(c,v);v.srcObject=c.captureStream(20);v.play();</script>".into()),
+        // The video page, embedded in a frame.
+        "/video-frame" => ("text/html", "<!doctype html><title>Selftest Frame</title><body><iframe src=\"/video\"></iframe>".into()),
+        // A video that is loaded and paused: watching has stopped.
+        "/video-paused" => ("text/html",
+            "<!doctype html><title>Selftest Paused</title><body><canvas id=c width=64 height=64></canvas>\
+             <video id=v muted playsinline></video><script>\
+             const c=document.getElementById('c');const x=c.getContext('2d');\
+             setInterval(()=>{x.fillRect(0,0,64,64)},50);\
+             const v=document.getElementById('v');v.srcObject=c.captureStream(20);\
+             v.play().then(()=>setTimeout(()=>{v.pause();document.title='Selftest Paused Now'},500));</script>".into()),
         "/download" => ("application/octet-stream", "binary".into()),
         // A page on one site that pulls a script from an "ad" site, an image from a third
         // site and an image from itself.
@@ -95,6 +112,12 @@ fn page(path: &str, port: u16) -> (&'static str, String) {
             "<!doctype html><title>Selftest Hls</title><body><script>\
              document.cookie='hlsc={HLS_COOKIE}; max-age=3600; path=/';\
              fetch('/media/hls/index.m3u8', {{credentials: 'omit'}});</script>"
+        )),
+        // A player: the master playlist, then the quality it picked from the same folder.
+        "/hls-master" => ("text/html", format!(
+            "<!doctype html><title>Selftest Master</title><body><script>\
+             document.cookie='hlsc={HLS_COOKIE}; max-age=3600; path=/';\
+             fetch('/media/hls/master.m3u8').then(() => fetch('/media/hls/index.m3u8'));</script>"
         )),
         "/ok.png" | "/same.png" => ("image/png", "x".into()),
         "/login" => ("text/html", "<!doctype html><title>Selftest Login</title><body>in".into()),
@@ -211,6 +234,15 @@ fn make_media(ffmpeg: &Path) -> Result<PathBuf, String> {
         "-v", "error", "-y", "-i", "clip.mp4", "-c", "copy", "-f", "hls", "-hls_time", "2", "-hls_playlist_type", "vod",
         "-hls_segment_filename", "hls/seg%d.ts", "hls/index.m3u8",
     ])?;
+    // Two qualities: the taller one is the real copy; the other does not exist, so a download
+    // that picks it fails.
+    fs::write(
+        dir.join("hls/master.m3u8"),
+        "#EXTM3U\n\
+         #EXT-X-STREAM-INF:BANDWIDTH=200000,RESOLUTION=160x90\nlow/missing.m3u8\n\
+         #EXT-X-STREAM-INF:BANDWIDTH=900000,RESOLUTION=320x180\nindex.m3u8\n",
+    )
+    .map_err(|e| e.to_string())?;
     Ok(dir)
 }
 
@@ -248,6 +280,9 @@ fn capture_checks(app: &AppHandle, report: &mut Report, port: u16) {
     let seen_len = || SEEN.lock().unwrap_or_else(|p| p.into_inner()).len();
     let seen_since = |from: usize, path: &str| -> Vec<(String, String, String, String)> {
         SEEN.lock().unwrap_or_else(|p| p.into_inner())[from..].iter().filter(|s| s.1 == path).cloned().collect()
+    };
+    let seen_starting = |from: usize, start: &str| -> Vec<(String, String, String, String)> {
+        SEEN.lock().unwrap_or_else(|p| p.into_inner())[from..].iter().filter(|s| s.1.starts_with(start)).cloned().collect()
     };
 
     // A video file the page plays.
@@ -328,7 +363,7 @@ fn capture_checks(app: &AppHandle, report: &mut Report, port: u16) {
     report.check("the playlist download finishes", info.as_ref().is_some_and(|j| j.state == "done"), format!("{info:?}"));
     let fetched = seen_since(before, "/media/hls/index.m3u8");
     report.check(
-        "the site's cookies go with ffmpeg's request",
+        "the site's cookies go with the playlist request",
         fetched.iter().any(|s| s.3.contains(&format!("hlsc={HLS_COOKIE}"))),
         format!("{fetched:?}"),
     );
@@ -340,6 +375,34 @@ fn capture_checks(app: &AppHandle, report: &mut Report, port: u16) {
         saved.len() == 2 && (7_000..=9_000).contains(&saved[0].duration_ms),
         format!("{:?}", saved.first()),
     );
+
+    // A master playlist and the quality the player picked: one video, saved at the best quality.
+    let master_page = format!("http://hls.localhost:{port}/hls-master");
+    let master_url = format!("http://hls.localhost:{port}/media/hls/master.m3u8");
+    let before = seen_len();
+    let master_tab = browser::open_tab(app, Some(&master_page), true).unwrap_or(0);
+    wait_for(30, || !seen_since(before, "/media/hls/index.m3u8").is_empty());
+    thread::sleep(Duration::from_millis(500));
+    let offered = media_of(master_tab);
+    report.check(
+        "a master playlist and its chosen quality are offered as one video",
+        offered.len() == 1 && offered[0].url == master_url,
+        format!("{offered:?}"),
+    );
+    let before = seen_len();
+    let job = capture::save_from_tab(app, master_tab, Some(&master_url)).unwrap_or(0);
+    wait_for(60, || finished(job));
+    let info = state_of(job);
+    report.check("the master playlist download finishes", info.as_ref().is_some_and(|j| j.state == "done"), format!("{info:?}"));
+    report.check("the lower quality is not fetched", seen_starting(before, "/media/hls/low/").is_empty(), "");
+    let pieces = seen_starting(before, "/media/hls/seg");
+    report.check(
+        "every piece is fetched once, with the site's cookies",
+        pieces.len() == 4 && pieces.iter().all(|s| s.3.contains(&format!("hlsc={HLS_COOKIE}"))),
+        format!("{} pieces", pieces.len()),
+    );
+    report.check("the master playlist is in the library", videos().len() == 3, format!("{}", videos().len()));
+    browser::close_tab(app, master_tab);
 
     // Only addresses the page loaded can be saved.
     let refused = capture::save_from_tab(app, tab, Some("http://127.0.0.1:9/elsewhere.mp4"));
@@ -355,7 +418,7 @@ fn capture_checks(app: &AppHandle, report: &mut Report, port: u16) {
     let info = state_of(job);
     report.check(
         "a video yt-dlp finds is saved under the title it gives",
-        info.as_ref().is_some_and(|j| j.state == "done" && j.title == "Found by stand-in") && videos().len() == 3,
+        info.as_ref().is_some_and(|j| j.state == "done" && j.title == "Found by stand-in") && videos().len() == 4,
         format!("{info:?}"),
     );
     let _ = fs::remove_file(&stand_in);
@@ -377,7 +440,7 @@ fn capture_checks(app: &AppHandle, report: &mut Report, port: u16) {
     partials(browser.data_root(), &mut left);
     report.check(
         "a cancelled download stops and leaves nothing",
-        state_of(job).is_some_and(|j| j.state == "cancelled") && videos().len() == 3 && left.is_empty() && jobs.running() == 0,
+        state_of(job).is_some_and(|j| j.state == "cancelled") && videos().len() == 4 && left.is_empty() && jobs.running() == 0,
         format!("{:?} {left:?}", state_of(job)),
     );
 
@@ -715,6 +778,28 @@ pub fn run(app: AppHandle) {
             thread::sleep(Duration::from_millis(300));
             !browser.media_active()
         }),
+        browser.media_active(),
+    );
+
+    // Players the probe has to look into, and a paused one it must not count.
+    let probed = |app: &AppHandle| {
+        browser::probe_media(app);
+        thread::sleep(Duration::from_millis(300));
+        app.state::<Browser>().media_active()
+    };
+    for (path, title, name) in [
+        ("/video-shadow", "Selftest Shadow", "a video inside shadow DOM is detected"),
+        ("/video-frame", "Selftest Frame", "a video inside a same-origin frame is detected"),
+    ] {
+        let _ = browser::navigate(&app, a, &format!("{base}{path}"));
+        wait_for(30, || loaded(a, title));
+        report.check(name, wait_for(15, || probed(&app)), browser.media_active());
+    }
+    let _ = browser::navigate(&app, a, &format!("{base}/video-paused"));
+    wait_for(30, || loaded(a, "Selftest Paused Now"));
+    report.check(
+        "a paused video does not hold off the idle lock",
+        wait_for(15, || !probed(&app)),
         browser.media_active(),
     );
 

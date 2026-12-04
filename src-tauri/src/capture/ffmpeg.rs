@@ -52,6 +52,19 @@ pub fn download_args(proxy_url: &str, inputs: &[Input]) -> Vec<String> {
     args
 }
 
+/// Arguments that make ffmpeg repackage MPEG-TS pieces, joined on its standard input, as
+/// fragmented MP4. The app fetches the pieces itself, several at a time.
+pub fn remux_args() -> Vec<String> {
+    [
+        "-nostdin", "-hide_banner", "-loglevel", "info", "-nostats", "-progress", "pipe:2",
+        "-f", "mpegts", "-i", "pipe:0",
+        "-sn", "-dn", "-c", "copy", "-bsf:a", "aac_adtstoasc",
+        "-movflags", "frag_keyframe+empty_moov+default_base_moof", "-f", "mp4", "pipe:1",
+    ]
+    .map(String::from)
+    .to_vec()
+}
+
 /// True for the address of an HLS playlist.
 pub fn is_playlist(url: &str) -> bool {
     url::Url::parse(url).is_ok_and(|u| u.path().to_ascii_lowercase().ends_with(".m3u8"))

@@ -7,7 +7,9 @@
 
 pub mod commands;
 pub mod detect;
+pub mod fetch;
 pub mod ffmpeg;
+pub mod hls;
 pub use slate_core::fmp4;
 pub use slate_core::videos as library;
 pub mod tools;
@@ -359,6 +361,48 @@ fn ask_ytdlp(ytdlp: &Path, proxy_url: &str, page_url: &str, control: &Control) -
     ytdlp::parse(&String::from_utf8_lossy(&answer)).ok_or("not_found")
 }
 
+/// How a download gets its stream into ffmpeg.
+enum Plan {
+    /// ffmpeg reads these addresses itself.
+    Read(Vec<Input>),
+    /// The app fetches these MPEG-TS pieces, several at a time, and hands them to ffmpeg joined.
+    Pieces { input: Input, urls: Vec<String>, duration_ms: u64 },
+}
+
+/// For an HLS playlist: the best quality it offers, and the pieces to fetch when the app can
+/// fetch them itself. Whatever cannot be worked out here is left to ffmpeg.
+fn plan_stream(agent: &ureq::Agent, net: &Net, input: Input, stop: &(dyn Fn() -> bool + Sync)) -> Plan {
+    let want = |url: &str| {
+        if let Some(host) = policy::host_of(url) {
+            net.gate().want(&host);
+        }
+    };
+    want(&input.url);
+    let Ok(text) = fetch::text(agent, &input.url, &input, stop) else { return Plan::Read(vec![input]) };
+    let (input, media) = match hls::parse(&text, &input.url) {
+        Some(hls::Playlist::Master { variants, audio }) => {
+            let Some(best) = hls::best(&variants) else { return Plan::Read(vec![input]) };
+            let video = Input { url: best.url.clone(), ..input.clone() };
+            if let Some(sound) = hls::sound_for(best, &audio) {
+                let sound = Input { url: sound.url.clone(), ..input };
+                return Plan::Read(vec![video, sound]);
+            }
+            want(&video.url);
+            match fetch::text(agent, &video.url, &video, stop).ok().and_then(|text| hls::parse(&text, &video.url)) {
+                Some(hls::Playlist::Media(media)) => (video, media),
+                _ => return Plan::Read(vec![video]),
+            }
+        }
+        Some(hls::Playlist::Media(media)) => (input, media),
+        None => return Plan::Read(vec![input]),
+    };
+    if hls::fetchable(&media) {
+        Plan::Pieces { input, urls: media.segments, duration_ms: media.duration_ms }
+    } else {
+        Plan::Read(vec![input])
+    }
+}
+
 fn download(app: &AppHandle, id: u32, control: &Control, generation: u64, request: Request) -> Result<(), &'static str> {
     let jobs = app.state::<Jobs>();
     let net = app.state::<Net>();
@@ -379,18 +423,41 @@ fn download(app: &AppHandle, id: u32, control: &Control, generation: u64, reques
     };
     let store: MediaStore =
         browser::with_session_of(app, generation, |session| Ok(session.media().clone())).map_err(|_| "failed")?;
+    let stop = || control.cancelled();
+    let agent = fetch::agent(&proxy_url);
+    let one_playlist = inputs.len() == 1 && ffmpeg::is_playlist(&inputs[0].url);
+    let plan = match &agent {
+        Some(agent) if one_playlist => plan_stream(agent, &net, inputs[0].clone(), &stop),
+        _ => Plan::Read(inputs),
+    };
+    if control.cancelled() {
+        return Err("failed");
+    }
     // The user asked for these addresses: the proxy must not refuse them as unasked-for.
-    let hosts: Vec<String> = inputs.iter().filter_map(|input| policy::host_of(&input.url)).collect();
+    let mut hosts: Vec<String> = match &plan {
+        Plan::Read(inputs) => inputs.iter().filter_map(|input| policy::host_of(&input.url)).collect(),
+        Plan::Pieces { input, urls, .. } => {
+            std::iter::once(&input.url).chain(urls).filter_map(|url| policy::host_of(url)).collect()
+        }
+    };
+    hosts.sort();
+    hosts.dedup();
     hosts.iter().for_each(|host| net.gate().want(host));
 
+    let (args, known_length) = match &plan {
+        Plan::Read(inputs) => (ffmpeg::download_args(&proxy_url, inputs), 0),
+        Plan::Pieces { duration_ms, .. } => (ffmpeg::remux_args(), *duration_ms),
+    };
+    let piped_in = matches!(plan, Plan::Pieces { .. });
     let mut child = tools::command(&ffmpeg, &proxy_url)
-        .args(ffmpeg::download_args(&proxy_url, &inputs))
-        .stdin(Stdio::null())
+        .args(args)
+        .stdin(if piped_in { Stdio::piped() } else { Stdio::null() })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|_| "no_ffmpeg")?;
     let (Some(stdout), Some(stderr)) = (child.stdout.take(), child.stderr.take()) else { return Err("failed") };
+    let stdin = child.stdin.take();
     control.adopt(child);
 
     let bytes = Arc::new(AtomicU64::new(0));
@@ -400,7 +467,7 @@ fn download(app: &AppHandle, id: u32, control: &Control, generation: u64, reques
         thread::spawn(move || {
             let (jobs, net) = (app.state::<Jobs>(), app.state::<Net>());
             let mut said: VecDeque<String> = VecDeque::new();
-            let mut length = 0u64;
+            let mut length = known_length;
             let mut lines = BufReader::new(stderr);
             let mut raw = Vec::new();
             while lines.read_until(b'\n', &mut raw).is_ok_and(|n| n > 0) {
@@ -434,7 +501,20 @@ fn download(app: &AppHandle, id: u32, control: &Control, generation: u64, reques
     };
 
     let mut scanner = fmp4::Scanner::new();
-    let sealed = store.put(Tap { from: stdout, scanner: &mut scanner, control, bytes: &bytes });
+    let (sealed, fed) = thread::scope(|scope| {
+        let feeder = match (&plan, &agent, stdin) {
+            (Plan::Pieces { input, urls, .. }, Some(agent), Some(mut stdin)) => Some(scope.spawn(move || {
+                let fed = fetch::pieces(agent, urls, input, &mut stdin, &stop);
+                // Closing ffmpeg's input is how it learns the stream has ended.
+                drop(stdin);
+                fed
+            })),
+            _ => None,
+        };
+        let sealed = store.put(Tap { from: stdout, scanner: &mut scanner, control, bytes: &bytes });
+        let fed = feeder.map_or(Ok(()), |feeder| feeder.join().unwrap_or(Err("failed")));
+        (sealed, fed)
+    });
     let succeeded = control.finish();
     let said = reader.join().unwrap_or_default();
     let index = scanner.finish();
@@ -445,6 +525,9 @@ fn download(app: &AppHandle, id: u32, control: &Control, generation: u64, reques
     };
     if control.cancelled() {
         return discard("failed");
+    }
+    if let Err(code) = fed {
+        return discard(code);
     }
     if !succeeded || index.fragments.is_empty() {
         return discard(ffmpeg::failure_code(&said));

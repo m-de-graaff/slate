@@ -35,10 +35,27 @@ pub fn classify(url: &str, media: bool) -> Option<&'static str> {
     (media && !piece).then_some("file")
 }
 
-/// Adds `candidate` unless its address is already there. True if it was added.
+fn is_master(url: &str) -> bool {
+    Url::parse(url).is_ok_and(|u| u.path().rsplit('/').next().is_some_and(|name| name.to_ascii_lowercase().contains("master")))
+}
+
+/// Adds `candidate` unless its address is already there. True if the list changed.
+///
+/// A player loads a video's master playlist and then the quality it picked, both from one
+/// folder: that is one video, kept once. The master is the one kept, since saving picks the
+/// best quality from it.
 pub fn remember(list: &mut Vec<Candidate>, candidate: Candidate) -> bool {
     if list.iter().any(|known| known.url == candidate.url) {
         return false;
+    }
+    if candidate.kind == "hls" {
+        if let Some(known) = list.iter_mut().find(|known| known.kind == "hls" && super::hls::same_video(&known.url, &candidate.url)) {
+            if is_master(&candidate.url) && !is_master(&known.url) {
+                *known = candidate;
+                return true;
+            }
+            return false;
+        }
     }
     if list.len() >= MAX_CANDIDATES {
         list.remove(0);
@@ -116,6 +133,19 @@ mod tests {
         assert_eq!(list.len(), MAX_CANDIDATES);
         assert_eq!(list[0].url, "https://x/1.mp4");
         assert_eq!(list.last().unwrap().url, format!("https://x/{MAX_CANDIDATES}.mp4"));
+    }
+
+    #[test]
+    fn a_master_playlist_and_the_quality_the_player_chose_are_one_video() {
+        let hls = |url: &str| Candidate { url: url.into(), kind: "hls", referer: String::new() };
+        let mut list = Vec::new();
+        assert!(remember(&mut list, hls("https://hv.cdn.example/v/1/index-v1-a1.m3u8?t=1")));
+        assert!(remember(&mut list, hls("https://hv.cdn.example/v/1/master.m3u8?t=1")), "the master replaces the variant");
+        assert!(!remember(&mut list, hls("https://hv.cdn.example/v/1/index-v2-a1.m3u8?t=1")));
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].url, "https://hv.cdn.example/v/1/master.m3u8?t=1");
+        assert!(remember(&mut list, hls("https://hv.cdn.example/v/2/master.m3u8")), "another folder is another video");
+        assert_eq!(list.len(), 2);
     }
 
     #[test]
