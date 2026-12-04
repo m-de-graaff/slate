@@ -94,7 +94,7 @@ test("a page with marked videos can be narrowed to only those", async () => {
 
 test("a script found online for the page is offered, and opened for download", async () => {
   api.lookup.mockResolvedValue([
-    { site: "FapTap", title: "The scene", url: "https://faptap.net/v/9", actions: 300, duration_ms: 60_000, score: 0.7 },
+    { site: "FapTap", title: "The scene", url: "https://faptap.net/v/9", actions: 300, duration_ms: 60_000, score: 0.7, downloadable: true },
   ]);
   api.openFound.mockResolvedValue(8);
   bar(none);
@@ -103,6 +103,20 @@ test("a script found online for the page is offered, and opened for download", a
   await userEvent.click(screen.getByRole("button", { name: "Open FapTap" }));
   expect(api.openFound).toHaveBeenCalledWith("https://faptap.net/v/9", { tab: 5 });
   expect(api.applyFound).not.toHaveBeenCalled();
+});
+
+test("a script that plays only on FapTap says so, and one Slate can play comes first", async () => {
+  const only = { site: "FapTap", title: "Only there", url: "https://faptap.net/v/1", actions: 2097, duration_ms: 0, score: 1, downloadable: false };
+  api.lookup.mockResolvedValue([only]);
+  const { unmount } = bar(none);
+  expect(await screen.findByText(/its maker allows it only on FapTap, so it cannot play here/)).toBeInTheDocument();
+  await userEvent.click(screen.getByRole("button", { name: "Watch on FapTap" }));
+  expect(api.openFound).toHaveBeenCalledWith(only.url, { tab: 5 });
+  unmount();
+  const url = "https://discuss.eroscripts.com/t/the-scene/7";
+  api.lookup.mockResolvedValue([only, { site: "EroScripts", title: "The scene", url, actions: 0, duration_ms: 0, score: 0.7, downloadable: true }]);
+  bar(none);
+  expect(await screen.findByRole("button", { name: "Apply script" })).toBeInTheDocument();
 });
 
 test("pages on the script site itself are not looked up", async () => {
@@ -150,7 +164,7 @@ test("a search page is a list of videos: the marks answer, not the page's title"
 
 test("an EroScripts match is applied with the user's sign-in, without opening a tab", async () => {
   const url = "https://discuss.eroscripts.com/t/bratty-sis-lana-rhoades/123";
-  api.lookup.mockResolvedValue([{ site: "EroScripts", title: "Bratty Sis - Lana Rhoades", url, actions: 0, duration_ms: 0, score: 0.8 }]);
+  api.lookup.mockResolvedValue([{ site: "EroScripts", title: "Bratty Sis - Lana Rhoades", url, actions: 0, duration_ms: 0, score: 0.8, downloadable: true }]);
   api.applyFound.mockResolvedValue(true);
   api.tab.mockResolvedValue(synced);
   const onChange = vi.fn();
@@ -163,7 +177,7 @@ test("an EroScripts match is applied with the user's sign-in, without opening a 
 
 test("when the script cannot be fetched, the topic opens instead", async () => {
   const url = "https://discuss.eroscripts.com/t/paid-one/124";
-  api.lookup.mockResolvedValue([{ site: "EroScripts", title: "Paid one", url, actions: 0, duration_ms: 0, score: 0.8 }]);
+  api.lookup.mockResolvedValue([{ site: "EroScripts", title: "Paid one", url, actions: 0, duration_ms: 0, score: 0.8, downloadable: true }]);
   api.applyFound.mockResolvedValue(false);
   bar(none);
   await userEvent.click(await screen.findByRole("button", { name: "Apply script" }));

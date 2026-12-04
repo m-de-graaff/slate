@@ -192,7 +192,7 @@ test("a script in the user's folder that fits the video is offered and used", as
 
 test("a script found online is opened in a tab, and attached once downloaded there", async () => {
   haptics.lookup.mockResolvedValue([
-    { site: "FapTap", title: "First, the scene", url: "https://faptap.net/v/111", actions: 1200, duration_ms: 600_000, score: 0.8 },
+    { site: "FapTap", title: "First, the scene", url: "https://faptap.net/v/111", actions: 1200, duration_ms: 600_000, score: 0.8, downloadable: true },
   ]);
   haptics.openFound.mockResolvedValue(7);
   let caught: (video: number | null) => void = () => {};

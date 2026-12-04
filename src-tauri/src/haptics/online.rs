@@ -27,6 +27,12 @@ pub struct Found {
     pub actions: u64,
     pub duration_ms: u64,
     pub score: f64,
+    /// Slate can fetch the script and play it here. EroScripts' free scripts can; FapTap's only
+    /// when their maker allows downloads, which most do not: those play on FapTap alone.
+    pub downloadable: bool,
+    /// The key of the video the script was made for, on its own site, when the site says.
+    #[serde(skip)]
+    pub made_for: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -47,6 +53,11 @@ struct Item {
     #[serde(default)]
     duration: f64,
     script: Option<ScriptInfo>,
+    #[serde(default)]
+    downloadable: bool,
+    /// The video the script was made for, on its own site.
+    #[serde(default)]
+    stream_url: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -71,6 +82,8 @@ pub fn faptap_items(json: &str) -> Vec<Found> {
                 actions,
                 duration_ms: (item.duration.max(0.0) * 1000.0) as u64,
                 score: 0.0,
+                downloadable: item.downloadable,
+                made_for: item.stream_url.as_deref().and_then(video_key),
             })
         })
         .collect()
@@ -365,6 +378,8 @@ fn post_candidates(json: &str, title: &str, categories: &HashSet<u64>) -> Vec<(F
                 actions: 0,
                 duration_ms: 0,
                 score: 0.0,
+                downloadable: true,
+                made_for: None,
             };
             (covers >= POST_MAYBE).then_some((post, covers))
         })
@@ -413,7 +428,7 @@ pub fn eroscripts_by_key(json: &str, categories: &HashSet<u64>) -> Vec<Found> {
         } else {
             (format!("{}/{}", topic_url(topic), post.post_number), post_heading(&post.blurb))
         };
-        merge(&mut found, [Found { site: "EroScripts", url, title, actions: 0, duration_ms: 0, score: 1.0 }]);
+        merge(&mut found, [Found { site: "EroScripts", url, title, actions: 0, duration_ms: 0, score: 1.0, downloadable: true, made_for: None }]);
     }
     found.truncate(3);
     found
@@ -460,7 +475,7 @@ pub fn eroscripts_items(json: &str, categories: &HashSet<u64>) -> Vec<Found> {
         .filter(|topic| topic.category_id.is_some_and(|c| categories.contains(&c)))
         .map(|topic| {
             let slug = if is_slug(&topic.slug) { topic.slug } else { "topic".to_string() };
-            Found { site: "EroScripts", url: format!("{EROSCRIPTS}t/{slug}/{}", topic.id), title: topic.title, actions: 0, duration_ms: 0, score: 0.0 }
+            Found { site: "EroScripts", url: format!("{EROSCRIPTS}t/{slug}/{}", topic.id), title: topic.title, actions: 0, duration_ms: 0, score: 0.0, downloadable: true, made_for: None }
         })
         .collect()
 }
@@ -732,7 +747,7 @@ impl Online {
         let mut index = lock(&self.index);
         for s in seen {
             let Some(site) = site_name(&s.site) else { continue };
-            index.add(Found { site, title: s.title, url: s.url, actions: s.actions, duration_ms: s.duration_ms, score: 0.0 }, false);
+            index.add(Found { site, title: s.title, url: s.url, actions: s.actions, duration_ms: s.duration_ms, score: 0.0, downloadable: site == "EroScripts", made_for: None }, false);
         }
         index.loaded = true;
     }
@@ -834,7 +849,7 @@ impl Online {
         let (faptap, eroscripts) = thread::scope(|scope| {
             let video = video.as_deref();
             let eroscripts = ero.map(|session| scope.spawn(move || self.search_eroscripts(proxy_url, session, title, video, thorough)));
-            let faptap = self.search_faptap(proxy_url, title, thorough);
+            let faptap = self.search_faptap(proxy_url, title, video, thorough);
             (faptap, eroscripts.map(|handle| handle.join().unwrap_or_else(|_| Err("the lookup failed".to_string()))))
         });
         let (mut found, keep) = match (faptap, eroscripts) {
@@ -861,7 +876,7 @@ impl Online {
     }
 
     /// FapTap's matches for `title`, its searches side by side. An error only if all failed.
-    fn search_faptap(&self, proxy_url: &str, title: &str, thorough: bool) -> Result<Vec<Found>, String> {
+    fn search_faptap(&self, proxy_url: &str, title: &str, video: Option<&str>, thorough: bool) -> Result<Vec<Found>, String> {
         let queries = faptap_queries(title, thorough);
         let answers: Vec<Result<String, String>> = thread::scope(|scope| {
             let handles: Vec<_> = queries
@@ -879,6 +894,13 @@ impl Online {
                     answered = true;
                     let items = faptap_items(&json);
                     self.remember(&items);
+                    // Made for this very video, as FapTap says: sure, whatever the titles.
+                    let exact: Vec<Found> = items
+                        .iter()
+                        .filter(|item| video.is_some() && item.made_for.as_deref() == video)
+                        .map(|item| Found { score: 1.0, ..item.clone() })
+                        .collect();
+                    merge(&mut found, exact);
                     merge(&mut found, fitting(items, title));
                 }
                 Err(e) => failed = Some(e),
@@ -1071,6 +1093,23 @@ mod tests {
     }
 
     #[test]
+    fn faptap_says_whether_a_script_may_be_downloaded_and_which_video_it_was_made_for() {
+        let json = r#"{"data":{"videos":[
+            {"id":"1","name":"Skylar Vox","duration":841,"script":{"total_actions":2097},"downloadable":false,
+             "stream_url":"https://www.pornhub.com/view_video.php?viewkey=665f321092361"},
+            {"id":"2","name":"Other","duration":60,"script":{"total_actions":9},"downloadable":true}]}}"#;
+        let items = faptap_items(json);
+        assert!(!items[0].downloadable);
+        assert_eq!(items[0].made_for, video_key("https://www.pornhub.com/view_video.php?viewkey=665f321092361"));
+        assert!(items[0].made_for.is_some());
+        assert!(items[1].downloadable && items[1].made_for.is_none());
+        // What is sent to the app says whether it can play here; which video stays inside.
+        let sent = serde_json::to_value(&items[0]).unwrap();
+        assert_eq!(sent["downloadable"], false);
+        assert!(sent.get("made_for").is_none());
+    }
+
+    #[test]
     fn a_title_too_plain_to_search_asks_nobody() {
         let online = Online::default();
         // No proxy is running: had it asked, this would be an error.
@@ -1184,7 +1223,7 @@ mod tests {
     }
 
     fn item(site: &'static str, url: &str, title: &str) -> Found {
-        Found { site, title: title.into(), url: url.into(), actions: 100, duration_ms: 0, score: 0.0 }
+        Found { site, title: title.into(), url: url.into(), actions: 100, duration_ms: 0, score: 0.0, downloadable: site == "EroScripts", made_for: None }
     }
 
     #[test]

@@ -123,7 +123,8 @@ export default function SyncBar({ tab, page, sync, onChange, onSettings, onClose
         if (s || onScriptSite(page)) return;
         const list = await hapticsApi.lookup({ tab });
         if (cancelled) return;
-        setOnline(list?.[0] ?? null);
+        // One Slate can play here comes first; failing that, say where one plays.
+        setOnline(list?.find((f) => f.downloadable) ?? list?.[0] ?? null);
         if (!list?.length) {
           const status = await hapticsApi.onlineStatus().catch(() => null);
           if (!cancelled && status?.on) setEroscripts(status.eroscripts);
@@ -217,7 +218,11 @@ export default function SyncBar({ tab, page, sync, onChange, onSettings, onClose
           Found on {online.site}: <strong>{online.title}</strong>
           <span className="muted">
             {online.actions > 0 && ` · ${online.actions} moves`}
-            {online.site === "EroScripts" ? " · applies with your EroScripts sign-in" : " · download it there and it is used here"}
+            {online.site === "EroScripts"
+              ? " · applies with your EroScripts sign-in"
+              : online.downloadable
+                ? " · download it there and it is used here"
+                : ` · its maker allows it only on ${online.site}, so it cannot play here`}
           </span>
         </span>
       ) : (
@@ -267,7 +272,7 @@ export default function SyncBar({ tab, page, sync, onChange, onSettings, onClose
           )}
           {!found && online && (
             <button type="button" className="small" onClick={() => void openOnline()}>
-              {online.site === "EroScripts" ? "Apply script" : `Open ${online.site}`}
+              {online.site === "EroScripts" ? "Apply script" : online.downloadable ? `Open ${online.site}` : `Watch on ${online.site}`}
             </button>
           )}
           <button type="button" className={found || online ? "ghost small" : "small"} onClick={() => fileRef.current?.click()}>

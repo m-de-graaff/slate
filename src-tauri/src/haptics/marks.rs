@@ -255,7 +255,7 @@ fn look_online(app: &AppHandle, haptics: &Haptics, tab: u32, page: &str, links: 
             return Vec::new();
         }
         let before = marks.waiting.len();
-        marks.waiting.retain(|(id, text)| match haptics.online.known(text, ero.is_some()).first() {
+        marks.waiting.retain(|(id, text)| match haptics.online.known(text, ero.is_some()).into_iter().find(|f| f.downloadable) {
             Some(best) => {
                 found.push((*id, best.site));
                 false
@@ -280,7 +280,9 @@ fn look_online(app: &AppHandle, haptics: &Haptics, tab: u32, page: &str, links: 
                     // FapTap only, side by side: EroScripts takes one search at a time, so on a
                     // list it is searched once for the page (above), not once per video.
                     let found = haptics.online.lookup(proxy_url, None, &text, None, false).ok()?;
-                    found.first().map(|best| (id, best.site))
+                    // Only what Slate can play here: a script that plays on its own site alone is
+                    // no use on this page.
+                    found.iter().find(|f| f.downloadable).map(|best| (id, best.site))
                 })
             })
             .collect();

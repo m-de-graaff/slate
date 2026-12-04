@@ -83,7 +83,7 @@ export default function Player({ queue, index, onIndex, onClose, onOpenPage, onS
         setFound(s);
         if (s) return;
         const list = await hapticsApi.lookup({ video: currentId });
-        if (!cancelled) setOnline(list?.[0] ?? null);
+        if (!cancelled) setOnline(list?.find((f) => f.downloadable) ?? null);
       })
       .catch(() => {});
     return () => {

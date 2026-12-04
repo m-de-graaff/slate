@@ -17,7 +17,9 @@ export type HapticPrefs = { address: string; offset_ms: number; low: number; hig
 
 /** A video on a script site whose title fits; its script is downloaded there, signed in.
  * `actions` is 0 where the site does not say (EroScripts). */
-export type Found = { site: string; title: string; url: string; actions: number; duration_ms: number; score: number };
+/** A script found online. `downloadable`: Slate can fetch it and play it here; if not, it
+ * plays only on its own site, as its maker chose. */
+export type Found = { site: string; title: string; url: string; actions: number; duration_ms: number; score: number; downloadable: boolean };
 
 /** Whether looking online is on, and whether EroScripts is searched (the user is signed in to it). */
 export type OnlineStatus = { on: boolean; eroscripts: boolean; note: string | null };
@@ -27,10 +29,10 @@ export type Suggestion = { path: string; name: string; score: number };
 
 export type Attached = { video: number; name: string; actions: number; duration_ms: number };
 
-/** A script remembered for a web page. */
 /** A script kept in the vault's own collection of scripts. */
 export type KeptScript = { id: number; name: string; page: string | null; actions: number; duration_ms: number; added_at: number };
 
+/** A script remembered for a web page. */
 export type PageScript = { page: string; name: string; actions: number; duration_ms: number };
 
 /** Part of a video frame, as shares of its width and height. */
