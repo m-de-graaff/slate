@@ -26,7 +26,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   api.status.mockResolvedValue({ status: off, prefs });
   api.test.mockResolvedValue();
-  api.onlineStatus.mockResolvedValue({ on: false, eroscripts: false });
+  api.onlineStatus.mockResolvedValue({ on: false, eroscripts: false, note: null });
 });
 
 test("a failed connection says why", async () => {

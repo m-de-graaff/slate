@@ -361,6 +361,9 @@ button.small { height: 26px; margin-top: 0; padding: 0 10px; font-size: 12px; }
 .job, .sync-text { font-variant-numeric: tabular-nums; }
 .media-row, .job { display: flex; align-items: center; gap: 12px; min-height: 44px; padding: 8px 0; border-top: 1px solid var(--border); }
 .media-row:first-child, .job:first-child { border-top: none; }
+.script-row { display: flex; align-items: center; gap: 12px; min-height: 44px; padding: 8px 0; margin-bottom: 4px; border-bottom: 1px solid var(--border); }
+.script-row .check { margin: 0; white-space: nowrap; color: var(--text-2); }
+.script-row button { margin-top: 0; }
 .media-icon, .job-badge {
   flex: none; width: 30px; height: 30px; border-radius: 8px; display: flex; align-items: center; justify-content: center;
   background: rgba(255, 255, 255, 0.04); box-shadow: 0 0 0 1px var(--border) inset; color: var(--text-2);

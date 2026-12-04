@@ -64,6 +64,8 @@ pub struct Request {
     pub title: String,
     pub page_url: String,
     pub what: What,
+    /// Attach the script remembered for the page, if there is one, to the saved video.
+    pub with_script: bool,
 }
 
 #[derive(Default)]
@@ -565,8 +567,15 @@ fn download(app: &AppHandle, id: u32, control: &Control, generation: u64, reques
         mime: probe.mime,
         index,
     };
+    let with_script = request.with_script;
     let recorded = browser::with_session_of(app, generation, |session| {
-        Ok(library::insert(session.db(), &video, browser::unix_now())?)
+        let id = library::insert(session.db(), &video, browser::unix_now())?;
+        if with_script {
+            if let Some((name, text)) = slate_core::scripts::page_text(session.db(), &video.page_url)? {
+                slate_core::scripts::attach(session.db(), id, &name, &text)?;
+            }
+        }
+        Ok(id)
     });
     if recorded.is_err() {
         // The session closed meanwhile: nothing of the download may stay.
@@ -598,6 +607,12 @@ pub(crate) fn user_agent() -> Option<String> {
 /// Starts saving from tab `tab`: the address `url`, which must be one the tab's page loaded,
 /// or with `None` whatever yt-dlp finds for the page. Not for the main thread.
 pub fn save_from_tab(app: &AppHandle, tab: u32, url: Option<&str>) -> Result<u32, AppError> {
+    save_from_tab_with(app, tab, url, true)
+}
+
+/// As `save_from_tab`; `with_script` says whether the page's script, if it has one, goes with
+/// the video into the library.
+pub fn save_from_tab_with(app: &AppHandle, tab: u32, url: Option<&str>, with_script: bool) -> Result<u32, AppError> {
     let browser = app.state::<Browser>();
     let (page_url, title, candidates) = browser
         .with_list(|list| list.get(tab).map(|t| (t.url.clone(), t.title.clone(), t.media.clone())))
@@ -619,5 +634,5 @@ pub fn save_from_tab(app: &AppHandle, tab: u32, url: Option<&str>) -> Result<u32
         None => What::Page(page_url.clone()),
     };
     let title = if title.trim().is_empty() { blocker::site_of(&page_url).unwrap_or_default() } else { title };
-    Ok(app.state::<Jobs>().start(app, Request { title, page_url, what }))
+    Ok(app.state::<Jobs>().start(app, Request { title, page_url, what, with_script }))
 }

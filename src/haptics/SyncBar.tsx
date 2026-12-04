@@ -35,6 +35,18 @@ function onScriptSite(page: string): boolean {
   }
 }
 
+/** True if the address looks like one video's page: its related videos do not make it a list. */
+export function looksLikeVideoPage(page: string): boolean {
+  try {
+    const url = new URL(page);
+    if (["viewkey", "v", "video_id"].some((key) => url.searchParams.has(key))) return true;
+    if (/(^|\/)search(\/|$)/i.test(url.pathname)) return false;
+    return /(^|\/)(view_video\.php|watch|embed)(\/|$)/i.test(url.pathname) || /\/(video|videos|v)\/[^/]*\d[^/]*\/?$/i.test(url.pathname);
+  } catch {
+    return false;
+  }
+}
+
 /** True if the address looks like a search, which lists videos rather than shows one. */
 function looksLikeSearch(page: string): boolean {
   try {
@@ -47,12 +59,19 @@ function looksLikeSearch(page: string): boolean {
 
 type Why = { text: string; action?: "settings" | "eroscripts" };
 
+/** True if the page lists videos (a search, or many video links) rather than shows one. */
+export function isList(sync: TabSync | null, page: string): boolean {
+  if (looksLikeSearch(page)) return true;
+  if (looksLikeVideoPage(page)) return false;
+  return Boolean(sync?.marking) && (sync?.links ?? 0) >= LIST_LINKS;
+}
+
 /** Why nothing was found for the page, and what would help. `eroscripts`: signed in there. */
 export function whyNoScript(sync: TabSync | null, page: string, eroscripts: boolean | null): Why {
   if (onScriptSite(page)) return { text: "No script for this page. Download one here and Slate attaches it." };
   const marking = sync?.marking ?? false;
   const online = sync?.online ?? false;
-  const list = (marking && (sync?.links ?? 0) >= LIST_LINKS) || looksLikeSearch(page);
+  const list = isList(sync, page);
   if (list) {
     if (!marking)
       return {
@@ -70,9 +89,9 @@ export function whyNoScript(sync: TabSync | null, page: string, eroscripts: bool
       return { text: `None of the ${checked} videos looked up here is on FapTap. Sign in to EroScripts to search there too.`, action: "eroscripts" };
     return { text: `None of the ${checked} videos looked up here has a script online yet.` };
   }
-  if (!online) return { text: "No script for this page. Turn on looking online in Settings to search FapTap and EroScripts.", action: "settings" };
-  if (eroscripts === false) return { text: "Nothing on FapTap for this page. Sign in to EroScripts in a tab to search it too.", action: "eroscripts" };
-  return { text: "Nothing on FapTap or EroScripts for this page." };
+  if (!online) return { text: "No script for this video. Turn on looking online in Settings to search FapTap and EroScripts.", action: "settings" };
+  if (eroscripts === false) return { text: "Nothing on FapTap for this video. Sign in to EroScripts in a tab to search it too.", action: "eroscripts" };
+  return { text: "Nothing on FapTap or EroScripts for this video. Add a script you have, or try another title." };
 }
 
 /** Under the toolbar: the script a device plays with the video in the tab. */
@@ -116,6 +135,11 @@ export default function SyncBar({ tab, page, sync, onChange, onSettings, onClose
     if (!online) return;
     setError("");
     try {
+      // EroScripts with the user's sign-in: fetched and attached here, no tab needed.
+      if (online.site === "EroScripts" && (await hapticsApi.applyFound(online.url, { tab }))) {
+        onChange(await hapticsApi.tab(tab));
+        return;
+      }
       await hapticsApi.openFound(online.url, { tab });
     } catch (e) {
       setError(errorMessage(e));
@@ -167,6 +191,9 @@ export default function SyncBar({ tab, page, sync, onChange, onSettings, onClose
   const status = sync ? videoText(sync) : "";
   const why = whyNoScript(sync, page, eroscripts);
   const nothing = !sync?.script && !found && !online;
+  // Narrowing to marked videos belongs to lists; on one video's page its related videos are
+  // not what the bar is about.
+  const listPage = isList(sync, page);
 
   return (
     <div className="sync-bar" role="region" aria-label="Device sync">
@@ -185,13 +212,14 @@ export default function SyncBar({ tab, page, sync, onChange, onSettings, onClose
         <span className="sync-text" title={online.title}>
           Found on {online.site}: <strong>{online.title}</strong>
           <span className="muted">
-            {online.actions > 0 && ` · ${online.actions} moves`} · download it there and it is used here
+            {online.actions > 0 && ` · ${online.actions} moves`}
+            {online.site === "EroScripts" ? " · applies with your EroScripts sign-in" : " · download it there and it is used here"}
           </span>
         </span>
       ) : (
         <span className="sync-text muted">{why.text}</span>
       )}
-      {sync && sync.marked > 0 && (
+      {sync && sync.marked > 0 && (listPage || sync.only_marked) && (
         <button
           type="button"
           className={sync.only_marked ? "filter-toggle small on" : "filter-toggle small"}
@@ -235,7 +263,7 @@ export default function SyncBar({ tab, page, sync, onChange, onSettings, onClose
           )}
           {!found && online && (
             <button type="button" className="small" onClick={() => void openOnline()}>
-              Open
+              {online.site === "EroScripts" ? "Apply script" : `Open ${online.site}`}
             </button>
           )}
           <button type="button" className={found || online ? "ghost small" : "small"} onClick={() => fileRef.current?.click()}>

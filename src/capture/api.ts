@@ -18,7 +18,8 @@ export type ToolsStatus = { ffmpeg: boolean; ytdlp: boolean; folder: string };
 
 export const captureApi = {
   /** Saves `url`, an address the tab's page loaded; with no `url`, asks yt-dlp for the page's video. */
-  save: (tab: number, url?: string) => invoke<number>("capture_save", { tab, url: url ?? null }),
+  /** `withScript`: the page's script, if it has one, goes into the library with the video. */
+  save: (tab: number, url?: string, withScript = true) => invoke<number>("capture_save", { tab, url: url ?? null, withScript }),
   jobs: () => invoke<JobInfo[]>("capture_jobs"),
   cancel: (id: number) => invoke<void>("capture_cancel", { id }),
   clearFinished: () => invoke<void>("capture_clear"),

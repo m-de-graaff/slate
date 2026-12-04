@@ -4,11 +4,13 @@ import { beforeEach, expect, test, vi } from "vitest";
 import type { TabInfo } from "../browser/api";
 import Downloads from "./Downloads";
 import { captureApi, type JobInfo } from "./api";
+import { hapticsApi, type TabSync } from "../haptics/api";
 
 vi.mock("./api", async () => {
   const actual = await vi.importActual<typeof import("./api")>("./api");
   return { ...actual, captureApi: { save: vi.fn(), cancel: vi.fn(), clearFinished: vi.fn() } };
 });
+vi.mock("../haptics/api", () => ({ hapticsApi: { tab: vi.fn(), exportScript: vi.fn() } }));
 
 const mocked = vi.mocked(captureApi);
 const found = { ffmpeg: true, ytdlp: false, folder: "C:\\Slate\\tools" };
@@ -34,8 +36,12 @@ function job(id: number, extra: Partial<JobInfo>): JobInfo {
   return { id, title: `Video ${id}`, site: "videos.example", state: "running", progress: null, bytes: 0, error: null, ...extra };
 }
 
+const haptics = vi.mocked(hapticsApi);
+const noScript = { script: null } as TabSync;
+
 beforeEach(() => {
   vi.clearAllMocks();
+  haptics.tab.mockResolvedValue(noScript);
 });
 
 test("lists what the page loaded, newest first, and saves the one chosen", async () => {
@@ -47,7 +53,7 @@ test("lists what the page loaded, newest first, and saves the one chosen", async
   expect(rows[1]).toHaveTextContent("Video file");
   expect(rows[1]).toHaveTextContent("cdn.example · clip.mp4");
   await userEvent.click(screen.getByRole("button", { name: "Save clip.mp4" }));
-  expect(mocked.save).toHaveBeenCalledWith(3, "https://cdn.example/v/clip.mp4");
+  expect(mocked.save).toHaveBeenCalledWith(3, "https://cdn.example/v/clip.mp4", false);
   expect(screen.queryByRole("button", { name: /yt-dlp/ })).not.toBeInTheDocument();
 });
 
@@ -62,7 +68,7 @@ test("with yt-dlp the page itself can be searched for a video", async () => {
   render(<Downloads tab={{ ...tab, media: [] }} jobs={[]} tools={{ ...found, ytdlp: true }} />);
   expect(screen.getByText(/has not loaded a video/)).toBeInTheDocument();
   await userEvent.click(screen.getByRole("button", { name: "Find the video with yt-dlp" }));
-  expect(mocked.save).toHaveBeenCalledWith(3, undefined);
+  expect(mocked.save).toHaveBeenCalledWith(3, undefined, false);
 });
 
 test("a save the backend refuses is reported", async () => {
@@ -101,4 +107,21 @@ test("with nothing downloaded there is nothing to clear", () => {
   render(<Downloads tab={tab} jobs={[job(1, {})]} tools={found} />);
   expect(screen.queryByRole("button", { name: "Clear finished" })).not.toBeInTheDocument();
   expect(screen.getByRole("progressbar")).not.toHaveAttribute("aria-valuenow");
+});
+
+test("a page with a script saves it with the video, unless told not to, or on its own as a file", async () => {
+  haptics.tab.mockResolvedValue({ ...noScript, script: { page: tab.url, name: "scene.funscript", actions: 640, duration_ms: 60_000 } });
+  haptics.exportScript.mockResolvedValue(String.raw`C:\Users\you\Downloads\scene.funscript`);
+  mocked.save.mockResolvedValue(1);
+  render(<Downloads tab={tab} jobs={[]} tools={found} />);
+  const keep = await screen.findByRole("checkbox", { name: "Save with the video" });
+  expect(keep).toBeChecked();
+  await userEvent.click(screen.getByRole("button", { name: "Save clip.mp4" }));
+  expect(mocked.save).toHaveBeenLastCalledWith(3, "https://cdn.example/v/clip.mp4", true);
+  await userEvent.click(keep);
+  await userEvent.click(screen.getByRole("button", { name: "Save clip.mp4" }));
+  expect(mocked.save).toHaveBeenLastCalledWith(3, "https://cdn.example/v/clip.mp4", false);
+  await userEvent.click(screen.getByRole("button", { name: "Save script file" }));
+  expect(haptics.exportScript).toHaveBeenCalledWith(3);
+  expect(await screen.findByText(/outside Slate's vault/)).toBeInTheDocument();
 });

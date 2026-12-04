@@ -10,9 +10,9 @@ type CmdResult<T> = Result<T, AppError>;
 /// Saves the address `url` that tab `tab` loaded, or with no `url` asks yt-dlp to find the
 /// page's video. `async`: reading the session's cookies waits for the main thread.
 #[tauri::command(async)]
-pub fn capture_save(app: AppHandle, state: State<'_, AppState>, tab: u32, url: Option<String>) -> CmdResult<u32> {
+pub fn capture_save(app: AppHandle, state: State<'_, AppState>, tab: u32, url: Option<String>, with_script: Option<bool>) -> CmdResult<u32> {
     state.with_session(|_| Ok(()))?;
-    capture::save_from_tab(&app, tab, url.as_deref())
+    capture::save_from_tab_with(&app, tab, url.as_deref(), with_script.unwrap_or(true))
 }
 
 #[tauri::command]

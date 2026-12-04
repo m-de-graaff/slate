@@ -223,12 +223,20 @@ fn look_online(app: &AppHandle, haptics: &Haptics, tab: u32, page: &str, links: 
     }
     let proxy_url = app.state::<crate::net::Net>().proxy_url();
     let ero = super::eroscripts_session(app);
-    next.into_iter()
-        .filter_map(|(id, text)| {
-            let found = haptics.online.lookup(&proxy_url, ero.as_ref(), &text).ok()?;
-            found.first().map(|best| (id, best.site))
-        })
-        .collect()
+    let (proxy_url, ero) = (proxy_url.as_str(), ero.as_ref());
+    // Side by side: each lookup waits mostly on the network.
+    thread::scope(|scope| {
+        let handles: Vec<_> = next
+            .into_iter()
+            .map(|(id, text)| {
+                scope.spawn(move || {
+                    let found = haptics.online.lookup(proxy_url, ero, &text, false).ok()?;
+                    found.first().map(|best| (id, best.site))
+                })
+            })
+            .collect();
+        handles.into_iter().filter_map(|handle| handle.join().ok().flatten()).collect()
+    })
 }
 
 #[cfg(test)]

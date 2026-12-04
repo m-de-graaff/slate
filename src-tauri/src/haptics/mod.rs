@@ -659,9 +659,20 @@ pub fn deliver(app: &AppHandle, name: &str, text: &str) -> bool {
     if Instant::now() >= until {
         return false;
     }
+    let delivered = attach_to(app, &target, name, text);
+    if !delivered {
+        // Not a script after all: whoever asked is still waiting for one.
+        *lock(&haptics.catch) = Some((target, until));
+    }
+    delivered
+}
+
+/// Attaches `text`, named `name`, to `target`, follows it if that page is in front, and tells
+/// the interface. False if it is not a script.
+fn attach_to(app: &AppHandle, target: &Target, name: &str, text: &str) -> bool {
     let state = app.state::<AppState>();
     let name: String = name.trim().chars().take(200).collect();
-    let delivered = match &target {
+    let delivered = match target {
         Target::Video(video) => state
             .with_session(|session| Ok(scripts::attach(session.db(), *video, &name, text)?))
             .ok()
@@ -680,13 +691,10 @@ pub fn deliver(app: &AppHandle, name: &str, text: &str) -> bool {
     };
     if delivered {
         let video = match target {
-            Target::Video(video) => Some(video),
+            Target::Video(video) => Some(*video),
             Target::Page { .. } => None,
         };
         let _ = app.emit("script-caught", video);
-    } else {
-        // Not a script after all: whoever asked is still waiting for one.
-        *lock(&haptics.catch) = Some((target, until));
     }
     delivered
 }
@@ -717,7 +725,7 @@ pub async fn script_lookup(app: AppHandle, video: Option<i64>, tab: Option<u32>)
     let proxy_url = app.state::<crate::net::Net>().proxy_url();
     tauri::async_runtime::spawn_blocking(move || {
         let ero = eroscripts_session(&app);
-        app.state::<Haptics>().online.lookup(&proxy_url, ero.as_ref(), &title)
+        app.state::<Haptics>().online.lookup(&proxy_url, ero.as_ref(), &title, true)
     })
     .await
         .map_err(|e| AppError::Internal(e.to_string()))?
@@ -732,13 +740,45 @@ pub fn script_open_found(app: AppHandle, url: String, video: Option<i64>, tab: O
     if !online::is_faptap_video(&url) && !online::is_eroscripts_topic(&url) {
         return Err(AppError::InvalidAddress);
     }
-    let target = match (video, tab) {
-        (Some(video), _) => Target::Video(video),
-        (None, Some(tab)) => Target::Page { tab, url: web_page(&app, tab).ok_or(AppError::NoSuchTab)? },
-        (None, None) => return Err(AppError::NoSuchTab),
-    };
+    let target = target_of(&app, video, tab)?;
     expect_script(&app, target);
     crate::browser::open_tab(&app, Some(&url), true)
+}
+
+fn target_of(app: &AppHandle, video: Option<i64>, tab: Option<u32>) -> CmdResult<Target> {
+    match (video, tab) {
+        (Some(video), _) => Ok(Target::Video(video)),
+        (None, Some(tab)) => Ok(Target::Page { tab, url: web_page(app, tab).ok_or(AppError::NoSuchTab)? }),
+        (None, None) => Err(AppError::NoSuchTab),
+    }
+}
+
+/// Fetches the script of EroScripts topic `url` with the user's sign-in and attaches it to
+/// library video `video` or the page in tab `tab`. Ok(false) if it could not be fetched (signed
+/// out, a paid script, one kept on another site): then the topic is opened instead, with
+/// `script_open_found`. The reason is kept for settings to show.
+#[tauri::command]
+pub async fn script_apply_found(app: AppHandle, url: String, video: Option<i64>, tab: Option<u32>) -> CmdResult<bool> {
+    if !online::is_eroscripts_topic(&url) {
+        return Ok(false);
+    }
+    let target = target_of(&app, video, tab)?;
+    let title = title_of(&app, video, tab)?.unwrap_or_default();
+    let proxy_url = app.state::<crate::net::Net>().proxy_url();
+    tauri::async_runtime::spawn_blocking(move || {
+        let Some(session) = eroscripts_session(&app) else { return false };
+        let haptics = app.state::<Haptics>();
+        let online = &haptics.online;
+        match online.fetch_eroscripts(&proxy_url, &session, &url, &title) {
+            Ok((name, text)) => attach_to(&app, &target, &name, &text),
+            Err(e) => {
+                online.note_eroscripts(format!("could not fetch the script ({e})"));
+                false
+            }
+        }
+    })
+    .await
+    .map_err(|e| AppError::Internal(e.to_string()))
 }
 
 /// The user's EroScripts sign-in in the app's browser, if they are signed in there. Read at
@@ -757,15 +797,55 @@ pub struct OnlineStatus {
     pub on: bool,
     /// Signed in to EroScripts in the app's browser: it is searched with that sign-in.
     pub eroscripts: bool,
+    /// What the last EroScripts lookup did, if one was made.
+    pub note: Option<String>,
 }
 
 #[tauri::command]
 pub async fn script_online_status(app: AppHandle) -> CmdResult<OnlineStatus> {
     let on = load_prefs(&app.state::<AppState>()).online;
-    let eroscripts = tauri::async_runtime::spawn_blocking(move || eroscripts_session(&app).is_some())
+    let (eroscripts, note) = tauri::async_runtime::spawn_blocking(move || (eroscripts_session(&app).is_some(), app.state::<Haptics>().online.eroscripts_note()))
         .await
         .map_err(|e| AppError::Internal(e.to_string()))?;
-    Ok(OnlineStatus { on, eroscripts })
+    Ok(OnlineStatus { on, eroscripts, note })
+}
+
+/// A file name made of `name` that Windows accepts, ending in `.funscript`.
+fn file_name(name: &str) -> String {
+    let stem = name.trim().strip_suffix(".funscript").unwrap_or(name.trim());
+    let clean: String = stem
+        .chars()
+        .map(|c| if c.is_control() || r#"<>:"/\|?*"#.contains(c) { '_' } else { c })
+        .take(120)
+        .collect();
+    let clean = clean.trim_matches([' ', '.']);
+    format!("{}.funscript", if clean.is_empty() { "script" } else { clean })
+}
+
+/// Saves the script remembered for the page in tab `tab` as a file in the user's Downloads
+/// folder, outside the vault, next to any file of the same name rather than over it. Its path,
+/// or None if the page has no script. Not in an ephemeral session, which keeps nothing.
+#[tauri::command(async)]
+pub fn script_export(app: AppHandle, tab: u32) -> CmdResult<Option<String>> {
+    let url = web_page(&app, tab).ok_or(AppError::NoSuchTab)?;
+    let found = app.state::<AppState>().with_session(|session| {
+        if session.is_ephemeral() {
+            return Err(AppError::Ephemeral);
+        }
+        Ok(scripts::page_text(session.db(), &url)?)
+    })?;
+    let Some((name, text)) = found else { return Ok(None) };
+    let folder = app.path().download_dir().map_err(|e| AppError::Internal(e.to_string()))?;
+    let wanted = file_name(&name);
+    let stem = wanted.trim_end_matches(".funscript").to_string();
+    let mut path = folder.join(&wanted);
+    let mut n = 1;
+    while path.exists() {
+        n += 1;
+        path = folder.join(format!("{stem} ({n}).funscript"));
+    }
+    std::fs::write(&path, text).map_err(|e| AppError::Internal(e.to_string()))?;
+    Ok(Some(path.to_string_lossy().into_owned()))
 }
 
 /// What the sync bar shows for a tab.
@@ -881,6 +961,14 @@ pub fn haptics_tab_detach(app: AppHandle, state: State<'_, AppState>, tab: u32) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_exported_script_gets_a_name_windows_accepts() {
+        assert_eq!(file_name("Bratty Sis - Lana Rhoades.funscript"), "Bratty Sis - Lana Rhoades.funscript");
+        assert_eq!(file_name(r"a\b/c:d*e?.funscript"), "a_b_c_d_e_.funscript");
+        assert_eq!(file_name("  ...  "), "script.funscript");
+        assert_eq!(file_name("scene"), "scene.funscript");
+    }
 
     fn script() -> Script {
         scripts::parse(r#"{"actions":[{"at":0,"pos":0},{"at":500,"pos":100},{"at":1000,"pos":0},{"at":1150,"pos":100}]}"#).unwrap()

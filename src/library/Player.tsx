@@ -115,6 +115,8 @@ export default function Player({ queue, index, onIndex, onClose, onOpenPage, onS
     if (!online || currentId === undefined) return;
     setError("");
     try {
+      // EroScripts with the user's sign-in: fetched and attached here, no tab needed.
+      if (online.site === "EroScripts" && (await hapticsApi.applyFound(online.url, { video: currentId }))) return;
       await hapticsApi.openFound(online.url, { video: currentId });
       setFetching(true);
       onShowPage?.();
@@ -378,7 +380,7 @@ export default function Player({ queue, index, onIndex, onClose, onOpenPage, onS
                   )}
                   {!found && online && (
                     <button type="button" className="small" onClick={() => void openOnline()}>
-                      {fetching ? "Open again" : "Open"}
+                      {online.site === "EroScripts" && !fetching ? "Apply script" : fetching ? "Open again" : "Open"}
                     </button>
                   )}
                   {!makeOpen && (

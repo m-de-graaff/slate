@@ -21,6 +21,7 @@ export default function HapticsSettings() {
   const [count, setCount] = useState<number | null>(null);
   // Signed in to EroScripts in the app's browser; null until known.
   const [eroscripts, setEroscripts] = useState<boolean | null>(null);
+  const [eroNote, setEroNote] = useState<string | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -35,7 +36,11 @@ export default function HapticsSettings() {
         if (prefs.folder) void hapticsApi.folderCount().then((n) => !cancelled && setCount(n));
         void hapticsApi
           .onlineStatus()
-          .then((s) => !cancelled && setEroscripts(s.eroscripts))
+          .then((s) => {
+            if (cancelled) return;
+            setEroscripts(s.eroscripts);
+            setEroNote(s.note);
+          })
           .catch(() => {});
       })
       .catch((e) => !cancelled && setError(errorMessage(e)));
@@ -210,6 +215,7 @@ export default function HapticsSettings() {
         {eroscripts !== null && (
           <p className="note">
             {eroscripts ? "EroScripts: signed in, searched with your account." : "EroScripts: not signed in, so not searched. Its scripts are for members only."}
+            {eroscripts && eroNote && ` Last lookup: ${eroNote}.`}
             {!eroscripts && (
               <>
                 {" "}

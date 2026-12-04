@@ -188,6 +188,26 @@ So the resolver **finds** automatically and the user's own sign-in **fetches**:
 7. **Why nothing.** The sync bar says why it has no script: looking online is off; the page is
    a list of videos (a search address, or many video links), where the marks answer and the
    page's own title does not; or the sites had nothing, with EroScripts' sign-in offered.
+8. **Narrower EroScripts searches** (after a report that a popular scene was not found). The
+   forum needs every word of a search, so five words from a title rarely match. Each lookup
+   now tries 5 words, then 3, and for the video in front also neighbouring pairs ("lana
+   rhoades"), each limited to the script category, until something fits. Settings shows what
+   the last lookup did.
+   - Speed: FapTap and EroScripts are searched at the same time. FapTap's searches run side by
+     side (at most 4 at once across the app); EroScripts' go one at a time, 1 s apart, slowing
+     to up to 10 s when the forum answers "too many", and easing back after. Badges look up a
+     page's next few thumbnails side by side.
+   - More sources: none found with a public search (checked 2026-12-05). ScriptAxis has no
+     documented one, so it is not used.
+9. **Apply script.** An EroScripts match is fetched with the user's sign-in: the topic's
+   `.json`, its first `.funscript` attachment on the forum (the stroke, not an extra axis),
+   attached at once. A paid script or one kept elsewhere opens the topic instead.
+10. **Video pages and lists.** A video's page (`view_video.php`, `/watch`, `?v=`…) is about
+    that video, whatever related thumbnails it shows: no "Only the N" there. Narrowing hides
+    only cards in lists of three or more, and only links shown on the page are marked.
+11. **Saving.** A saved video takes the page's script into the library with it (a checkbox in
+    Downloads, on by default); "Save script file" writes the script to the Downloads folder,
+    outside the vault, and not in an ephemeral session.
 
 As built, the self-test serves a `.funscript` download while a page wants one and checks that
 it is attached, that the working copy is gone, and that the next one is cancelled again.

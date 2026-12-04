@@ -1,11 +1,11 @@
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, expect, test, vi } from "vitest";
-import SyncBar, { whyNoScript } from "./SyncBar";
+import SyncBar, { isList, whyNoScript } from "./SyncBar";
 import { hapticsApi, type TabSync } from "./api";
 
 vi.mock("./api", () => ({
-  hapticsApi: { tabAttach: vi.fn(), tabDetach: vi.fn(), suggest: vi.fn(), tabAttachFound: vi.fn(), tabOnly: vi.fn(), lookup: vi.fn(), openFound: vi.fn(), onlineStatus: vi.fn() },
+  hapticsApi: { tabAttach: vi.fn(), tabDetach: vi.fn(), suggest: vi.fn(), tabAttachFound: vi.fn(), tabOnly: vi.fn(), lookup: vi.fn(), openFound: vi.fn(), onlineStatus: vi.fn(), applyFound: vi.fn(), tab: vi.fn() },
 }));
 vi.mock("../browser/api", () => ({ browserApi: { open: vi.fn() } }));
 
@@ -28,7 +28,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   api.suggest.mockResolvedValue(null);
   api.lookup.mockResolvedValue([]);
-  api.onlineStatus.mockResolvedValue({ on: true, eroscripts: false });
+  api.onlineStatus.mockResolvedValue({ on: true, eroscripts: false, note: null });
 });
 
 const bar = (sync: TabSync, onChange = vi.fn(), onSettings = vi.fn()) =>
@@ -79,9 +79,11 @@ test("a script in the user's folder that fits the page is offered and used", asy
 
 test("a page with marked videos can be narrowed to only those", async () => {
   const onChange = vi.fn();
-  const narrowed = { ...none, marked: 3, only_marked: true };
+  // A list of videos: marks on, many video links.
+  const list = { ...none, marking: true, links: 24, marked: 3 };
+  const narrowed = { ...list, only_marked: true };
   api.tabOnly.mockResolvedValue(narrowed);
-  bar({ ...none, marked: 3 }, onChange);
+  bar(list, onChange);
   const toggle = screen.getByRole("button", { name: "Only the 3 with scripts" });
   expect(toggle).toHaveAttribute("aria-pressed", "false");
   await userEvent.click(toggle);
@@ -97,8 +99,9 @@ test("a script found online for the page is offered, and opened for download", a
   bar(none);
   expect(await screen.findByText("The scene")).toBeInTheDocument();
   expect(api.lookup).toHaveBeenCalledWith({ tab: 5 });
-  await userEvent.click(screen.getByRole("button", { name: "Open" }));
+  await userEvent.click(screen.getByRole("button", { name: "Open FapTap" }));
   expect(api.openFound).toHaveBeenCalledWith("https://faptap.net/v/9", { tab: 5 });
+  expect(api.applyFound).not.toHaveBeenCalled();
 });
 
 test("pages on the script site itself are not looked up", async () => {
@@ -120,7 +123,7 @@ test("with nothing found, the bar says why and what would help", async () => {
 test("signed out of EroScripts, the bar offers its sign-in", async () => {
   const { browserApi } = await import("../browser/api");
   bar({ ...none, online: true });
-  expect(await screen.findByText(/Nothing on FapTap for this page/)).toBeInTheDocument();
+  expect(await screen.findByText(/Nothing on FapTap for this video/)).toBeInTheDocument();
   await userEvent.click(screen.getByRole("button", { name: "Sign in to EroScripts" }));
   expect(browserApi.open).toHaveBeenCalledWith("https://discuss.eroscripts.com/");
 });
@@ -136,4 +139,38 @@ test("a search page is a list of videos: the marks answer, not the page's title"
     action: "eroscripts",
   });
   expect(whyNoScript({ ...marking, checked: 12 }, "https://videos.example/", true).text).toBe("None of the 12 videos looked up here has a script online yet.");
+});
+
+test("an EroScripts match is applied with the user's sign-in, without opening a tab", async () => {
+  const url = "https://discuss.eroscripts.com/t/bratty-sis-lana-rhoades/123";
+  api.lookup.mockResolvedValue([{ site: "EroScripts", title: "Bratty Sis - Lana Rhoades", url, actions: 0, duration_ms: 0, score: 0.8 }]);
+  api.applyFound.mockResolvedValue(true);
+  api.tab.mockResolvedValue(synced);
+  const onChange = vi.fn();
+  bar(none, onChange);
+  await userEvent.click(await screen.findByRole("button", { name: "Apply script" }));
+  expect(api.applyFound).toHaveBeenCalledWith(url, { tab: 5 });
+  expect(api.openFound).not.toHaveBeenCalled();
+  expect(onChange).toHaveBeenCalledWith(synced);
+});
+
+test("when the script cannot be fetched, the topic opens instead", async () => {
+  const url = "https://discuss.eroscripts.com/t/paid-one/124";
+  api.lookup.mockResolvedValue([{ site: "EroScripts", title: "Paid one", url, actions: 0, duration_ms: 0, score: 0.8 }]);
+  api.applyFound.mockResolvedValue(false);
+  bar(none);
+  await userEvent.click(await screen.findByRole("button", { name: "Apply script" }));
+  expect(api.openFound).toHaveBeenCalledWith(url, { tab: 5 });
+});
+
+test("a video's page is about that video: its related videos are no list to narrow", async () => {
+  const video = "https://videos.example/view_video.php?viewkey=ph5b590847deea1";
+  const related = { ...none, marking: true, online: true, links: 40, marked: 2 };
+  expect(isList(related, video)).toBe(false);
+  expect(isList(related, "https://videos.example/video/search?search=jane")).toBe(true);
+  expect(isList(related, "https://videos.example/")).toBe(true);
+  expect(whyNoScript(related, video, true).text).toMatch(/^Nothing on FapTap or EroScripts for this video/);
+  render(<SyncBar tab={5} page={video} sync={related} onChange={vi.fn()} onSettings={vi.fn()} onClose={() => {}} />);
+  await screen.findByText(/for this video/);
+  expect(screen.queryByRole("button", { name: /Only the 2/ })).not.toBeInTheDocument();
 });

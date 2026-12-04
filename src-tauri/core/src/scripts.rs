@@ -172,6 +172,13 @@ pub fn get_page(conn: &Connection, url: &str) -> rusqlite::Result<Option<(PageSc
     }))
 }
 
+/// The name and text of the script remembered for the page at `url`, if any: to carry it over
+/// to a video saved from that page, or to save it as a file.
+pub fn page_text(conn: &Connection, url: &str) -> rusqlite::Result<Option<(String, String)>> {
+    conn.query_row("SELECT name, script FROM page_scripts WHERE page = ?1", [page_key(url)], |r| Ok((r.get(0)?, r.get(1)?)))
+        .optional()
+}
+
 pub fn detach_page(conn: &Connection, url: &str) -> rusqlite::Result<()> {
     conn.execute("DELETE FROM page_scripts WHERE page = ?1", [page_key(url)]).map(|_| ())
 }

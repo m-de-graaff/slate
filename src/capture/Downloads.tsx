@@ -1,7 +1,8 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { errorMessage } from "../api";
 import Icon from "../Icon";
 import type { TabInfo } from "../browser/api";
+import { hapticsApi, type PageScript } from "../haptics/api";
 import { captureApi, failureText, formatBytes, type JobInfo, type ToolsStatus } from "./api";
 
 type Props = {
@@ -67,12 +68,44 @@ export default function Downloads({ tab, jobs, tools }: Props) {
   const onPage = tab !== null && /^https?:\/\//.test(pageUrl);
   const media = onPage ? tab.media : [];
   const finished = jobs.some((job) => job.state !== "queued" && job.state !== "running");
+  // The script remembered for the page: saved with the video unless the user says not to, or
+  // saved on its own as a file.
+  const [script, setScript] = useState<PageScript | null>(null);
+  const [withScript, setWithScript] = useState(true);
+  const [exported, setExported] = useState("");
+  const tabId = tab?.id;
+
+  useEffect(() => {
+    setScript(null);
+    setExported("");
+    if (tabId === undefined || !onPage) return;
+    let cancelled = false;
+    void hapticsApi
+      .tab(tabId)
+      .then((sync) => !cancelled && setScript(sync.script))
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [tabId, pageUrl, onPage]);
+
+  async function exportScript() {
+    if (!tab) return;
+    setError("");
+    setExported("");
+    try {
+      const path = await hapticsApi.exportScript(tab.id);
+      if (path) setExported(path);
+    } catch (e) {
+      setError(errorMessage(e));
+    }
+  }
 
   async function save(url?: string) {
     if (!tab) return;
     setError("");
     try {
-      await captureApi.save(tab.id, url);
+      await captureApi.save(tab.id, url, Boolean(script) && withScript);
     } catch (e) {
       setError(errorMessage(e));
     }
@@ -89,6 +122,31 @@ export default function Downloads({ tab, jobs, tools }: Props) {
           </p>
         )}
         {!onPage && <p className="note">Open a page with a video to save it.</p>}
+        {script && (
+          <div className="script-row">
+            <span className="media-icon" aria-hidden="true">
+              <Icon name="pulse" size={16} />
+            </span>
+            <span className="media-name" title={script.name}>
+              Script
+              <span className="media-host">
+                {script.name} · {script.actions} moves
+              </span>
+            </span>
+            <label className="check">
+              <input type="checkbox" checked={withScript} onChange={(e) => setWithScript(e.target.checked)} />
+              Save with the video
+            </label>
+            <button type="button" className="small" onClick={() => void exportScript()}>
+              Save script file
+            </button>
+          </div>
+        )}
+        {exported && (
+          <p className="note" role="status">
+            Saved to {exported}. That file is outside Slate's vault.
+          </p>
+        )}
         {onPage && media.length === 0 && (
           <p className="note">This page has not loaded a video that can be saved. Start playing it first.</p>
         )}

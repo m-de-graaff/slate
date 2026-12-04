@@ -20,7 +20,7 @@ export type HapticPrefs = { address: string; offset_ms: number; low: number; hig
 export type Found = { site: string; title: string; url: string; actions: number; duration_ms: number; score: number };
 
 /** Whether looking online is on, and whether EroScripts is searched (the user is signed in to it). */
-export type OnlineStatus = { on: boolean; eroscripts: boolean };
+export type OnlineStatus = { on: boolean; eroscripts: boolean; note: string | null };
 
 /** A script in the user's own folder whose name fits a video. */
 export type Suggestion = { path: string; name: string; score: number };
@@ -103,6 +103,12 @@ export const hapticsApi = {
   lookup: (target: { video: number } | { tab: number }) =>
     invoke<Found[]>("script_lookup", { video: "video" in target ? target.video : null, tab: "tab" in target ? target.tab : null }),
   onlineStatus: () => invoke<OnlineStatus>("script_online_status"),
+  /** Saves the page's script as a file in the Downloads folder; its path, or null if none. */
+  exportScript: (tab: number) => invoke<string | null>("script_export", { tab }),
+  /** Fetches an EroScripts match's script with the user's sign-in and attaches it. False if it
+   * could not (then `openFound` shows the topic instead). */
+  applyFound: (url: string, target: { video: number } | { tab: number }) =>
+    invoke<boolean>("script_apply_found", { url, video: "video" in target ? target.video : null, tab: "tab" in target ? target.tab : null }),
   /** Opens `url` in a tab; the next script downloaded there is attached to the target. */
   openFound: (url: string, target: { video: number } | { tab: number }) =>
     invoke<number>("script_open_found", { url, video: "video" in target ? target.video : null, tab: "tab" in target ? target.tab : null }),
