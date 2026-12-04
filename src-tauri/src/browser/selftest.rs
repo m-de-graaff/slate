@@ -99,7 +99,8 @@ fn page(path: &str, port: u16) -> (&'static str, String) {
         "/blocktest" => ("text/html", format!(
             "<!doctype html><title>Selftest Block</title><body>\
              <script src=\"http://ads.localhost:{port}/ad.js\"></script>\
-             <img src=\"http://site-b.localhost:{port}/ok.png\"><img src=\"/same.png\">"
+             <img src=\"http://site-b.localhost:{port}/ok.png\"><img src=\"/same.png\">\
+             <div class=ad-banner>ad</div><div id=sponsor>sponsor</div><div class=story>story</div>"
         )),
         "/ad.js" => ("application/javascript", "window.adRan = 1;".into()),
         // A video file from a host only the app's resolver knows.
@@ -668,7 +669,10 @@ pub fn run(app: AppHandle) {
     report.check("bundled lists block a known ad host", real == Some(true), format!("{real:?}"));
     report.check(
         "test rules installed",
-        browser::rebuild_blocker(&app, vec!["||ads.localhost^".to_string(), "||ws-ads.localhost^".to_string()]),
+        browser::rebuild_blocker(
+            &app,
+            vec!["||ads.localhost^".to_string(), "||ws-ads.localhost^".to_string(), "##.ad-banner".to_string(), "site-a.localhost###sponsor".to_string()],
+        ),
         "",
     );
     let site_a = format!("http://site-a.localhost:{port}");
@@ -825,6 +829,12 @@ pub fn run(app: AppHandle) {
     report.check("blocked script did not run", ran == "\"undefined\"", &ran);
     let blocked = || browser.snapshot().tabs.iter().find(|t| t.id == a).map(|t| t.blocked).unwrap_or(0);
     report.check("blocked requests are counted", wait_for(5, || blocked() == 1), blocked());
+    let shown = |selector: &str| {
+        engine::eval(&app, a, &format!("getComputedStyle(document.querySelector('{selector}')).display"))
+    };
+    report.check("a generic hiding rule hides its box", wait_for(10, || shown(".ad-banner") == "\"none\""), shown(".ad-banner"));
+    report.check("a rule for this site hides its box", shown("#sponsor") == "\"none\"", shown("#sponsor"));
+    report.check("the rest of the page is left alone", shown(".story") != "\"none\"", shown(".story"));
 
     // WebSockets never pass the request hook. The proxy refuses the connection of a listed host.
     socket(a, "ws-ok.localhost");
@@ -885,6 +895,9 @@ pub fn run(app: AppHandle) {
         "",
     );
     wait_for(30, || loaded(a, "Selftest Block"));
+    thread::sleep(Duration::from_millis(800));
+    let ad_display = engine::eval(&app, a, "getComputedStyle(document.querySelector('.ad-banner')).display");
+    report.check("with blocking off nothing is hidden", ad_display != "\"none\"", &ad_display);
     socket(a, "ws-ads.localhost");
     report.check(
         "with blocking off a WebSocket to a listed host is connected",

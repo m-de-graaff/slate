@@ -25,7 +25,7 @@ pub enum Shortcut {
     FocusAddress,
 }
 
-fn has_http_scheme(text: &str) -> bool {
+pub fn has_http_scheme(text: &str) -> bool {
     let lower = text.to_ascii_lowercase();
     lower.starts_with("http://") || lower.starts_with("https://")
 }

@@ -105,6 +105,46 @@ impl Blocker {
     pub fn blocks_host(&self, host: &str) -> bool {
         self.should_block(&format!("https://{host}/"), "https://another-site.invalid/", Kind::Websocket)
     }
+
+    /// What the lists hide on the page at `url`: its own rules and the generic ones that do not
+    /// depend on the page's class names or ids.
+    pub fn cosmetic(&self, url: &str) -> Cosmetic {
+        let resources = self.engine.url_cosmetic_resources(url);
+        Cosmetic {
+            selectors: resources.hide_selectors.into_iter().collect(),
+            exceptions: resources.exceptions,
+            generic: !resources.generichide,
+        }
+    }
+
+    /// The generic rules that hide elements with these class names or ids.
+    pub fn class_id_selectors(&self, cosmetic: &Cosmetic, classes: &[String], ids: &[String]) -> Vec<String> {
+        if !cosmetic.generic {
+            return Vec::new();
+        }
+        self.engine.hidden_class_id_selectors(classes, ids, &cosmetic.exceptions)
+    }
+}
+
+/// Element hiding for one page.
+#[derive(Clone, Debug, Default)]
+pub struct Cosmetic {
+    pub selectors: Vec<String>,
+    exceptions: std::collections::HashSet<String>,
+    /// The page has not opted out of generic rules (`#@#` / `$generichide`).
+    generic: bool,
+}
+
+/// A style sheet that hides `selectors`. One rule each: a selector the engine does not
+/// understand then drops only its own rule.
+pub fn hiding_css(selectors: &[String]) -> String {
+    selectors
+        .iter()
+        .filter(|s| !s.contains('{') && !s.contains('}') && !s.contains("</"))
+        .map(|s| format!("{s}{{display:none!important}}"))
+        .collect::<Vec<_>>()
+        .join("
+")
 }
 
 #[cfg(test)]
@@ -112,6 +152,33 @@ mod tests {
     use super::*;
 
     const PAGE: &str = "https://news.example.org/story";
+
+    #[test]
+    fn element_hiding_rules_are_found_for_a_page() {
+        let blocker = Blocker::from_lists(&[
+            "news.example.org##.sponsored-box
+##.ad-banner
+###top-ad
+example.net#@#.ad-banner
+##div[data-ad-slot]",
+        ]);
+        let page = blocker.cosmetic(PAGE);
+        assert!(page.selectors.contains(&".sponsored-box".to_string()), "{:?}", page.selectors);
+        assert!(page.selectors.contains(&"div[data-ad-slot]".to_string()), "{:?}", page.selectors);
+        let generic = blocker.class_id_selectors(&page, &["ad-banner".into(), "story".into()], &["top-ad".into()]);
+        assert!(generic.contains(&".ad-banner".to_string()) && generic.contains(&"#top-ad".to_string()), "{generic:?}");
+        assert!(!generic.iter().any(|s| s.contains("story")));
+        let other = blocker.cosmetic("https://example.net/");
+        assert!(!other.selectors.contains(&".sponsored-box".to_string()), "another site's rule");
+        assert!(!blocker.class_id_selectors(&other, &["ad-banner".into()], &[]).contains(&".ad-banner".to_string()), "an exception");
+    }
+
+    #[test]
+    fn hiding_css_keeps_each_rule_apart_and_refuses_breakouts() {
+        let css = hiding_css(&[".a".into(), "#b".into(), "x}body{color:red".into(), "</style><script>".into()]);
+        assert_eq!(css, ".a{display:none!important}
+#b{display:none!important}");
+    }
 
     #[test]
     fn sites_are_registrable_domains() {

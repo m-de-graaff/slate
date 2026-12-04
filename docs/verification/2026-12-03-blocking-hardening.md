@@ -271,8 +271,11 @@ prevention is strict` reads `Some(true)` on the InPrivate profile.
 - WebSocket connections are not filtered.
 - WebView2 still contacts Microsoft on its own (`config.edge.skype.com`).
 - DNS is the system's; there is no encrypted DNS.
-- There is no cosmetic filtering: blocked ads leave empty boxes, and in-stream video ads served
-  from the video's own host are not removed.
+- Cosmetic filtering (added 2026-12-04) covers the lists' element-hiding rules: a site's own
+  rules and generic ones, checked against class names and ids once the document is ready and
+  again when loading ends. Elements added later than that, procedural (`:has-text`) rules and
+  scriptlets are not handled. In-stream video ads served from the video's own host are not
+  removed.
 - Other sites still receive the origin of the page a request came from (Deviation 1).
 - Blocking is off until the lists are parsed after launch; nothing enforces that no tab loads
   before then.

@@ -20,7 +20,7 @@ use webview2_com::Microsoft::Web::WebView2::Win32::*;
 use webview2_com::{
     take_pwstr, AcceleratorKeyPressedEventHandler, ContainsFullScreenElementChangedEventHandler,
     CoreWebView2EnvironmentOptions, CreateCoreWebView2ControllerCompletedHandler,
-    CreateCoreWebView2EnvironmentCompletedHandler, DocumentTitleChangedEventHandler,
+    CreateCoreWebView2EnvironmentCompletedHandler, DOMContentLoadedEventHandler, DocumentTitleChangedEventHandler,
     DownloadStartingEventHandler, ExecuteScriptCompletedHandler, GetCookiesCompletedHandler,
     HistoryChangedEventHandler,
     IsDocumentPlayingAudioChangedEventHandler, NavigationCompletedEventHandler,
@@ -128,6 +128,58 @@ pub(super) fn install_blocker(bytes: &[u8]) -> bool {
 /// Main thread only. `None` until a filter engine has been installed.
 fn with_blocker<T>(f: impl FnOnce(&Blocker) -> T) -> Option<T> {
     BLOCKER.with(|slot| slot.borrow().as_ref().map(f))
+}
+
+/// Reads the page's class names and ids, which the lists' generic rules are keyed on. Capped:
+/// past that the page is generating names, and they will not be on any list.
+const CLASS_ID_SCAN: &str = "(() => {
+  const classes = new Set(), ids = new Set();
+  for (const el of document.querySelectorAll('[class],[id]')) {
+    if (el.id) ids.add(el.id);
+    for (const name of el.classList) classes.add(name);
+    if (classes.size > 4000 || ids.size > 4000) break;
+  }
+  return { classes: [...classes], ids: [...ids] };
+})()";
+
+/// Hides what the filter lists hide on the page `core` shows: the boxes that blocked ads leave
+/// behind. Not on sites the user switched blocking off for. Main thread only.
+fn hide_ads(app: &AppHandle, core: &ICoreWebView2) {
+    let url = unsafe { read_text(|p| core.Source(p)) };
+    if !policy::has_http_scheme(&url) || app.state::<Browser>().blocking_off_for(&url) {
+        return;
+    }
+    let Some(page) = with_blocker(|blocker| blocker.cosmetic(&url)) else { return };
+    let target = core.clone();
+    let _ = unsafe {
+        core.ExecuteScript(
+            &HSTRING::from(CLASS_ID_SCAN),
+            &ExecuteScriptCompletedHandler::create(Box::new(move |err, result| {
+                #[derive(serde::Deserialize, Default)]
+                struct Names {
+                    classes: Vec<String>,
+                    ids: Vec<String>,
+                }
+                let names: Names = if err.is_ok() { serde_json::from_str(&result).unwrap_or_default() } else { Names::default() };
+                let mut selectors = page.selectors.clone();
+                if let Some(more) = with_blocker(|blocker| blocker.class_id_selectors(&page, &names.classes, &names.ids)) {
+                    selectors.extend(more);
+                }
+                if selectors.is_empty() {
+                    return Ok(());
+                }
+                let css = serde_json::to_string(&blocker::hiding_css(&selectors)).unwrap_or_default();
+                let script = format!(
+                    "(() => {{ let s = document.getElementById('slate-hide'); if (!s) {{ s = document.createElement('style'); s.id = 'slate-hide'; (document.head || document.documentElement).append(s); }} s.textContent = {css}; }})()"
+                );
+                let _ = target.ExecuteScript(
+                    &HSTRING::from(script),
+                    &ExecuteScriptCompletedHandler::create(Box::new(|_, _| Ok(()))),
+                );
+                Ok(())
+            })),
+        )
+    };
 }
 
 /// Debug only, main thread only. What the installed engine says about a script request.
@@ -402,6 +454,7 @@ unsafe fn wire(
     let handle = app.clone();
     core.add_NavigationCompleted(
         &NavigationCompletedEventHandler::create(Box::new(move |sender, args| {
+            let sender_core = sender.clone();
             let (mut nav_id, mut success) = (0u64, BOOL(0));
             let mut status = COREWEBVIEW2_WEB_ERROR_STATUS(0);
             if let Some(args) = &args {
@@ -422,6 +475,10 @@ unsafe fn wire(
             }
             if success.as_bool() {
                 browser::record_visit(&handle, id);
+                // Again once loading is over: ads often arrive late.
+                if let Some(core) = &sender_core {
+                    hide_ads(&handle, core);
+                }
             }
             Ok(())
         })),
@@ -456,6 +513,18 @@ unsafe fn wire(
         &HistoryChangedEventHandler::create(Box::new(move |sender, _args| {
             if let Some(core) = sender {
                 sync(&handle, id, &core);
+            }
+            Ok(())
+        })),
+        &mut token,
+    )?;
+
+    // Element hiding, as soon as the page's document is there.
+    let handle = app.clone();
+    core.cast::<ICoreWebView2_2>()?.add_DOMContentLoaded(
+        &DOMContentLoadedEventHandler::create(Box::new(move |sender, _args| {
+            if let Some(core) = sender {
+                hide_ads(&handle, &core);
             }
             Ok(())
         })),
