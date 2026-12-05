@@ -8,6 +8,7 @@
   let next = 1;
   const waiting = new Map();
   const offers = new Map();
+  const heard = new Map();
   const send = (message) => host.postMessage({ slate: 1, ...message }, "*");
 
   window.addEventListener("message", (event) => {
@@ -20,6 +21,14 @@
       waiting.delete(message.reply);
       if (message.ok) pending.resolve(message.value);
       else pending.reject(new Error(String(message.error || "failed")));
+    } else if (typeof message.event === "string") {
+      for (const handler of heard.get(message.event) || []) {
+        try {
+          handler(message.data);
+        } catch (error) {
+          console.error(error);
+        }
+      }
     } else if (typeof message.ask === "number") {
       const offer = offers.get(message.name);
       Promise.resolve()
@@ -55,6 +64,43 @@
     tabs: { open: (url) => call("tabs.open", { url }) },
     // The app's own clock, in milliseconds.
     time: { now: () => call("time.now") },
+    bluetooth: {
+      scan: (seconds) => call("bluetooth.scan", { seconds: seconds === undefined ? 30 : seconds }),
+      connect: (id, link) => call("bluetooth.connect", { id, ...link }),
+      write: (id, bytes) => call("bluetooth.write", { id, bytes: Array.from(bytes) }),
+      disconnect: (id) => call("bluetooth.disconnect", { id }),
+      status: () => call("bluetooth.status"),
+    },
+    video: { current: () => call("video.current"), follow: (on) => call("video.follow", { on: Boolean(on) }) },
+    socket: {
+      open: (address) => call("socket.open", { address }),
+      send: (socket, text) => call("socket.send", { socket, text }),
+      close: (socket) => call("socket.close", { socket }),
+    },
+    stored: {
+      forVideo: (video) => call("stored.forVideo", { video }),
+      attachToVideo: (video, name, text) => call("stored.attachToVideo", { video, name, text }),
+      detachFromVideo: (video) => call("stored.detachFromVideo", { video }),
+      forPage: (page) => call("stored.forPage", { page }),
+      attachToPage: (page, name, text) => call("stored.attachToPage", { page, name, text }),
+      detachFromPage: (page) => call("stored.detachFromPage", { page }),
+      attached: () => call("stored.attached"),
+      kept: () => call("stored.kept"),
+      keep: (name, page, text) => call("stored.keep", { name, page: page === undefined ? null : page, text }),
+      keptText: (id) => call("stored.keptText", { id }),
+      forget: (id) => call("stored.forget", { id }),
+      save: (name, text) => call("stored.save", { name, text }),
+    },
+    files: { list: (folder) => call("files.list", { folder }), read: (folder, path) => call("files.read", { folder, path }) },
+    // Answered by the app's window, not by the app behind it.
+    ui: { button: (state) => call("ui.button", state || {}), bar: (open) => call("ui.bar", { open: Boolean(open) }) },
+    on: (name, handler) => {
+      const key = String(name);
+      if (!heard.has(key)) heard.set(key, []);
+      heard.get(key).push(handler);
+    },
+    tell: (name, data) => call("ext.tell", { name, data: data === undefined ? null : data }),
+    ask: (kind, name, args) => call("ext.ask", { kind, name, args: args === undefined ? null : args }),
     provide: (name, handler) => {
       offers.set(String(name), handler);
     },
@@ -65,6 +111,7 @@
   Object.freeze(slate.cookies);
   Object.freeze(slate.tabs);
   Object.freeze(slate.time);
+  for (const part of ["bluetooth", "video", "socket", "stored", "files", "ui"]) Object.freeze(slate[part]);
   Object.defineProperty(window, "slate", { value: Object.freeze(slate), writable: false, configurable: false });
 
   // Once the page's own scripts have run and made their offers.

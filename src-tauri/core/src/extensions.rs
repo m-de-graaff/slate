@@ -59,12 +59,27 @@ pub enum Permission {
     Cookies(String),
     /// `storage`: its own encrypted storage.
     Storage,
+    /// `bluetooth`: find and talk to Bluetooth devices near this computer.
+    Bluetooth,
+    /// `video-clock`: which video is playing in front, and where in it.
+    VideoClock,
+    /// `local-socket`: talk to a program on this computer over a web socket.
+    LocalSocket,
+    /// `stored-scripts`: the scripts this profile keeps for its videos and pages.
+    StoredScripts,
+    /// `files:<ext>`: read files of that kind in folders the user names.
+    Files(String),
 }
 
 impl Permission {
     pub fn parse(text: &str) -> Option<Self> {
         match text.split_once(':') {
             None if text == "storage" => Some(Self::Storage),
+            None if text == "bluetooth" => Some(Self::Bluetooth),
+            None if text == "video-clock" => Some(Self::VideoClock),
+            None if text == "local-socket" => Some(Self::LocalSocket),
+            None if text == "stored-scripts" => Some(Self::StoredScripts),
+            Some(("files", ext)) if !ext.is_empty() && ext.len() <= 16 && ext.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit()) => Some(Self::Files(ext.to_string())),
             Some(("net", host)) if is_host(host) => Some(Self::Net(host.to_string())),
             Some(("cookies", host)) if is_host(host) => Some(Self::Cookies(host.to_string())),
             _ => None,
@@ -77,6 +92,11 @@ impl Permission {
             Self::Net(host) => format!("Connect to {host}"),
             Self::Cookies(host) => format!("Act as you on {host}, with your sign-in there"),
             Self::Storage => "Keep its own data in this profile".to_string(),
+            Self::Bluetooth => "Find and control Bluetooth devices near this computer".to_string(),
+            Self::VideoClock => "See which video you are watching, on which page, and where in it you are".to_string(),
+            Self::LocalSocket => "Talk to other programs running on this computer".to_string(),
+            Self::StoredScripts => "Read and change the scripts kept for your videos and pages".to_string(),
+            Self::Files(ext) => format!("Read .{ext} files in folders you name in its settings"),
         }
     }
 }
@@ -138,6 +158,12 @@ pub struct Entries {
     /// Shown under the extension in Settings.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub settings: Option<Entry>,
+    /// A bar under the toolbar, opened by a button the toolbar gets for it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bar: Option<Entry>,
+    /// A strip under the video in the app's own player.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub player: Option<Entry>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -160,6 +186,9 @@ pub struct Manifest {
     /// What it offers to the app, by kind: "scripts".
     #[serde(default)]
     pub provides: Vec<String>,
+    /// The kinds of offer it may ask every extension that provides them for: "scripts".
+    #[serde(default)]
+    pub uses: Vec<String>,
     #[serde(default)]
     pub entries: Entries,
 }
@@ -174,7 +203,7 @@ impl Manifest {
     }
 
     fn entry_files(&self) -> impl Iterator<Item = &Entry> {
-        [&self.entries.background, &self.entries.view, &self.entries.settings].into_iter().flatten()
+        [&self.entries.background, &self.entries.view, &self.entries.settings, &self.entries.bar, &self.entries.player].into_iter().flatten()
     }
 }
 
@@ -240,6 +269,9 @@ pub fn parse_manifest(json: &str) -> Result<Manifest, ExtError> {
         return Err(bad("needs"));
     }
     let kind = |k: &String| (1..=40).contains(&k.len()) && k.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-');
+    if manifest.uses.len() > 20 || !manifest.uses.iter().all(kind) {
+        return Err(bad("uses"));
+    }
     if manifest.provides.len() > 20 || !manifest.provides.iter().all(kind) {
         return Err(bad("provides"));
     }
@@ -457,6 +489,11 @@ pub fn change(conn: &Connection, manifest: &Manifest) -> rusqlite::Result<Change
                 Permission::Net(host) => format!("net:{host}"),
                 Permission::Cookies(host) => format!("cookies:{host}"),
                 Permission::Storage => "storage".to_string(),
+                Permission::Bluetooth => "bluetooth".to_string(),
+                Permission::VideoClock => "video-clock".to_string(),
+                Permission::LocalSocket => "local-socket".to_string(),
+                Permission::StoredScripts => "stored-scripts".to_string(),
+                Permission::Files(ext) => format!("files:{ext}"),
             },
             says: p.describe(),
             added: current.is_some() && !held.contains(&p),
@@ -645,7 +682,9 @@ mod tests {
     #[test]
     fn a_manifest_with_a_permission_this_version_does_not_know_is_refused() {
         assert!(parse_manifest(&manifest("probe", &["storage"], &[])).is_ok());
-        assert!(matches!(parse_manifest(&manifest("probe", &["storage", "bluetooth"], &[])), Err(ExtError::BadManifest(_))));
+        assert!(parse_manifest(&manifest("probe", &["bluetooth", "video-clock", "local-socket", "stored-scripts", "files:funscript"], &[])).is_ok());
+        assert!(matches!(parse_manifest(&manifest("probe", &["storage", "telepathy"], &[])), Err(ExtError::BadManifest(_))));
+        assert!(matches!(parse_manifest(&manifest("probe", &["files:../x"], &[])), Err(ExtError::BadManifest(_))));
     }
 
     #[test]

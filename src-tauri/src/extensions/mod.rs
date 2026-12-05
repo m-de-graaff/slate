@@ -5,7 +5,12 @@
 //! request on as `extension_call` with the id of the frame it came from. Everything is checked
 //! here against the permissions of that extension: the window is not the boundary.
 
+pub mod bluetooth;
+pub mod files;
 pub mod serve;
+pub mod socket;
+pub mod stored;
+pub mod video;
 
 use std::time::Duration;
 
@@ -13,7 +18,7 @@ use serde::Serialize;
 use serde_json::{json, Value};
 use slate_core::extensions::{self, Change, ExtError, Installed, Manifest, Permission};
 use tauri::ipc::{InvokeBody, Request};
-use tauri::{AppHandle, Manager};
+use tauri::{AppHandle, Emitter, Manager};
 
 use crate::error::AppError;
 use crate::state::AppState;
@@ -77,6 +82,10 @@ pub fn extension_inspect(app: AppHandle, request: Request<'_>) -> CmdResult<Vec<
 pub fn extension_install(app: AppHandle, request: Request<'_>) -> CmdResult<Vec<Installed>> {
     let packages = packages(raw(&request)?)?;
     let now = crate::browser::unix_now();
+    // A new version starts with nothing the old one held.
+    for package in &packages {
+        stop(&app, &package.manifest.id);
+    }
     app.state::<AppState>().with_session(|session| {
         for package in &packages {
             extensions::install(session.db(), package, "file", now)?;
@@ -87,6 +96,7 @@ pub fn extension_install(app: AppHandle, request: Request<'_>) -> CmdResult<Vec<
 
 #[tauri::command]
 pub fn extension_remove(app: AppHandle, id: String) -> CmdResult<Vec<Installed>> {
+    stop(&app, &id);
     app.state::<AppState>().with_session(|session| {
         extensions::remove(session.db(), &id)?;
         Ok(extensions::list(session.db())?)
@@ -95,6 +105,9 @@ pub fn extension_remove(app: AppHandle, id: String) -> CmdResult<Vec<Installed>>
 
 #[tauri::command]
 pub fn extension_set_enabled(app: AppHandle, id: String, enabled: bool) -> CmdResult<Vec<Installed>> {
+    if !enabled {
+        stop(&app, &id);
+    }
     app.state::<AppState>().with_session(|session| {
         extensions::set_enabled(session.db(), &id, enabled)?;
         Ok(extensions::list(session.db())?)
@@ -168,8 +181,35 @@ fn call(app: &AppHandle, id: &str, method: &str, args: &Value) -> CmdResult<Valu
             crate::browser::open_tab(app, Some(url), true)?;
             Ok(Value::Null)
         }
+        // The blocks: each checks its own permission first. See `extensions/api/slate.d.ts`.
+        _ if method.starts_with("bluetooth.") => bluetooth::call(app, &ext, method, args),
+        _ if method.starts_with("video.") => video::call(app, &ext, method, args),
+        _ if method.starts_with("socket.") => socket::call(app, &ext, method, args),
+        _ if method.starts_with("stored.") => stored::call(app, &ext, method, args),
+        _ if method.starts_with("files.") => files::call(app, &ext, method, args),
         _ => Err(AppError::NotAllowed),
     }
+}
+
+/// Tells the pages of extension `id` that `name` happened. The app's window passes it on to
+/// that extension's frames only (`host.ts`); a page hears it with `slate.on(name, …)`.
+pub fn emit(app: &AppHandle, id: &str, name: &str, data: Value) {
+    let _ = app.emit("extension-event", json!({ "id": id, "name": name, "data": data }));
+}
+
+/// Lets go of everything the blocks hold for extension `id` (devices, sockets, what it
+/// follows): when it is switched off, removed or replaced by another version.
+pub fn stop(app: &AppHandle, id: &str) {
+    bluetooth::stop(app, Some(id));
+    socket::stop(app, Some(id));
+    video::stop(app, Some(id));
+}
+
+/// The same for every extension. On lock and panic, before the session closes.
+pub fn shut(app: &AppHandle) {
+    bluetooth::stop(app, None);
+    socket::stop(app, None);
+    video::stop(app, None);
 }
 
 /// True if a cookie kept for `domain` (with a leading dot when it covers subdomains, as

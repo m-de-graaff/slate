@@ -16,7 +16,9 @@ export type Manifest = {
   needs: string[];
   /** What it offers to the app, by kind: "scripts". */
   provides: string[];
-  entries: { background?: Entry; view?: Entry; settings?: Entry };
+  /** The kinds of offer it may ask every extension that provides them for. */
+  uses?: string[];
+  entries: { background?: Entry; view?: Entry; settings?: Entry; bar?: Entry; player?: Entry };
 };
 
 export type Installed = { manifest: Manifest; enabled: boolean; source: string; sha256: string; installed_at: number };

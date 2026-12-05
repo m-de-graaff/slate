@@ -150,6 +150,7 @@ pub fn run() {
             haptics::haptics_test,
             haptics::haptics_load,
             haptics::haptics_clock,
+            extensions::video::extension_player_clock,
             haptics::haptics_tab,
             haptics::haptics_tab_attach,
             haptics::haptics_tab_detach,
