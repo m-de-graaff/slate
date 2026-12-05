@@ -664,8 +664,10 @@ async fn work(inbox: &mut mpsc::UnboundedReceiver<Order>, tell: &Tell) -> Result
                     Ok(tx) => {
                         let outbox = Outbox::new(stop);
                         if lock(&STATE).table.connected(&ext, &device, outbox.clone()) {
-                            // Without waiting for the device's word where it takes that; some only take the other.
-                            let how = if tx.properties.contains(CharPropFlags::WRITE_WITHOUT_RESPONSE) { WriteType::WithoutResponse } else { WriteType::WithResponse };
+                            // With the device's confirmation where it gives one, as the built-in driver
+                            // always wrote: a Sam Neo 2 sent its two packets (vibration, then suction)
+                            // back to back without it obeyed only the first.
+                            let how = if tx.properties.contains(CharPropFlags::WRITE) { WriteType::WithResponse } else { WriteType::WithoutResponse };
                             let link_to = Linked { peripheral, tx, how };
                             linked.insert(device.clone(), link_to.clone());
                             tokio::spawn(serve(link_to, link.rx, ext, device, outbox, tell.clone()));
