@@ -1,6 +1,9 @@
 import { useEffect, useRef, useState, type ChangeEvent, type FormEvent } from "react";
 import { errorMessage } from "../api";
 import { formatBytes } from "../capture/api";
+import { extensionsApi, type Installed } from "../extensions/api";
+import ExtensionFrame from "../extensions/ExtensionFrame";
+import { runsHere } from "../extensions/ExtensionRuntime";
 import { hapticsApi, type Area, type Attached, type Found, type MakeStatus, type Suggestion } from "../haptics/api";
 import Icon from "../Icon";
 import { formatDuration, libraryApi, posterUrl, videoUrl, type Video } from "./api";
@@ -16,9 +19,11 @@ type Props = {
   onOpenPage: (url: string) => void;
   /** Shows the browser, where a tab was just opened. */
   onShowPage?: () => void;
+  /** The profile's extensions: those with a strip for the player show it under the video. */
+  extensions?: Installed[];
 };
 
-export default function Player({ queue, index, onIndex, onClose, onOpenPage, onShowPage }: Props) {
+export default function Player({ queue, index, onIndex, onClose, onOpenPage, onShowPage, extensions = [] }: Props) {
   const [videos, setVideos] = useState<Video[]>([]);
   const [renaming, setRenaming] = useState<string | null>(null);
   const [error, setError] = useState("");
@@ -40,6 +45,7 @@ export default function Player({ queue, index, onIndex, onClose, onOpenPage, onS
     () => () => {
       void libraryApi.setPlaying(false);
       void hapticsApi.load(null).catch(() => {});
+      void extensionsApi.playerClock({ video: null, title: "", timeMs: 0, playing: false, rate: 1 }).catch(() => {});
     },
     [],
   );
@@ -137,7 +143,10 @@ export default function Player({ queue, index, onIndex, onClose, onOpenPage, onS
       await hapticsApi.load(currentId);
       setScript(attached);
       const video = videoRef.current;
-      if (video) void hapticsApi.clock(video.currentTime * 1000, !video.paused, video.playbackRate);
+      if (video) {
+        void hapticsApi.clock(video.currentTime * 1000, !video.paused, video.playbackRate);
+        tellExtensions(video, !video.paused);
+      }
     } catch (e) {
       setError(errorMessage(e));
     }
@@ -188,11 +197,21 @@ export default function Player({ queue, index, onIndex, onClose, onOpenPage, onS
     setMakeOpen(false);
   }
 
-  /** Tells the device where the video is. */
+  /** Tells the app where the video is, for extensions that follow videos: with a script here or without. */
+  function tellExtensions(video: HTMLVideoElement, playing: boolean) {
+    if (currentId === undefined) return;
+    void extensionsApi
+      .playerClock({ video: currentId, title: current?.title ?? "", timeMs: video.currentTime * 1000, playing, rate: video.playbackRate })
+      .catch(() => {});
+  }
+
+  /** Tells the device, and extensions, where the video is. */
   function report() {
     const video = videoRef.current;
-    if (!video || !script) return;
-    void hapticsApi.clock(video.currentTime * 1000, !video.paused && !video.ended, video.playbackRate).catch(() => {});
+    if (!video) return;
+    const playing = !video.paused && !video.ended;
+    tellExtensions(video, playing);
+    if (script) void hapticsApi.clock(video.currentTime * 1000, playing, video.playbackRate).catch(() => {});
   }
 
   async function addScript(event: ChangeEvent<HTMLInputElement>) {
@@ -210,7 +229,10 @@ export default function Player({ queue, index, onIndex, onClose, onOpenPage, onS
       await hapticsApi.load(id);
       setScript(attached);
       const video = videoRef.current;
-      if (video) void hapticsApi.clock(video.currentTime * 1000, !video.paused, video.playbackRate);
+      if (video) {
+        void hapticsApi.clock(video.currentTime * 1000, !video.paused, video.playbackRate);
+        tellExtensions(video, !video.paused);
+      }
     } catch (e) {
       setError(errorMessage(e));
     }
@@ -408,6 +430,11 @@ export default function Player({ queue, index, onIndex, onClose, onOpenPage, onS
               onClose={() => setMakeOpen(false)}
             />
           )}
+          {extensions
+            .filter((extension) => runsHere(extension, "player"))
+            .map((extension) => (
+              <ExtensionFrame key={extension.manifest.id} extension={extension} entry="player" fit />
+            ))}
           {making?.state === "failed" && making.video === current.id && !makeOpen && (
             <p className="error" role="alert">
               {making.error}

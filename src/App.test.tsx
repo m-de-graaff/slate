@@ -7,8 +7,9 @@ import { browserApi } from "./browser/api";
 let lockedHandler: (() => void) | undefined;
 
 vi.mock("@tauri-apps/api/event", () => ({
-  listen: vi.fn(async (_event: string, handler: () => void) => {
-    lockedHandler = handler;
+  listen: vi.fn(async (event: string, handler: () => void) => {
+    // The browser screen listens too, for what the app tells extensions.
+    if (event === "session-locked") lockedHandler = handler;
     return () => {};
   }),
 }));

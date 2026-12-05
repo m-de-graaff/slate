@@ -4,8 +4,11 @@ import { extensionHost } from "./host";
 
 type Props = {
   extension: Installed;
-  entry: "view" | "settings" | "background";
-  /** Grow to the height of the page inside, as a section of a longer screen does. */
+  entry: "view" | "settings" | "background" | "bar" | "player";
+  /**
+   * Grow to the height of the page inside, as a section of a longer screen does. A bar and a
+   * strip in the player are as tall as the page says too, up to a limit set in the styles.
+   */
   fit?: boolean;
 };
 
@@ -31,13 +34,16 @@ export default function ExtensionFrame({ extension, entry, fit = false }: Props)
 
   if (!file) return null;
   const background = entry === "background";
+  // The bar under the toolbar and the strip in the player have their own looks; the others
+  // fill the place they are given, or are a section of it when they fit their page.
+  const kind = entry === "bar" || entry === "player" || background ? entry : fit ? "fit" : "";
   return (
     <iframe
       ref={ref}
       // A new version is a new page: never the old one kept alive.
       key={extension.sha256}
-      className={background ? "extension-frame background" : fit ? "extension-frame fit" : "extension-frame"}
-      title={background ? `${manifest.name}, running` : manifest.name}
+      className={kind ? `extension-frame ${kind}` : "extension-frame"}
+      title={background ? `${manifest.name}, running` : entry === "bar" ? `${manifest.name} bar` : manifest.name}
       sandbox="allow-scripts"
       referrerPolicy="no-referrer"
       src={entryUrl(manifest.id, file)}

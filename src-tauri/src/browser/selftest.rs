@@ -673,6 +673,30 @@ fn extension_checks(app: &AppHandle, report: &mut Report, port: u16) {
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.eval("document.getElementById('slate-probe-frame-script-finder')?.remove()");
     }
+
+    // The real Sync extension: its background page starts against the real blocks and says
+    // what it has, with no device and no Intiface here.
+    let Ok(bytes) = fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("../extensions/dist/sync.slate")) else {
+        report.info("Sync", "not built here (extensions/dist), so not started");
+        return;
+    };
+    let installed = extensions::read_package(&bytes)
+        .map_err(|e| e.to_string())
+        .and_then(|package| state.with_session(|session| Ok(extensions::install(session.db(), &package, "file", 1)?)).map_err(|e| e.to_string()));
+    report.check("Sync installs from its built package", installed.is_ok(), format!("{:?}", installed.as_ref().err()));
+    crate::library::NOTES.lock().unwrap_or_else(|p| p.into_inner()).clear();
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.eval(&host_in("sync", "background.html", "status", "shown"));
+    }
+    wait_for(20, || answered().is_some());
+    let answer = answered().unwrap_or_default();
+    let calls: Vec<String> = crate::library::NOTES.lock().unwrap_or_else(|p| p.into_inner()).iter().filter(|n| n.starts_with("probe: call ")).cloned().collect();
+    report.check("Sync starts in its frame and says what it has", answer.contains(r#""bluetooth""#) && !answer.contains(r#""error":"not_offered""#), format!("{answer}; it asked {calls:?}"));
+    crate::extensions::stop(app, "sync");
+    let _ = state.with_session(|session| Ok(extensions::remove(session.db(), "sync")?));
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.eval("document.getElementById('slate-probe-home-sync')?.remove()");
+    }
 }
 
 /// How well a background page keeps time: the loop a device-driving extension would run,

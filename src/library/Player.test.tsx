@@ -4,6 +4,7 @@ import { beforeEach, expect, test, vi } from "vitest";
 import Player from "./Player";
 import { libraryApi, type Video } from "./api";
 import { hapticsApi } from "../haptics/api";
+import { extensionsApi, type Installed } from "../extensions/api";
 
 vi.mock("./api", async () => {
   const actual = await vi.importActual<typeof import("./api")>("./api");
@@ -32,7 +33,13 @@ vi.mock("../haptics/api", () => ({
   },
 }));
 
+vi.mock("../extensions/api", async () => {
+  const actual = await vi.importActual<typeof import("../extensions/api")>("../extensions/api");
+  return { ...actual, extensionsApi: { call: vi.fn(), playerClock: vi.fn() } };
+});
+
 const mocked = vi.mocked(libraryApi);
+const extensions = vi.mocked(extensionsApi);
 const haptics = vi.mocked(hapticsApi);
 
 const video = (id: number, title: string): Video => ({
@@ -54,6 +61,7 @@ beforeEach(() => {
   haptics.load.mockResolvedValue(false);
   haptics.scripts.mockResolvedValue([]);
   haptics.clock.mockResolvedValue();
+  extensions.playerClock.mockResolvedValue();
   haptics.detach.mockResolvedValue();
   haptics.makeStatus.mockResolvedValue(null);
   haptics.suggest.mockResolvedValue(null);
@@ -247,4 +255,38 @@ test("trying another area goes back to marking, and cancel closes the strip", as
   expect(screen.getByRole("button", { name: "Make" })).toBeInTheDocument();
   await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
   expect(screen.queryByRole("region", { name: "Make a script" })).not.toBeInTheDocument();
+});
+
+function withStrip(id: string, name: string, enabled = true): Installed {
+  return {
+    manifest: { manifest: 1, id, name, version: "1", description: "", permissions: [], needs: [], provides: [], entries: { player: { file: "player.html", on: "desktop" } } },
+    enabled,
+    source: "file",
+    sha256: id.padEnd(64, "0"),
+    installed_at: 1,
+  };
+}
+
+test("extensions are told where the video is, script or not, and that the player closed", async () => {
+  const { unmount } = render(<Player queue={[1, 2]} index={0} onIndex={() => {}} onClose={() => {}} onOpenPage={() => {}} />);
+  await screen.findByRole("heading", { name: "First" });
+  const player = screen.getByLabelText("First") as HTMLVideoElement;
+  player.currentTime = 2.5;
+  fireEvent.seeked(player);
+  expect(haptics.clock).not.toHaveBeenCalled();
+  expect(extensions.playerClock).toHaveBeenLastCalledWith({ video: 1, title: "First", timeMs: 2500, playing: false, rate: 1 });
+  unmount();
+  expect(extensions.playerClock).toHaveBeenLastCalledWith({ video: null, title: "", timeMs: 0, playing: false, rate: 1 });
+});
+
+test("a running extension with a strip for the player has it under the video's own sync row", async () => {
+  const all = [withStrip("sync", "Sync"), withStrip("off", "Off", false)];
+  render(<Player queue={[1]} index={0} onIndex={() => {}} onClose={() => {}} onOpenPage={() => {}} extensions={all} />);
+  await screen.findByRole("heading", { name: "First" });
+  const strip = screen.getByTitle("Sync");
+  expect(strip).toHaveAttribute("src", "http://ext.localhost/sync/player.html");
+  expect(strip).toHaveClass("extension-frame", "player");
+  const row = document.querySelector(".sync-row")!;
+  expect(row.compareDocumentPosition(strip) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(screen.queryByTitle("Off")).toBeNull();
 });

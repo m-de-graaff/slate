@@ -601,6 +601,14 @@ button.small.danger { color: var(--danger); }
 }
 .extension-frame { display: block; width: 100%; height: 100%; border: 0; background: var(--bg); color-scheme: dark; }
 .extension-frame.fit { height: 240px; margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--border); background: transparent; }
+/* An extension's bar under the toolbar, where the sync bar goes: as tall as its page says,
+   but never so tall that it takes the page away. */
+.extension-frame.bar { flex: none; box-sizing: content-box; height: 40px; max-height: 200px; border-bottom: 1px solid var(--border); background: transparent; }
+/* An extension's strip in the player, under the sync row. */
+.extension-frame.player { height: 44px; max-height: 480px; margin-top: 14px; border-radius: var(--radius-lg); box-shadow: 0 0 0 1px var(--border); background: transparent; }
+.toolbar .extension { position: relative; }
+.toolbar .extension.on { background: var(--active); color: var(--accent); }
+.toolbar .extension .dot { position: absolute; top: 3px; right: 3px; width: 7px; height: 7px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 0 2px var(--bg); }
 /* Background pages must be laid out and inside the window, though nothing of them shows: the
    engine gives a frame that is not one timer tick a second and lets it wait seconds for a
    message, and a device cannot be driven like that. The self-test measures this. */

@@ -40,6 +40,9 @@ export function entryUrl(id: string, file: string): string {
   return `${EXT_ORIGIN}/${id}/${file}`;
 }
 
+/** Where the player's video is; `video` is null, with an empty title, once the player has closed. */
+export type PlayerClock = { video: number | null; title: string; timeMs: number; playing: boolean; rate: number };
+
 export const extensionsApi = {
   list: () => invoke<Installed[]>("extensions_list"),
   /** Reads a `.slate` file without installing anything. */
@@ -50,6 +53,8 @@ export const extensionsApi = {
   setEnabled: (id: string, enabled: boolean) => invoke<Installed[]>("extension_set_enabled", { id, enabled }),
   /** What a page of extension `id` asked for; checked against its permissions by the backend. */
   call: (id: string, method: string, args: unknown) => invoke<unknown>("extension_call", { id, method, args }),
+  /** Tells the app where the player's video is, for extensions that follow videos. */
+  playerClock: (clock: PlayerClock) => invoke<void>("extension_player_clock", clock),
 };
 
 const MESSAGES: Record<string, string> = {

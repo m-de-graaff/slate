@@ -13,8 +13,8 @@ import Player from "../library/Player";
 import Settings, { type SettingsPage } from "./Settings";
 import { extensionsApi, type Installed } from "../extensions/api";
 import ExtensionFrame from "../extensions/ExtensionFrame";
-import ExtensionRuntime, { runsHere } from "../extensions/ExtensionRuntime";
-import { onExtensionTab } from "../extensions/host";
+import ExtensionRuntime, { runsHere, useExtensionUi } from "../extensions/ExtensionRuntime";
+import { extensionHost, onExtensionTab } from "../extensions/host";
 import { hapticsApi, type TabSync } from "../haptics/api";
 import SyncBar from "../haptics/SyncBar";
 
@@ -128,6 +128,24 @@ export default function Browser({ profile, onProfileChange, onLocked }: Props) {
   useEffect(() => {
     if (view.startsWith("ext:") && shownExtension === null) setView("page");
   }, [view, shownExtension]);
+
+  // Extensions with a bar: a toolbar button each, and under the toolbar the bar of the one
+  // that is open. The bar sits where the built-in sync bar does, above the page area, so the
+  // page area shrinks and the native tab laid over it moves down by the bar's height.
+  const extensionUi = useExtensionUi();
+  const withBar = extensions.filter((e) => runsHere(e, "bar"));
+  const barExtension = withBar.find((e) => e.manifest.id === extensionUi.bar) ?? null;
+  // One bar at a time: an extension's takes the place of the built-in one. The other way
+  // round is where the built-in one is opened.
+  useEffect(() => {
+    if (extensionUi.bar !== null) setSyncOpen(false);
+  }, [extensionUi.bar]);
+  // An extension that was removed or switched off while its bar was open, or a bar left open
+  // by the session before this one.
+  const barGone = extensionUi.bar !== null && barExtension === null;
+  useEffect(() => {
+    if (barGone) extensionHost.setBar(null);
+  }, [barGone]);
 
   function focusAddress(tab: number | null = null) {
     setView("page");
@@ -313,12 +331,22 @@ export default function Browser({ profile, onProfileChange, onLocked }: Props) {
           onSync={() => {
             setView("page");
             setSyncOpen((open) => view !== "page" || !open);
+            extensionHost.setBar(null);
           }}
           syncOpen={syncOpen && view === "page"}
           syncing={sync?.following ?? false}
           marked={sync?.marked ?? 0}
+          extensions={withBar.map(({ manifest }) => ({
+            manifest,
+            active: extensionUi.buttons[manifest.id]?.active ?? false,
+            dot: extensionUi.buttons[manifest.id]?.dot ?? false,
+            title: extensionUi.buttons[manifest.id]?.title ?? "",
+            open: barExtension?.manifest.id === manifest.id,
+          }))}
+          onExtension={(id) => extensionHost.setBar(extensionUi.bar === id ? null : id)}
         />
         )}
+        {barExtension && view === "page" && <ExtensionFrame key={barExtension.manifest.id} extension={barExtension} entry="bar" fit />}
         {syncOpen && view === "page" && activeId !== null && (
           <SyncBar
             tab={activeId}
@@ -363,6 +391,7 @@ export default function Browser({ profile, onProfileChange, onLocked }: Props) {
               queue={playing.queue}
               index={playing.index}
               onIndex={(index) => setPlaying((current) => ({ ...current, index }))}
+              extensions={extensions}
               onClose={() => setView("library")}
               onOpenPage={(url) => {
                 setView("page");

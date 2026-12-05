@@ -229,6 +229,18 @@ among them. Not ported yet, because they test what later stages bring: which tab
 (2 tests, with the background page) and the connection to Intiface (2 tests, with the
 socket). Nothing in the app uses the TypeScript yet; the built-in driver still runs.
 
+Stages 2 to 4 are built (2026-12-05), by five sessions working at once against a contract
+committed first (`extensions/api/slate.d.ts`, the SDK, a stub per block): the blocks in
+`src-tauri/src/extensions/{bluetooth,video,socket,files,stored}.rs`, the toolbar button, bar
+and player strip in the app's window, and the extension in `extensions/sync` (131 tests).
+The self-test installs the built `sync.slate` and its background page answers from its
+frame. **Not done:** nothing has driven a real device; the built-in driver is still there
+and still the one in use; and `extensions/sync/PARITY.md` lists what the extension cannot
+do yet because the API lacks it: following a video in a tab behind, opening a found
+script's page or a sign-in, taking a script downloaded in a tab, opening its own settings
+from the bar, attaching a kept script to any library video, stopping a scan, a stop packet
+on lock, and telling an ephemeral session apart. The built-in prefs are not carried over.
+
 ## Risks
 
 - **The building-block list grows until plain Slate is the old app again.** The rule under

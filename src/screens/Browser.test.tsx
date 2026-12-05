@@ -4,6 +4,8 @@ import { beforeEach, expect, test, vi } from "vitest";
 import Browser from "./Browser";
 import { api } from "../api";
 import { browserApi, type TabsSnapshot } from "../browser/api";
+import { extensionsApi, type Installed } from "../extensions/api";
+import { extensionHost } from "../extensions/host";
 
 let tabsHandler: ((snapshot: TabsSnapshot) => void) | undefined;
 let focusHandler: (() => void) | undefined;
@@ -79,6 +81,14 @@ vi.mock("../sync/api", async () => {
   };
 });
 
+vi.mock("../extensions/api", async () => {
+  const actual = await vi.importActual<typeof import("../extensions/api")>("../extensions/api");
+  return { ...actual, extensionsApi: { list: vi.fn(), call: vi.fn(), playerClock: vi.fn() } };
+});
+
+// The built-in bar has its own tests; here only its place matters.
+vi.mock("../haptics/SyncBar", () => ({ default: () => <div role="region" aria-label="Device sync bar" /> }));
+
 vi.mock("../api", async () => {
   const actual = await vi.importActual<typeof import("../api")>("../api");
   return { ...actual, api: { lock: vi.fn(), getSettings: vi.fn(), setSearchEngine: vi.fn() } };
@@ -86,6 +96,27 @@ vi.mock("../api", async () => {
 
 const mockedBrowser = vi.mocked(browserApi);
 const mockedApi = vi.mocked(api);
+const mockedExtensions = vi.mocked(extensionsApi);
+
+function withBar(id: string, name: string): Installed {
+  return {
+    manifest: {
+      manifest: 1,
+      id,
+      name,
+      version: "1",
+      description: "",
+      permissions: [],
+      needs: [],
+      provides: [],
+      entries: { background: { file: "background.html", on: "desktop" }, bar: { file: "bar.html", on: "desktop" } },
+    },
+    enabled: true,
+    source: "file",
+    sha256: id.padEnd(64, "0"),
+    installed_at: 1,
+  };
+}
 const profile = { id: "a".repeat(32), name: "Notes", ephemeral: false };
 
 const oneTab: TabsSnapshot = {
@@ -132,6 +163,8 @@ beforeEach(() => {
   mockedBrowser.blockingStatus.mockResolvedValue({ ready: true, fetched_at: null });
   mockedBrowser.networkStatus.mockResolvedValue({ dns: "cloudflare", refused_service: 0, refused_filter: 0 });
   mockedApi.lock.mockResolvedValue();
+  mockedExtensions.list.mockResolvedValue([]);
+  extensionHost.setBar(null);
   mockedApi.getSettings.mockResolvedValue({
     panic_hotkey: "Ctrl+Shift+F12",
     idle_lock_secs: 300,
@@ -342,4 +375,80 @@ test("the bookmark button adds the page, and the start page lists and opens book
   act(() => tabsHandler?.(blankTab));
   await userEvent.click(await screen.findByRole("button", { name: "Example, example.com" }));
   expect(mockedBrowser.navigate).toHaveBeenCalledWith(blankTab.active, "https://example.com/");
+});
+
+test("an extension's toolbar button opens its bar under the toolbar, and closes it again", async () => {
+  mockedBrowser.restore.mockResolvedValue(oneTab);
+  mockedExtensions.list.mockResolvedValue([withBar("sync", "Sync"), { ...withBar("off", "Off"), enabled: false }]);
+  renderBrowser();
+  const button = await screen.findByRole("button", { name: "Sync" });
+  expect(screen.queryByRole("button", { name: "Off" })).toBeNull();
+  expect(screen.queryByTitle("Sync bar")).toBeNull();
+
+  await userEvent.click(button);
+  const bar = screen.getByTitle("Sync bar");
+  expect(bar).toHaveAttribute("src", "http://ext.localhost/sync/bar.html");
+  expect(bar).toHaveAttribute("sandbox", "allow-scripts");
+  expect(button).toHaveAttribute("aria-expanded", "true");
+  // Above the page area, so the native tab laid over that area moves down with it.
+  const page = document.querySelector(".page-area")!;
+  expect(bar.compareDocumentPosition(page) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(page.contains(bar)).toBe(false);
+
+  await userEvent.click(button);
+  expect(screen.queryByTitle("Sync bar")).toBeNull();
+  expect(button).toHaveAttribute("aria-expanded", "false");
+});
+
+test("one bar shows at a time: another extension's, or the built-in sync bar, takes its place", async () => {
+  mockedBrowser.restore.mockResolvedValue(oneTab);
+  mockedExtensions.list.mockResolvedValue([withBar("sync", "Sync"), withBar("notes", "Notes")]);
+  renderBrowser();
+  await userEvent.click(await screen.findByRole("button", { name: "Sync" }));
+  expect(screen.getByTitle("Sync bar")).toBeInTheDocument();
+
+  await userEvent.click(screen.getByRole("button", { name: "Notes" }));
+  expect(screen.queryByTitle("Sync bar")).toBeNull();
+  expect(screen.getByTitle("Notes bar")).toBeInTheDocument();
+
+  await userEvent.click(screen.getByRole("button", { name: /^Device sync/ }));
+  expect(screen.getByRole("region", { name: "Device sync bar" })).toBeInTheDocument();
+  expect(screen.queryByTitle("Notes bar")).toBeNull();
+
+  await userEvent.click(screen.getByRole("button", { name: "Sync" }));
+  expect(screen.getByTitle("Sync bar")).toBeInTheDocument();
+  expect(screen.queryByRole("region", { name: "Device sync bar" })).toBeNull();
+});
+
+test("an extension's page lights its button, marks it with a dot and opens its own bar", async () => {
+  mockedBrowser.restore.mockResolvedValue(oneTab);
+  mockedExtensions.list.mockResolvedValue([withBar("sync", "Sync")]);
+  renderBrowser();
+  const button = await screen.findByRole("button", { name: "Sync" });
+  const background = screen.getByTitle("Sync, running") as HTMLIFrameElement;
+  const say = (call: number, method: string, args: unknown) =>
+    act(async () => extensionHost.handle({ source: background.contentWindow, data: { slate: 1, call, method, args } }));
+
+  await say(1, "ui.button", { active: true, dot: true, title: "Following" });
+  expect(button).toHaveClass("on");
+  expect(button).toHaveAttribute("title", "Following");
+  expect(button.querySelector(".dot")).not.toBeNull();
+
+  await say(2, "ui.bar", { open: true });
+  expect(screen.getByTitle("Sync bar")).toBeInTheDocument();
+  await say(3, "ui.bar", { open: false });
+  expect(screen.queryByTitle("Sync bar")).toBeNull();
+});
+
+test("a bar is gone with its extension, and only shows over the page", async () => {
+  mockedBrowser.restore.mockResolvedValue(oneTab);
+  mockedExtensions.list.mockResolvedValue([withBar("sync", "Sync")]);
+  renderBrowser();
+  await userEvent.click(await screen.findByRole("button", { name: "Sync" }));
+  expect(screen.getByTitle("Sync bar")).toBeInTheDocument();
+
+  await userEvent.click(screen.getByRole("button", { name: "Settings" }));
+  expect(screen.queryByTitle("Sync bar")).toBeNull();
+  await userEvent.click(screen.getByRole("button", { name: "Example" }));
+  expect(screen.getByTitle("Sync bar")).toBeInTheDocument();
 });
