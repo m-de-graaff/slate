@@ -729,15 +729,44 @@ async fn announce(peripheral: &Peripheral, heard: Instant, tell: &Tell) {
     }
 }
 
-/// Connects to `peripheral` and finds where it takes its commands.
+/// How often a connection is tried before it is given up on, and the wait between tries.
+const JOIN_TRIES: u32 = 4;
+const JOIN_AGAIN: Duration = Duration::from_millis(700);
+
+/// Connects to `peripheral` and finds where it takes its commands. On Windows the first
+/// connection to a device often drops before its services are read ("Not connected"), and the
+/// next one holds, so it is tried a few times.
 async fn join(peripheral: &Peripheral, link: &Link) -> Result<Characteristic, String> {
+    let mut failed = String::new();
+    for attempt in 0..JOIN_TRIES {
+        if attempt > 0 {
+            let _ = peripheral.disconnect().await;
+            tokio::time::sleep(JOIN_AGAIN).await;
+        }
+        match join_once(peripheral, link).await {
+            Ok(tx) => return Ok(tx),
+            // The device answered and is something else: asking again changes nothing.
+            Err(Refused::NotIt) => return Err("it is not the device it seemed to be".into()),
+            Err(Refused::Bluetooth(what)) => failed = what,
+        }
+    }
+    Err(failed)
+}
+
+enum Refused {
+    Bluetooth(String),
+    NotIt,
+}
+
+async fn join_once(peripheral: &Peripheral, link: &Link) -> Result<Characteristic, Refused> {
+    let bluetooth = |e: btleplug::Error| Refused::Bluetooth(e.to_string());
     // Connected still when its extension connects again: the connection is kept.
     if !peripheral.is_connected().await.unwrap_or(false) {
-        peripheral.connect().await.map_err(|e| e.to_string())?;
+        peripheral.connect().await.map_err(bluetooth)?;
     }
-    peripheral.discover_services().await.map_err(|e| e.to_string())?;
+    peripheral.discover_services().await.map_err(bluetooth)?;
     let find = |uuid| peripheral.characteristics().into_iter().find(|c: &Characteristic| c.service_uuid == link.service && c.uuid == uuid);
-    let tx = find(link.tx).ok_or("it is not the device it seemed to be")?;
+    let tx = find(link.tx).ok_or(Refused::NotIt)?;
     if let Some(rx) = link.rx.and_then(find) {
         // A device that will not be listened to is still driven.
         let _ = peripheral.subscribe(&rx).await;
