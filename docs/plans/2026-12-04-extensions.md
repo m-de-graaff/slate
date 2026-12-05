@@ -223,6 +223,12 @@ Each leaves the app working; the Rust code goes only in the last.
    running app with a device; then `haptics/` goes, except what Page badges and Script
    Maker still use until step 5 of the main list.
 
+Stage 1 is done (2026-12-05): `extensions/sync/src` holds `script.ts`, `plan.ts`,
+`protocol.ts` and `intiface.ts` with 29 tests, every one of the Rust tests of that logic
+among them. Not ported yet, because they test what later stages bring: which tab is followed
+(2 tests, with the background page) and the connection to Intiface (2 tests, with the
+socket). Nothing in the app uses the TypeScript yet; the built-in driver still runs.
+
 ## Risks
 
 - **The building-block list grows until plain Slate is the old app again.** The rule under
