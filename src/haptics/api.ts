@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { scriptProviders } from "../extensions/scripts";
 
 /** A device Slate can drive: over its own Bluetooth, or one Intiface has connected. */
 export type HapticDevice = {
@@ -26,6 +27,12 @@ export type Found = { site: string; title: string; url: string; actions: number;
 
 /** Whether looking online is on, and whether EroScripts is searched (the user is signed in to it). */
 export type OnlineStatus = { on: boolean; eroscripts: boolean; note: string | null };
+
+type Target = { video: number } | { tab: number };
+
+function targetArgs(target: Target): { video: number | null; tab: number | null } {
+  return { video: "video" in target ? target.video : null, tab: "tab" in target ? target.tab : null };
+}
 
 /** A script in the user's own folder whose name fits a video. */
 export type Suggestion = { path: string; name: string; score: number };
@@ -110,9 +117,23 @@ export const hapticsApi = {
   tabAttach: (tab: number, name: string, text: string) => invoke<TabSync>("haptics_tab_attach", { tab, name, text }),
   tabOnly: (tab: number, only: boolean) => invoke<TabSync>("haptics_tab_only", { tab, only }),
   tabDetach: (tab: number) => invoke<TabSync>("haptics_tab_detach", { tab }),
-  /** Scripts online for a library video or a tab's page; empty unless looking online is on. */
-  lookup: (target: { video: number } | { tab: number }) =>
-    invoke<Found[]>("script_lookup", { video: "video" in target ? target.video : null, tab: "tab" in target ? target.tab : null }),
+  /**
+   * Scripts online for a library video or a tab's page, from the extensions that find scripts
+   * (Script Finder); empty if none is running.
+   */
+  lookup: async (target: Target): Promise<Found[]> => {
+    if (!scriptProviders.available()) return [];
+    const { title, page } = await invoke<{ title: string | null; page: string | null }>("script_target", targetArgs(target));
+    if (!title) return [];
+    return scriptProviders.find(title, page);
+  },
+  /** What the extensions that find scripts can reach: `on` if one is running. */
+  finderStatus: async (): Promise<OnlineStatus> => {
+    if (!scriptProviders.available()) return { on: false, eroscripts: false, note: null };
+    const eroscripts = (await scriptProviders.sites()).find((site) => site.name === "EroScripts");
+    return { on: true, eroscripts: eroscripts?.ready ?? false, note: eroscripts?.note ?? null };
+  },
+  /** Looking the videos on a page up online, for marks: on or off, and EroScripts' sign-in. */
   onlineStatus: () => invoke<OnlineStatus>("script_online_status"),
   /** Saves the page's script as a file in the Downloads folder; its path, or null if none. */
   exportScript: (tab: number) => invoke<string | null>("script_export", { tab }),
@@ -121,10 +142,14 @@ export const hapticsApi = {
   deleteKept: (id: number) => invoke<void>("script_kept_delete", { id }),
   attachKept: (id: number, video: number) => invoke<boolean>("script_kept_attach", { id, video }),
   exportKept: (id: number) => invoke<string | null>("script_kept_export", { id }),
-  /** Fetches an EroScripts match's script with the user's sign-in and attaches it. False if it
-   * could not (then `openFound` shows the topic instead). */
-  applyFound: (url: string, target: { video: number } | { tab: number }) =>
-    invoke<boolean>("script_apply_found", { url, video: "video" in target ? target.video : null, tab: "tab" in target ? target.tab : null }),
+  /** Has the extension that found `url` fetch its script, and attaches it. False if it could
+   * not (then `openFound` shows the page instead). */
+  applyFound: async (url: string, target: Target): Promise<boolean> => {
+    const { title } = await invoke<{ title: string | null; page: string | null }>("script_target", targetArgs(target));
+    const script = await scriptProviders.fetch(url, title ?? "");
+    if (!script) return false;
+    return invoke<boolean>("script_attach_fetched", { ...targetArgs(target), name: script.name, text: script.text });
+  },
   /** Opens `url` in a tab; the next script downloaded there is attached to the target. */
   openFound: (url: string, target: { video: number } | { tab: number }) =>
     invoke<number>("script_open_found", { url, video: "video" in target ? target.video : null, tab: "tab" in target ? target.tab : null }),

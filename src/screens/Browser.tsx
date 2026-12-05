@@ -10,7 +10,11 @@ import Downloads from "../capture/Downloads";
 import Library from "../library/Library";
 import History from "../browser/History";
 import Player from "../library/Player";
-import Settings from "./Settings";
+import Settings, { type SettingsPage } from "./Settings";
+import { extensionsApi, type Installed } from "../extensions/api";
+import ExtensionFrame from "../extensions/ExtensionFrame";
+import ExtensionRuntime, { runsHere, useExtensionUi } from "../extensions/ExtensionRuntime";
+import { extensionHost, onExtensionSettings, onExtensionTab } from "../extensions/host";
 import { hapticsApi, type TabSync } from "../haptics/api";
 import SyncBar from "../haptics/SyncBar";
 
@@ -20,9 +24,9 @@ type Props = {
   onLocked: () => void;
 };
 
-type View = "page" | "settings" | "downloads" | "library" | "player" | "history";
+type View = "page" | "settings" | "downloads" | "library" | "player" | "history" | `ext:${string}`;
 
-const VIEW_TITLES: Record<Exclude<View, "page">, string> = {
+const VIEW_TITLES: Record<string, string> = {
   settings: "Settings",
   downloads: "Downloads",
   library: "Library",
@@ -34,6 +38,10 @@ export default function Browser({ profile, onProfileChange, onLocked }: Props) {
   const [snapshot, setSnapshot] = useState<TabsSnapshot>({ tabs: [], active: null, sites_off: [], held: [] });
   const [view, setView] = useState<View>("page");
   const [collapsed, setCollapsed] = useState(false);
+  const [extensions, setExtensions] = useState<Installed[]>([]);
+  const [settingsPage, setSettingsPage] = useState<SettingsPage>("profile");
+  // An extension whose page asked for its settings; `n` tells one asking from the next.
+  const [settingsExtension, setSettingsExtension] = useState<{ id: string; n: number } | null>(null);
   const [bookmarks, setBookmarks] = useState<Bookmark[]>([]);
   const [jobs, setJobs] = useState<JobInfo[]>([]);
   const [tools, setTools] = useState<ToolsStatus | null>(null);
@@ -92,9 +100,64 @@ export default function Browser({ profile, onProfileChange, onLocked }: Props) {
   })();
 
   /** Opens an app section, or goes back to the page if it is already open. */
-  function toggle(section: "settings" | "downloads" | "library" | "history") {
+  function toggle(section: "settings" | "downloads" | "library" | "history" | `ext:${string}`) {
+    if (section === "settings") setSettingsPage("profile");
+    setSettingsExtension(null);
     setView((current) => (current === section || (section === "library" && current === "player") ? "page" : section));
   }
+
+  /** Opens Settings where extensions are managed, or goes back to the page from there. */
+  function toggleExtensions() {
+    setView((current) => (current === "settings" && settingsPage === "extensions" ? "page" : "settings"));
+    setSettingsPage("extensions");
+    setSettingsExtension(null);
+  }
+
+  // The profile's extensions: their background pages run for as long as this screen is up.
+  useEffect(() => {
+    let cancelled = false;
+    void extensionsApi
+      .list()
+      .then((all) => !cancelled && setExtensions(all))
+      .catch(() => {});
+    const stop = onExtensionTab(() => setView("page"));
+    // From its bar or its strip in the player: Settings takes the place of whatever is showing,
+    // the player too, since Settings cannot be shown over it.
+    const stopSettings = onExtensionSettings((id) => {
+      setSettingsPage("extensions");
+      setSettingsExtension((asked) => ({ id, n: (asked?.n ?? 0) + 1 }));
+      setView("settings");
+    });
+    return () => {
+      cancelled = true;
+      stop();
+      stopSettings();
+    };
+  }, []);
+
+  const shownExtension = view.startsWith("ext:") ? (extensions.find((e) => `ext:${e.manifest.id}` === view && runsHere(e, "view")) ?? null) : null;
+  // An extension that was removed or switched off while its view was open.
+  useEffect(() => {
+    if (view.startsWith("ext:") && shownExtension === null) setView("page");
+  }, [view, shownExtension]);
+
+  // Extensions with a bar: a toolbar button each, and under the toolbar the bar of the one
+  // that is open. The bar sits where the built-in sync bar does, above the page area, so the
+  // page area shrinks and the native tab laid over it moves down by the bar's height.
+  const extensionUi = useExtensionUi();
+  const withBar = extensions.filter((e) => runsHere(e, "bar"));
+  const barExtension = withBar.find((e) => e.manifest.id === extensionUi.bar) ?? null;
+  // One bar at a time: an extension's takes the place of the built-in one. The other way
+  // round is where the built-in one is opened.
+  useEffect(() => {
+    if (extensionUi.bar !== null) setSyncOpen(false);
+  }, [extensionUi.bar]);
+  // An extension that was removed or switched off while its bar was open, or a bar left open
+  // by the session before this one.
+  const barGone = extensionUi.bar !== null && barExtension === null;
+  useEffect(() => {
+    if (barGone) extensionHost.setBar(null);
+  }, [barGone]);
 
   function focusAddress(tab: number | null = null) {
     setView("page");
@@ -254,12 +317,16 @@ export default function Browser({ profile, onProfileChange, onLocked }: Props) {
         onLibrary={() => toggle("library")}
         onHistory={() => toggle("history")}
         onBrowse={() => setView("page")}
-        section={view === "page" ? null : view === "player" ? "library" : view}
+        section={view === "page" ? null : view === "player" ? "library" : view === "settings" && settingsPage === "extensions" ? "extensions" : view}
+        extensions={extensions.filter((e) => runsHere(e, "view")).map((e) => e.manifest)}
+        onExtension={(id) => toggle(`ext:${id}`)}
+        onExtensions={toggleExtensions}
       />
+      <ExtensionRuntime extensions={extensions} />
       <div className="browser-main">
         {view !== "page" ? (
           <ViewHeader
-            title={VIEW_TITLES[view]}
+            title={shownExtension?.manifest.name ?? VIEW_TITLES[view] ?? ""}
             tabTitle={activeTab?.title || activeTab?.site || ""}
             onBack={() => setView("page")}
           />
@@ -276,12 +343,22 @@ export default function Browser({ profile, onProfileChange, onLocked }: Props) {
           onSync={() => {
             setView("page");
             setSyncOpen((open) => view !== "page" || !open);
+            extensionHost.setBar(null);
           }}
           syncOpen={syncOpen && view === "page"}
           syncing={sync?.following ?? false}
           marked={sync?.marked ?? 0}
+          extensions={withBar.map(({ manifest }) => ({
+            manifest,
+            active: extensionUi.buttons[manifest.id]?.active ?? false,
+            dot: extensionUi.buttons[manifest.id]?.dot ?? false,
+            title: extensionUi.buttons[manifest.id]?.title ?? "",
+            open: barExtension?.manifest.id === manifest.id,
+          }))}
+          onExtension={(id) => extensionHost.setBar(extensionUi.bar === id ? null : id)}
         />
         )}
+        {barExtension && view === "page" && <ExtensionFrame key={barExtension.manifest.id} extension={barExtension} entry="bar" fit />}
         {syncOpen && view === "page" && activeId !== null && (
           <SyncBar
             tab={activeId}
@@ -295,12 +372,19 @@ export default function Browser({ profile, onProfileChange, onLocked }: Props) {
         <div className="page-area" ref={pageRef}>
           {view === "settings" && (
             <Settings
+              // Asked for by an extension, Settings starts over at that extension, wherever in
+              // Settings the user had gone.
+              key={`${settingsPage}:${settingsExtension?.n ?? 0}`}
               profile={profile}
               onProfileChange={onProfileChange}
               onLocked={onLocked}
               tools={tools}
+              initial={settingsPage}
+              onExtensionsChange={setExtensions}
+              showExtension={settingsExtension}
             />
           )}
+          {shownExtension && <ExtensionFrame extension={shownExtension} entry="view" />}
           {view === "history" && (
             <History
               onOpen={(url) => {
@@ -322,6 +406,7 @@ export default function Browser({ profile, onProfileChange, onLocked }: Props) {
               queue={playing.queue}
               index={playing.index}
               onIndex={(index) => setPlaying((current) => ({ ...current, index }))}
+              extensions={extensions}
               onClose={() => setView("library")}
               onOpenPage={(url) => {
                 setView("page");

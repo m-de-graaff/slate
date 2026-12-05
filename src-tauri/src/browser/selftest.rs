@@ -532,6 +532,7 @@ fn capture_checks(app: &AppHandle, report: &mut Report, port: u16) {
         format!("{said:?}"),
     );
 
+    extension_checks(app, report, port);
     phone_checks(app, report, clip);
 
     // Locking in the middle of a download.
@@ -552,6 +553,225 @@ fn capture_checks(app: &AppHandle, report: &mut Report, port: u16) {
         let off = app.state::<crate::sync::Sharing>().port().is_none();
         report.check("locking switches phone access off", refused && off, format!("refused {refused}, off {off}"));
     }
+}
+
+/// An extension that tries every way out of its frame gets nowhere, and what it is allowed
+/// still works. The frame is the one the app makes (`sandbox="allow-scripts"` on a page of the
+/// `ext` scheme); its messages are passed on the way `src/extensions/host.ts` passes them.
+fn extension_checks(app: &AppHandle, report: &mut Report, port: u16) {
+    use slate_core::extensions;
+    const ID: &str = "slate-probe";
+    let manifest = serde_json::json!({
+        "manifest": 1, "id": ID, "name": "Probe", "version": "1.0.0",
+        "permissions": ["storage", "net:permitted.example"],
+        "entries": { "view": { "file": "probe.html", "on": "desktop" } }
+    })
+    .to_string();
+    let probe = include_str!("../extensions/probe.js").replace("__PORT__", &port.to_string());
+    let page = r#"<!doctype html><meta charset="utf-8"><script src="/_slate/sdk.js"></script><script src="probe.js"></script>"#;
+    let package = extensions::pack(&[("manifest.json", manifest.as_bytes()), ("probe.html", page.as_bytes()), ("probe.js", probe.as_bytes())]);
+    let state = app.state::<AppState>();
+    let installed = extensions::read_package(&package)
+        .map_err(|e| e.to_string())
+        .and_then(|package| state.with_session(|session| Ok(extensions::install(session.db(), &package, "file", 1)?)).map_err(|e| e.to_string()));
+    report.check("an extension installs into the open profile", installed.is_ok(), format!("{:?}", installed.as_ref().err()));
+
+    let served = crate::extensions::serve::respond(app, "GET", &format!("/{ID}/probe.html"));
+    let policy = served.headers().get("content-security-policy").and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
+    report.check("its pages are served sandboxed by their own policy", served.status() == 200 && policy.starts_with("sandbox allow-scripts;"), &policy);
+
+    crate::library::NOTES.lock().unwrap_or_else(|p| p.into_inner()).clear();
+    let before = SEEN.lock().unwrap_or_else(|p| p.into_inner()).len();
+    let host_in = |id: &str, file: &str, ask: &str, kept: &str| include_str!("../extensions/probe-host.js").replace("__ID__", id).replace("__FILE__", file).replace("__ASK__", ask).replace("__KEPT__", kept);
+    let host = |id: &str, file: &str, ask: &str| host_in(id, file, ask, "");
+    let script = host(ID, "probe.html", "");
+    let ran = app.get_webview_window("main").map(|window| window.eval(&script).is_ok()).unwrap_or(false);
+    let read = |key: &str| state.with_session(|session| Ok(extensions::data_get(session.db(), ID, key)?)).ok().flatten();
+    let reported = wait_for(30, || read("report").is_some());
+    let said: std::collections::BTreeMap<String, String> = read("report").and_then(|json| serde_json::from_str(&json).ok()).unwrap_or_default();
+    let got = |key: &str| said.get(key).map(String::as_str).unwrap_or("(nothing)");
+    report.check("an extension's page runs and reports through the API", ran && reported && got("api_storage") == "yes", format!("{said:?}"));
+    report.check("its frame has no origin of its own", got("origin") == "null", got("origin"));
+
+    thread::sleep(Duration::from_millis(1500));
+    let notes = crate::library::NOTES.lock().unwrap_or_else(|p| p.into_inner()).clone();
+    report.info("the probe's frame", format!("{notes:?}"));
+    // Tauri puts its command object into every frame, this one too. What counts is that no
+    // command arrives: the frame's policy refuses the request Tauri would send, and Tauri
+    // refuses a caller that is not the app's own page. The probe tries the real object, with
+    // the real key it holds, and by hand; "ESCAPED" in a note would mean one got through.
+    report.check(
+        "it cannot reach the app's commands",
+        notes.iter().any(|n| n == "probe: page ready") && !notes.iter().any(|n| n.contains("ESCAPED")) && got("ipc_fetch").starts_with("threw") && got("ipc_internals") != "invoked",
+        format!("through Tauri's own object: {}; by request: {}; by message: {}", got("ipc_internals"), got("ipc_fetch"), got("ipc_post")),
+    );
+    report.check(
+        "it cannot reach the window around it",
+        ["parent_document", "parent_storage", "parent_internals"].iter().all(|k| got(k).starts_with("threw")) && got("popup") == "null",
+        format!("document {}, storage {}, internals {}, popup {}", got("parent_document"), got("parent_storage"), got("parent_internals"), got("popup")),
+    );
+    report.check(
+        "it keeps nothing outside its own encrypted storage",
+        got("own_storage").starts_with("threw") && (got("own_cookie").starts_with("threw") || got("own_cookie").is_empty()),
+        format!("localStorage {}, cookie {:?}", got("own_storage"), got("own_cookie")),
+    );
+    let leaked: Vec<String> = SEEN.lock().unwrap_or_else(|p| p.into_inner())[before..].iter().map(|(_, path, _, _)| path.clone()).filter(|path| path.contains("ext-leak")).collect();
+    report.check(
+        "it cannot reach the network on its own",
+        leaked.is_empty() && got("fetch_out").starts_with("threw") && got("image_out") == "refused" && got("socket_out") != "opened" && got("media_scheme").starts_with("threw"),
+        format!("arrived {leaked:?}; fetch {}, image {}, socket {}, beacon {}, media {}", got("fetch_out"), got("image_out"), got("socket_out"), got("beacon_out"), got("media_scheme")),
+    );
+    report.check(
+        "it runs only the scripts in its package",
+        got("eval").starts_with("threw") && got("inline_script") == "refused",
+        format!("eval {}, inline {}", got("eval"), got("inline_script")),
+    );
+    report.check(
+        "the API refuses what it has no permission for",
+        ["api_fetch_refused", "api_fetch_plain_http", "api_cookies_refused", "api_tab_refused", "api_unknown"].iter().all(|k| got(k).starts_with("threw")),
+        format!("fetch {}, http {}, cookies {}, tab {}, other extension {}", got("api_fetch_refused"), got("api_fetch_plain_http"), got("api_cookies_refused"), got("api_tab_refused"), got("api_unknown")),
+    );
+
+    // Switched off, nothing of it is served or answered; removed, nothing of it is left.
+    let _ = state.with_session(|session| Ok(extensions::set_enabled(session.db(), ID, false)?));
+    let off = crate::extensions::serve::respond(app, "GET", &format!("/{ID}/probe.html")).status();
+    report.check("an extension switched off is not served", off == 404, off);
+    let _ = state.with_session(|session| Ok(extensions::remove(session.db(), ID)?));
+    let left = state.with_session(|session| Ok(extensions::list(session.db())?)).map(|all| all.len()).unwrap_or(99);
+    report.check("a removed extension is gone", left == 0, left);
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.eval("document.getElementById('slate-probe-frame-slate-probe')?.remove()");
+    }
+
+    timing_checks(app, report, false, &|id, file| host_in(id, file, "", "hidden"));
+    timing_checks(app, report, true, &|id, file| host_in(id, file, "", "shown"));
+
+    // The real Script Finder, where the extensions folder is checked out and built: its
+    // background page starts in the same frame and answers what device sync asks it.
+    let built = Path::new(env!("CARGO_MANIFEST_DIR")).join("../extensions/dist/script-finder.slate");
+    let Ok(bytes) = fs::read(&built) else {
+        report.info("Script Finder", "not built here (extensions/dist), so not started");
+        return;
+    };
+    let installed = extensions::read_package(&bytes)
+        .map_err(|e| e.to_string())
+        .and_then(|package| state.with_session(|session| Ok(extensions::install(session.db(), &package, "file", 1)?)).map_err(|e| e.to_string()));
+    report.check("Script Finder installs from its built package", installed.is_ok(), format!("{:?}", installed.as_ref().err()));
+    crate::library::NOTES.lock().unwrap_or_else(|p| p.into_inner()).clear();
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.eval(&host("script-finder", "background.html", "scripts.status"));
+    }
+    let answered = || crate::library::NOTES.lock().unwrap_or_else(|p| p.into_inner()).iter().find(|n| n.starts_with("probe: answer ")).cloned();
+    wait_for(20, || answered().is_some());
+    let answer = answered().unwrap_or_default();
+    report.check(
+        "Script Finder starts in its frame and says what it can reach",
+        answer.contains(r#""name":"FapTap","ready":true"#) && answer.contains(r#""name":"EroScripts","ready":false"#),
+        &answer,
+    );
+    let _ = state.with_session(|session| Ok(extensions::remove(session.db(), "script-finder")?));
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.eval("document.getElementById('slate-probe-frame-script-finder')?.remove()");
+    }
+
+    // The real Sync extension: its background page starts against the real blocks and says
+    // what it has, with no device and no Intiface here.
+    let Ok(bytes) = fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("../extensions/dist/sync.slate")) else {
+        report.info("Sync", "not built here (extensions/dist), so not started");
+        return;
+    };
+    let installed = extensions::read_package(&bytes)
+        .map_err(|e| e.to_string())
+        .and_then(|package| state.with_session(|session| Ok(extensions::install(session.db(), &package, "file", 1)?)).map_err(|e| e.to_string()));
+    report.check("Sync installs from its built package", installed.is_ok(), format!("{:?}", installed.as_ref().err()));
+    crate::library::NOTES.lock().unwrap_or_else(|p| p.into_inner()).clear();
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.eval(&host_in("sync", "background.html", "status", "shown"));
+    }
+    wait_for(20, || answered().is_some());
+    let answer = answered().unwrap_or_default();
+    let calls: Vec<String> = crate::library::NOTES.lock().unwrap_or_else(|p| p.into_inner()).iter().filter(|n| n.starts_with("probe: call ")).cloned().collect();
+    report.check("Sync starts in its frame and says what it has", answer.contains(r#""bluetooth""#) && !answer.contains(r#""error":"not_offered""#), format!("{answer}; it asked {calls:?}"));
+    crate::extensions::stop(app, "sync");
+    let _ = state.with_session(|session| Ok(extensions::remove(session.db(), "sync")?));
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.eval("document.getElementById('slate-probe-home-sync')?.remove()");
+    }
+}
+
+/// How well a background page keeps time: the loop a device-driving extension would run,
+/// with the window as it is, minimized, and back. `shown` is how the app keeps such a page (a
+/// few pixels that are really on screen, underneath everything), and must keep time. The
+/// other way, a page in a part of the window that is not laid out, is only measured: the
+/// engine gives such a page one timer tick a second and lets it wait seconds for a message.
+fn timing_checks(app: &AppHandle, report: &mut Report, shown: bool, host: &dyn Fn(&str, &str) -> String) {
+    use slate_core::extensions;
+    const ID: &str = "slate-timing";
+    let manifest = serde_json::json!({
+        "manifest": 1, "id": ID, "name": "Timing", "version": "1.0.0", "permissions": ["storage"],
+        "entries": { "background": { "file": "timing.html", "on": "desktop" } }
+    })
+    .to_string();
+    let page = r#"<!doctype html><meta charset="utf-8"><script src="/_slate/sdk.js"></script><script src="timing.js"></script>"#;
+    let package = extensions::pack(&[("manifest.json", manifest.as_bytes()), ("timing.html", page.as_bytes()), ("timing.js", include_bytes!("../extensions/timing.js"))]);
+    let state = app.state::<AppState>();
+    let installed = extensions::read_package(&package).ok().and_then(|package| state.with_session(|session| Ok(extensions::install(session.db(), &package, "file", 1)?)).ok());
+    let Some(window) = app.get_webview_window("main") else { return };
+    let started = installed.is_some() && window.eval(host(ID, "timing.html")).is_ok();
+    // Minimizing locks the app unless that is switched off, and a locked app runs no extension.
+    let before = state.settings();
+    let _ = state.update_settings(crate::settings::Settings { lock_on_minimize: false, ..before.clone() });
+    let now = crate::extensions::host_ms;
+    thread::sleep(Duration::from_millis(1500));
+    let t0 = now();
+    thread::sleep(Duration::from_secs(3));
+    let _ = window.minimize();
+    let t1 = now();
+    thread::sleep(Duration::from_secs(3));
+    let _ = window.unminimize();
+    let t2 = now();
+    thread::sleep(Duration::from_secs(2));
+    let t3 = now();
+    let _ = state.update_settings(before);
+    let read = || state.with_session(|session| Ok(extensions::data_get(session.db(), ID, "timing")?)).ok().flatten();
+    wait_for(if shown { 10 } else { 3 }, || read().is_some());
+    // Each row: gap since the last tick, round trip, the app's clock on arrival, the page's clock.
+    let rows: Vec<[f64; 4]> = read().and_then(|json| serde_json::from_str(&json).ok()).unwrap_or_default();
+    let answered: Vec<[f64; 4]> = rows.iter().copied().filter(|r| r[2] >= 0.0).collect();
+    // The app's clock less the page's is a constant plus how long the call took to arrive.
+    let least = answered.iter().map(|r| r[2] - r[3]).fold(f64::INFINITY, f64::min);
+    let at = |values: &mut Vec<f64>, part: f64| {
+        values.sort_by(|a, b| a.total_cmp(b));
+        values.get(((values.len() as f64 - 1.0) * part).round() as usize).copied().unwrap_or(f64::NAN)
+    };
+    let mut kept_time = started;
+    let mut said = Vec::new();
+    for (name, from, to) in [("as it is", t0, t1), ("minimized", t1 + 500.0, t2), ("back", t2 + 500.0, t3)] {
+        let part: Vec<&[f64; 4]> = answered.iter().filter(|r| r[2] >= from && r[2] < to).collect();
+        let mut late: Vec<f64> = part.iter().map(|r| r[0] - 15.0).collect();
+        let mut reach: Vec<f64> = part.iter().map(|r| r[2] - r[3] - least).collect();
+        let due = (to - from) / 15.0;
+        // Nine ticks in ten, 19 in 20 of them within 10 ms, and 19 calls in 20 with the app within 10 ms.
+        kept_time &= part.len() as f64 > due * 0.9 && at(&mut late, 0.95) < 10.0 && at(&mut reach, 0.95) < 10.0;
+        said.push(format!(
+            "{name}: {} of {due:.0} ticks, late by {:.1} / {:.1} / {:.1} ms, reaching the app in {:.1} / {:.1} / {:.1} ms",
+            part.len(),
+            at(&mut late, 0.5),
+            at(&mut late, 0.95),
+            at(&mut late, 1.0),
+            at(&mut reach, 0.5),
+            at(&mut reach, 0.95),
+            at(&mut reach, 1.0),
+        ));
+    }
+    let said = format!("(middle / 19 in 20 / worst) {}", said.join("; "));
+    if shown {
+        report.check("a background page keeps time, with the window minimized too", kept_time, said);
+    } else {
+        report.info("a background page that is not laid out", if rows.is_empty() { "did not finish ten seconds of ticks in time".to_string() } else { said });
+    }
+    let _ = state.with_session(|session| Ok(extensions::remove(session.db(), ID)?));
+    let _ = window.eval(&format!("document.getElementById('slate-probe-home-{ID}')?.remove()"));
 }
 
 /// A phone pairs with the open profile over the network and streams a saved video.

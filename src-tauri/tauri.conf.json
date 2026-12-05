@@ -23,7 +23,7 @@
       }
     ],
     "security": {
-      "csp": "default-src 'self'; style-src 'self' 'unsafe-inline'; media-src 'self' http://media.localhost; img-src 'self' http://media.localhost; connect-src 'self' ipc: http://ipc.localhost ws://localhost:1420"
+      "csp": "default-src 'self'; style-src 'self' 'unsafe-inline'; media-src 'self' http://media.localhost; img-src 'self' http://media.localhost http://ext.localhost; frame-src http://ext.localhost; connect-src 'self' ipc: http://ipc.localhost ws://localhost:1420"
     }
   },
   "bundle": {

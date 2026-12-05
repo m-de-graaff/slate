@@ -53,6 +53,7 @@ pub fn quiet_secs(input_idle_secs: u64, since_media_secs: Option<u64>) -> u64 {
 pub fn lock_app(app: &AppHandle, hide: bool) {
     // Devices stop first, whatever happens next.
     app.state::<crate::haptics::Haptics>().shut();
+    crate::extensions::shut(app);
     if hide {
         if let Some(window) = app.get_webview_window("main") {
             let _ = window.hide();

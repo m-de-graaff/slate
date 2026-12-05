@@ -5,7 +5,7 @@ import SyncBar, { isList, whyNoScript } from "./SyncBar";
 import { hapticsApi, type TabSync } from "./api";
 
 vi.mock("./api", () => ({
-  hapticsApi: { tabAttach: vi.fn(), tabDetach: vi.fn(), suggest: vi.fn(), tabAttachFound: vi.fn(), tabOnly: vi.fn(), lookup: vi.fn(), openFound: vi.fn(), onlineStatus: vi.fn(), applyFound: vi.fn(), tab: vi.fn() },
+  hapticsApi: { tabAttach: vi.fn(), tabDetach: vi.fn(), suggest: vi.fn(), tabAttachFound: vi.fn(), tabOnly: vi.fn(), lookup: vi.fn(), openFound: vi.fn(), onlineStatus: vi.fn(), finderStatus: vi.fn(), applyFound: vi.fn(), tab: vi.fn() },
 }));
 vi.mock("../browser/api", () => ({ browserApi: { open: vi.fn() } }));
 
@@ -30,6 +30,7 @@ beforeEach(() => {
   api.suggest.mockResolvedValue(null);
   api.lookup.mockResolvedValue([]);
   api.onlineStatus.mockResolvedValue({ on: true, eroscripts: false, note: null });
+  api.finderStatus.mockResolvedValue({ on: true, eroscripts: false, note: null });
 });
 
 const bar = (sync: TabSync, onChange = vi.fn(), onSettings = vi.fn()) =>
@@ -129,15 +130,17 @@ test("pages on the script site itself are not looked up", async () => {
 
 test("with nothing found, the bar says why and what would help", async () => {
   const onSettings = vi.fn();
+  // No extension that finds scripts is running.
+  api.finderStatus.mockResolvedValue({ on: false, eroscripts: false, note: null });
   bar(none, vi.fn(), onSettings);
-  expect(await screen.findByText(/Turn on looking online in Settings/)).toBeInTheDocument();
+  expect(await screen.findByText(/Install the Script Finder extension in Settings/)).toBeInTheDocument();
   await userEvent.click(screen.getByRole("button", { name: "Settings" }));
   expect(onSettings).toHaveBeenCalled();
 });
 
 test("signed out of EroScripts, the bar offers its sign-in", async () => {
   const { browserApi } = await import("../browser/api");
-  bar({ ...none, online: true });
+  bar(none);
   expect(await screen.findByText(/Nothing on FapTap for this video/)).toBeInTheDocument();
   await userEvent.click(screen.getByRole("button", { name: "Sign in to EroScripts" }));
   expect(browserApi.open).toHaveBeenCalledWith("https://discuss.eroscripts.com/");

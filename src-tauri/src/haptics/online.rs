@@ -1,4 +1,8 @@
-//! Looking for scripts online, by the video's title:
+//! Looking the videos on a page up online, for marks (`marks.rs`), by their titles. Finding a
+//! script for the one video being watched, and fetching it, is the Script Finder extension's
+//! work now; this stays until marks move to an extension too. See
+//! `docs/plans/2026-12-04-extensions.md`.
+//!
 //! - FapTap's public search finds videos with a script; the script itself needs the user's own
 //!   FapTap sign-in, so this only finds and points.
 //! - EroScripts (a Discourse forum) shows its script categories only to members, so it is
@@ -208,66 +212,9 @@ pub fn ero_queries(title: &str, thorough: bool) -> Vec<String> {
 }
 
 #[derive(Deserialize)]
-struct TopicPage {
-    post_stream: PostStream,
-}
-
-#[derive(Deserialize)]
-struct PostStream {
-    #[serde(default)]
-    posts: Vec<Post>,
-}
-
-#[derive(Deserialize)]
 struct Post {
     #[serde(default)]
     cooked: String,
-}
-
-/// The `.funscript` files attached in a topic (its `.json`), first post first, as addresses on
-/// the forum and names. Links to other sites are left out.
-pub fn script_links(topic_json: &str) -> Vec<(String, String)> {
-    let Ok(page) = serde_json::from_str::<TopicPage>(topic_json) else { return Vec::new() };
-    links_in(page.post_stream.posts.iter().map(|post| post.cooked.as_str()))
-}
-
-/// The `.funscript` files attached in one post (its `posts/by_number/...json`).
-pub fn post_script_links(post_json: &str) -> Vec<(String, String)> {
-    let Ok(post) = serde_json::from_str::<Post>(post_json) else { return Vec::new() };
-    links_in([post.cooked.as_str()])
-}
-
-fn links_in<'a>(posts: impl IntoIterator<Item = &'a str>) -> Vec<(String, String)> {
-    let mut links: Vec<(String, String)> = Vec::new();
-    for cooked in posts {
-        let mut rest = cooked;
-        while let Some(at) = rest.find("href=\"") {
-            rest = &rest[at + 6..];
-            let Some(end) = rest.find('"') else { break };
-            let href = rest[..end].replace("&amp;", "&");
-            rest = &rest[end..];
-            let path = href.split(['?', '#']).next().unwrap_or("");
-            if !path.to_ascii_lowercase().ends_with(".funscript") {
-                continue;
-            }
-            let url = match href.strip_prefix('/') {
-                Some(local) if !local.starts_with('/') => format!("{EROSCRIPTS}{local}"),
-                Some(_) => continue,
-                None if href.starts_with(EROSCRIPTS) => href.clone(),
-                None => continue,
-            };
-            // The link's own text is the file's name; failing that, the address's last part.
-            let text = rest.find('>').and_then(|gt| rest[gt + 1..].find("</a>").map(|e| without_tags(&rest[gt + 1..gt + 1 + e])));
-            let name = match text {
-                Some(text) if text.to_ascii_lowercase().ends_with(".funscript") => text,
-                _ => path.rsplit('/').next().unwrap_or("script.funscript").to_string(),
-            };
-            if !links.iter().any(|(known, _)| *known == url) {
-                links.push((url, name));
-            }
-        }
-    }
-    links
 }
 
 fn without_tags(html: &str) -> String {
@@ -282,30 +229,6 @@ fn without_tags(html: &str) -> String {
         }
     }
     out.replace("&amp;", "&").trim().to_string()
-}
-
-/// Extra axes of a multi-axis script (`scene.roll.funscript`): the stroke is the main one.
-fn is_extra_axis(name: &str) -> bool {
-    let lower = name.to_ascii_lowercase();
-    let stem = lower.strip_suffix(".funscript").unwrap_or(&lower);
-    ["roll", "pitch", "twist", "surge", "sway", "suck", "valve", "lube", "vib", "vibe", "l1", "l2", "r0", "r1", "r2", "a1", "a2", "v0", "v1"]
-        .iter()
-        .any(|axis| stem.ends_with(&format!(".{axis}")))
-}
-
-/// Which of a topic's scripts fits a video titled `title`: the main axis, the best name.
-pub fn pick_script<'a>(links: &'a [(String, String)], title: &str) -> Option<&'a (String, String)> {
-    let main: Vec<&(String, String)> = links.iter().filter(|(_, name)| !is_extra_axis(name)).collect();
-    let pool = if main.is_empty() { links.iter().collect() } else { main };
-    let wanted = matching::words(title);
-    let mut best: Option<(&(String, String), f64)> = None;
-    for link in pool {
-        let score = matching::score(&matching::words(&link.1), &wanted);
-        if best.is_none_or(|(_, top)| score > top) {
-            best = Some((link, score));
-        }
-    }
-    best.map(|(link, _)| link)
 }
 
 #[derive(Deserialize)]
@@ -502,13 +425,9 @@ fn eroscripts_place(url: &str) -> Option<(u64, Option<u64>)> {
 }
 
 /// True if `url` is an EroScripts topic or a post in one, the way this module writes them.
-pub fn is_eroscripts_topic(url: &str) -> bool {
+#[cfg(test)]
+fn is_eroscripts_topic(url: &str) -> bool {
     eroscripts_place(url).is_some()
-}
-
-/// True if `url` is a FapTap video page, the way `parse_faptap` writes one.
-pub fn is_faptap_video(url: &str) -> bool {
-    url.strip_prefix("https://faptap.net/v/").is_some_and(|id| !id.is_empty() && id.len() <= 20 && id.chars().all(|c| c.is_ascii_digit()))
 }
 
 /// Wide searches for a page of video titles: pairs of neighbouring words that name a video
@@ -544,8 +463,6 @@ const TOO_MANY: &str = "too many requests";
 const SESSION_FOR: Duration = Duration::from_secs(60);
 /// The most of an answer read.
 const MAX_ANSWER: u64 = 4 * 1024 * 1024;
-/// The most of a script read: long scenes with many moves run to a few megabytes.
-const MAX_SCRIPT: u64 = 16 * 1024 * 1024;
 
 /// A match from the index this good is taken without asking the sites.
 const SURE: f64 = 0.8;
@@ -807,10 +724,6 @@ impl Online {
         lock(&self.ero_note).clone()
     }
 
-    pub fn note_eroscripts(&self, note: String) {
-        *lock(&self.ero_note) = Some(note);
-    }
-
     /// The EroScripts sign-in, read with `read` at most once a minute.
     pub fn session(&self, read: impl FnOnce() -> Option<EroSession>) -> Option<EroSession> {
         if let Some((at, session)) = lock(&self.ero_session).as_ref() {
@@ -1009,20 +922,6 @@ impl Online {
         Ok(found)
     }
 
-    /// The script of EroScripts topic `topic`, for a video titled `title`: its name and text.
-    /// Fails if the topic has no script file attached (a paid script, or one kept elsewhere).
-    pub fn fetch_eroscripts(&self, proxy_url: &str, session: &EroSession, topic: &str, title: &str) -> Result<(String, String), String> {
-        let Some((number, post)) = eroscripts_place(topic) else { return Err("not an EroScripts topic".to_string()) };
-        // One post in a collection: only its own files, not the rest of the collection's.
-        let links = match post {
-            Some(post) => post_script_links(&self.ero_get(proxy_url, &format!("{EROSCRIPTS}posts/by_number/{number}/{post}.json"), "", session, "application/json", MAX_ANSWER)?),
-            None => script_links(&self.ero_get(proxy_url, &format!("{topic}.json"), "", session, "application/json", MAX_ANSWER)?),
-        };
-        let (url, name) = pick_script(&links, title).ok_or_else(|| "no script file is attached to that topic".to_string())?;
-        let text = self.ero_get(proxy_url, url, "", session, "*/*", MAX_SCRIPT)?;
-        Ok((name.clone(), text))
-    }
-
     fn ero_categories(&self, proxy_url: &str, session: &EroSession) -> Result<Arc<ScriptCategories>, String> {
         if let Some((cookie, categories)) = lock(&self.ero_categories).as_ref() {
             if *cookie == session.cookie {
@@ -1178,20 +1077,6 @@ mod tests {
     }
 
     #[test]
-    fn a_topics_script_files_are_found_and_the_main_one_picked() {
-        let json = r#"{"post_stream":{"posts":[
-            {"cooked":"<p>Enjoy!</p><p><a class=\"attachment\" href=\"/uploads/short-url/abc.funscript\">Bratty Sis - Lana Rhoades.roll.funscript</a> (2 KB)<br><a class=\"attachment\" href=\"/uploads/short-url/def.funscript?dl=1&amp;x=2\">Bratty Sis - <b>Lana Rhoades</b>.funscript</a> <a href=\"https://evil.example/x.funscript\">mirror</a> <a href=\"//evil.example/y.funscript\">y</a> <a href=\"https://www.pornhub.com/view_video.php?viewkey=1\">video</a></p>"},
-            {"cooked":"<a href=\"/uploads/short-url/abc.funscript\">again</a>"}]}}"#;
-        let links = script_links(json);
-        assert_eq!(links.len(), 2, "{links:?}");
-        assert_eq!(links[1], ("https://discuss.eroscripts.com/uploads/short-url/def.funscript?dl=1&x=2".to_string(), "Bratty Sis - Lana Rhoades.funscript".to_string()));
-        let picked = pick_script(&links, "Step Sis - Lana Rhoades Big Ass Bouncing").unwrap();
-        assert_eq!(picked.1, "Bratty Sis - Lana Rhoades.funscript", "the stroke, not the roll axis");
-        assert!(script_links("{}").is_empty());
-        assert!(pick_script(&[], "x").is_none());
-    }
-
-    #[test]
     fn eroscripts_topics_in_script_categories_are_offered() {
         let categories: HashSet<u64> = [7, 11].into();
         let json = r#"{"posts":[],"topics":[
@@ -1209,7 +1094,7 @@ mod tests {
     }
 
     #[test]
-    fn only_script_site_pages_are_opened() {
+    fn an_eroscripts_address_is_a_topic_or_a_post_in_one() {
         assert!(is_eroscripts_topic("https://discuss.eroscripts.com/t/a-b-1/42"));
         assert!(is_eroscripts_topic("https://discuss.eroscripts.com/t/a-b/42/7"), "one post in a topic");
         assert!(!is_eroscripts_topic("https://discuss.eroscripts.com/t/a-b/42/7/8"));
@@ -1217,9 +1102,6 @@ mod tests {
         assert!(!is_eroscripts_topic("https://discuss.eroscripts.com/t/A/42"));
         assert!(!is_eroscripts_topic("https://discuss.eroscripts.com.evil.example/t/a/42"));
         assert!(!is_eroscripts_topic("https://discuss.eroscripts.com/u/someone"));
-        assert!(is_faptap_video("https://faptap.net/v/123"));
-        assert!(!is_faptap_video("https://faptap.net/v/12a"));
-        assert!(!is_faptap_video("https://faptap.net/v/"));
     }
 
     fn item(site: &'static str, url: &str, title: &str) -> Found {
@@ -1304,9 +1186,7 @@ mod tests {
     }
 
     #[test]
-    fn one_post_s_script_files_are_read_from_it_alone() {
-        let json = r#"{"id":31908,"cooked":"<h2>LANA RHOADES - BRATTY SIS</h2><p><strong><a href=\"/uploads/short-url/vKQ.funscript\">BrattySis Lana Rhoades - Pornhubcom.funscript</a></strong></p>"}"#;
-        assert_eq!(post_script_links(json), [("https://discuss.eroscripts.com/uploads/short-url/vKQ.funscript".to_string(), "BrattySis Lana Rhoades - Pornhubcom.funscript".to_string())]);
+    fn a_post_s_place_is_read_from_its_address() {
         assert_eq!(eroscripts_place("https://discuss.eroscripts.com/t/x/14556/186"), Some((14556, Some(186))));
         assert_eq!(eroscripts_place("https://discuss.eroscripts.com/t/x/14556"), Some((14556, None)));
     }

@@ -591,3 +591,44 @@ button.small.danger { color: var(--danger); }
 .hotkey-action { flex: none; font-size: 12px; color: var(--text-3); padding: 3px 8px; border-radius: 4px; background: var(--hover); }
 @keyframes hotkey-pulse { 50% { opacity: 0.45; } }
 @media (prefers-reduced-motion: reduce) { .hotkey-prompt { animation: none; } }
+
+/* Extensions */
+.sidebar-extensions { display: flex; flex-direction: column; gap: 1px; margin-top: 6px; padding-top: 6px; border-top: 1px solid var(--border); }
+.extension-icon { flex: none; display: block; border-radius: 4px; }
+.extension-icon.letter {
+  display: inline-flex; align-items: center; justify-content: center; background: var(--active);
+  color: var(--text-2); font-size: 10px; font-weight: 600; line-height: 1;
+}
+.extension-frame { display: block; width: 100%; height: 100%; border: 0; background: var(--bg); color-scheme: dark; }
+.extension-frame.fit { height: 240px; margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--border); background: transparent; }
+/* An extension's bar under the toolbar, where the sync bar goes: as tall as its page says,
+   but never so tall that it takes the page away. */
+.extension-frame.bar { flex: none; box-sizing: content-box; height: 40px; max-height: 200px; border-bottom: 1px solid var(--border); background: transparent; }
+/* An extension's strip in the player, under the sync row. */
+.extension-frame.player { height: 44px; max-height: 480px; margin-top: 14px; border-radius: var(--radius-lg); box-shadow: 0 0 0 1px var(--border); background: transparent; }
+.toolbar .extension { position: relative; }
+.toolbar .extension.on { background: var(--active); color: var(--accent); }
+.toolbar .extension .dot { position: absolute; top: 3px; right: 3px; width: 7px; height: 7px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 0 2px var(--bg); }
+/* Background pages must be laid out and inside the window, though nothing of them shows: the
+   engine gives a frame that is not one timer tick a second and lets it wait seconds for a
+   message, and a device cannot be driven like that. The self-test measures this. */
+.extension-backgrounds { position: fixed; left: 0; bottom: 0; width: 16px; height: 16px; overflow: hidden; z-index: -1; pointer-events: none; }
+.extension-backgrounds > iframe { position: absolute; inset: 0; width: 16px; height: 16px; border: 0; background: transparent; }
+.extension-list { list-style: none; margin: 16px 0 0; padding: 0; border: 1px solid var(--border); border-radius: var(--radius); }
+.extension-list > li { padding: 12px; }
+.extension-list > li + li { border-top: 1px solid var(--border); }
+.extension-row { display: flex; align-items: center; gap: 12px; }
+.extension-row .check { margin: 0; }
+.extension-about { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.extension-about .note { margin: 0; }
+.extension-name { font-weight: 500; }
+.extension-actions { align-items: center; margin-top: 4px; }
+.extension-actions button { margin-top: 4px; height: 26px; padding: 0 8px; }
+.extension-actions .note { margin: 4px 0 0; }
+.extension-offer { margin-top: 16px; padding: 14px; border: 1px solid var(--border-strong); border-radius: var(--radius-lg); background: var(--raised); }
+.extension-offered + .extension-offered { margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--border); }
+.extension-offered h3 { margin: 0; font-size: 13px; font-weight: 600; }
+.extension-asks { color: var(--text); }
+.permission-list { margin: 6px 0 0; padding-left: 18px; color: var(--text); }
+.permission-list li + li { margin-top: 2px; }
+.permission-new { color: var(--warn); }

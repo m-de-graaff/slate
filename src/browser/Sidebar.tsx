@@ -1,6 +1,8 @@
 import { useState } from "react";
 import Icon from "../Icon";
 import { browserApi, type TabInfo } from "./api";
+import type { Manifest } from "../extensions/api";
+import { ExtensionIcon } from "../extensions/ExtensionsSettings";
 
 type Props = {
   tabs: TabInfo[];
@@ -22,9 +24,14 @@ type Props = {
   section?: Section | null;
   /** A tab was chosen or opened: the page should be in front again. */
   onBrowse?: () => void;
+  /** Installed extensions that have a view of their own to open. */
+  extensions?: Manifest[];
+  onExtension?: (id: string) => void;
+  /** Opens where extensions are installed and managed. */
+  onExtensions?: () => void;
 };
 
-export type Section = "library" | "history" | "downloads" | "settings";
+export type Section = "library" | "history" | "downloads" | "settings" | "extensions" | `ext:${string}`;
 
 function actionClass(section: Section, current: Section | null | undefined): string {
   return section === current ? "sidebar-action current" : "sidebar-action";
@@ -51,6 +58,9 @@ export default function Sidebar({
   onHistory,
   section = null,
   onBrowse,
+  extensions = [],
+  onExtension,
+  onExtensions,
 }: Props) {
   const [showHeld, setShowHeld] = useState(false);
   const heldLabel = held.length === 1 ? "1 popup held" : `${held.length} popups held`;
@@ -246,6 +256,42 @@ export default function Sidebar({
             </span>
           )}
         </button>
+      )}
+      {onExtensions && (
+        <nav aria-label="Extensions" className="sidebar-extensions">
+          {extensions.map((extension) => (
+            <button
+              key={extension.id}
+              type="button"
+              className={actionClass(`ext:${extension.id}`, section)}
+              aria-label={extension.name}
+              aria-current={section === `ext:${extension.id}` ? "page" : undefined}
+              title={extension.name}
+              onClick={() => onExtension?.(extension.id)}
+            >
+              <ExtensionIcon extension={extension} />
+              {!collapsed && (
+                <span aria-hidden="true" className="sidebar-action-text">
+                  {extension.name}
+                </span>
+              )}
+            </button>
+          ))}
+          <button
+            type="button"
+            className={actionClass("extensions", section)}
+            aria-label="Extensions"
+            aria-current={section === "extensions" ? "page" : undefined}
+            onClick={onExtensions}
+          >
+            <Icon name="puzzle" />
+            {!collapsed && (
+              <span aria-hidden="true" className="sidebar-action-text">
+                Extensions
+              </span>
+            )}
+          </button>
+        </nav>
       )}
       <button
         type="button"

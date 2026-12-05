@@ -15,6 +15,8 @@ sha2 = "0.10"
 rand = "0.8"
 zeroize = "1"
 hex = "0.4"
+# Extension packages (.slate) are zips.
+zip = { version = "2", default-features = false, features = ["deflate"] }
 rusqlite = { version = "0.32", features = ["bundled-sqlcipher-vendored-openssl"] }
 
 [dev-dependencies]

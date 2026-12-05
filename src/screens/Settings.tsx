@@ -7,12 +7,14 @@ import SearchSettings from "../browser/SearchSettings";
 import type { ToolsStatus } from "../capture/api";
 import ToolsSettings from "../capture/ToolsSettings";
 import Icon, { type IconName } from "../Icon";
+import type { Installed } from "../extensions/api";
+import ExtensionsSettings from "../extensions/ExtensionsSettings";
 import HapticsSettings from "../haptics/HapticsSettings";
 import PhoneSettings from "../sync/PhoneSettings";
 import UpdateSettings from "../updates/UpdateSettings";
 import { ChangePasscode, CreateProfile, DeleteProfile, RenameProfile, SettingsForm } from "./Home";
 
-export type SettingsPage = "profile" | "security" | "browsing" | "videos" | "sync" | "devices" | "about";
+export type SettingsPage = "profile" | "security" | "browsing" | "videos" | "sync" | "devices" | "extensions" | "about";
 
 type Props = {
   profile: ProfileInfo;
@@ -20,6 +22,9 @@ type Props = {
   onLocked: () => void;
   tools: ToolsStatus | null;
   initial?: SettingsPage;
+  onExtensionsChange?: (extensions: Installed[]) => void;
+  /** An extension whose settings to show on the Extensions page. */
+  showExtension?: { id: string; n: number } | null;
 };
 
 const PAGES: { id: SettingsPage; label: string; icon: IconName; description: string }[] = [
@@ -29,10 +34,11 @@ const PAGES: { id: SettingsPage; label: string; icon: IconName; description: str
   { id: "videos", label: "Videos", icon: "film", description: "The tools that save what a page plays." },
   { id: "sync", label: "Sync", icon: "pulse", description: "Devices that move in step with a video: The Handy and Sam Neo 2 over Bluetooth, others through Intiface." },
   { id: "devices", label: "Phones", icon: "phone", description: "Phones that can open this profile's videos." },
+  { id: "extensions", label: "Extensions", icon: "puzzle", description: "What has been added to Slate in this profile, and what each addition may do." },
   { id: "about", label: "About", icon: "info", description: "This version of Slate, and updates." },
 ];
 
-export default function Settings({ profile, onProfileChange, onLocked, tools, initial = "profile" }: Props) {
+export default function Settings({ profile, onProfileChange, onLocked, tools, initial = "profile", onExtensionsChange, showExtension = null }: Props) {
   const [page, setPage] = useState<SettingsPage>(initial);
   const current = PAGES.find((p) => p.id === page) ?? PAGES[0];
 
@@ -74,6 +80,9 @@ export default function Settings({ profile, onProfileChange, onLocked, tools, in
       break;
     case "devices":
       content = <PhoneSettings ephemeral={profile.ephemeral} />;
+      break;
+    case "extensions":
+      content = <ExtensionsSettings ephemeral={profile.ephemeral} onChange={onExtensionsChange} show={showExtension} />;
       break;
     case "about":
       content = <UpdateSettings />;

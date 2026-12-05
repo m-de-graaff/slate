@@ -12,5 +12,7 @@ export default defineConfig(({ mode }) => ({
     environment: "jsdom",
     globals: true,
     setupFiles: "./src/test-setup.ts",
+    // Extensions are their own repository, with their own tests.
+    exclude: ["extensions/**", "node_modules/**", "dist/**", "dist-mobile/**", "src-tauri/**"],
   },
 }));

@@ -2,6 +2,11 @@ import { useId, useRef, useState, type FormEvent, type KeyboardEvent, type RefOb
 import { errorMessage } from "../api";
 import Icon from "../Icon";
 import { browserApi, type Suggestion, type TabInfo } from "./api";
+import type { Manifest } from "../extensions/api";
+import { ExtensionIcon } from "../extensions/ExtensionsSettings";
+
+/** An extension's button: how its pages last said it looks, and whether its bar is open. */
+export type ExtensionButton = { manifest: Manifest; active: boolean; dot: boolean; title: string; open: boolean };
 
 type Props = {
   tab: TabInfo | null;
@@ -19,6 +24,9 @@ type Props = {
   syncing?: boolean;
   /** Videos on the page marked as having a script. */
   marked?: number;
+  /** The running extensions that have a bar: a button each, which opens or closes it. */
+  extensions?: ExtensionButton[];
+  onExtension?: (id: string) => void;
 };
 
 export default function Toolbar({
@@ -33,6 +41,8 @@ export default function Toolbar({
   syncOpen = false,
   syncing = false,
   marked = 0,
+  extensions = [],
+  onExtension,
 }: Props) {
   // While the field has focus it shows what the user is typing; otherwise the tab's address.
   const [draft, setDraft] = useState<string | null>(null);
@@ -236,6 +246,21 @@ export default function Toolbar({
             {marked > 0 && !syncing && <span aria-hidden="true">{marked}</span>}
           </button>
         )}
+        {extensions.map(({ manifest, active, dot, title, open: barOpen }) => (
+          <button
+            key={manifest.id}
+            type="button"
+            className={active || barOpen ? "extension on" : "extension"}
+            aria-label={manifest.name}
+            aria-expanded={barOpen}
+            // What the extension says about itself is read after its name, as a description.
+            title={title || manifest.name}
+            onClick={() => onExtension?.(manifest.id)}
+          >
+            <ExtensionIcon extension={manifest} />
+            {dot && <span className="dot" aria-hidden="true" />}
+          </button>
+        ))}
         <button
           type="button"
           className={blockingOff ? "blocking off" : "blocking"}

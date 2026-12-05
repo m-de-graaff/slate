@@ -79,6 +79,7 @@ const PATHS = {
   ),
   up: <path d="m6 15 6-6 6 6" />,
   down: <path d="m6 9 6 6 6-6" />,
+  puzzle: <path d="M10 4a2 2 0 1 1 4 0v2h4v4h1.5a2 2 0 1 1 0 4H18v5h-4.5v-1.5a2 2 0 1 0-4 0V20H5v-5h1.5a2 2 0 1 0 0-4H5V6h5z" />,
   ghost:<path d="M5 21V10a7 7 0 0 1 14 0v11l-3-2-2 2-2-2-2 2-2-2zM9.5 10.5h0M14.5 10.5h0" />,
 } satisfies Record<string, ReactNode>;
 

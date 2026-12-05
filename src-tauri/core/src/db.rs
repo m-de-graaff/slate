@@ -69,6 +69,7 @@ pub fn init(conn: &Connection) -> rusqlite::Result<()> {
     conn.execute_batch(SCHEMA)?;
     crate::scripts::init(conn)?;
     crate::scriptindex::init(conn)?;
+    crate::extensions::init(conn)?;
     crate::kept::init(conn)
 }
 

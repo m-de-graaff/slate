@@ -71,7 +71,7 @@ test("a folder of scripts is saved and says how many it holds", async () => {
 test("looking online is off until switched on, and then pages can be marked without a folder", async () => {
   api.setPrefs.mockImplementation(async (next) => next);
   render(<HapticsSettings />);
-  const online = await screen.findByRole("checkbox", { name: "Look for scripts online" });
+  const online = await screen.findByRole("checkbox", { name: "Look the videos on a page up online" });
   const mark = screen.getByRole("checkbox", { name: "Mark videos on web pages that have a script" });
   expect(online).not.toBeChecked();
   expect(mark).toBeDisabled();

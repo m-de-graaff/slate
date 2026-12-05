@@ -4,6 +4,7 @@ import userEvent from "@testing-library/user-event";
 import { beforeEach, expect, test, vi } from "vitest";
 import Toolbar from "./Toolbar";
 import { browserApi, type TabInfo } from "./api";
+import type { Manifest } from "../extensions/api";
 
 vi.mock("./api", () => ({
   browserApi: {
@@ -236,4 +237,56 @@ test("the save button says how many videos the page loaded", async () => {
   );
   await userEvent.click(screen.getByRole("button", { name: "Save video, 1 found on this page" }));
   expect(onSave).toHaveBeenCalled();
+});
+
+const syncExtension: Manifest = {
+  manifest: 1,
+  id: "sync",
+  name: "Sync",
+  version: "1",
+  description: "",
+  permissions: [],
+  needs: [],
+  provides: [],
+  entries: { bar: { file: "bar.html", on: "desktop" } },
+};
+
+function renderWithExtension(state: { active?: boolean; dot?: boolean; title?: string; open?: boolean } = {}) {
+  const onExtension = vi.fn();
+  const button = { manifest: syncExtension, active: false, dot: false, title: "", open: false, ...state };
+  render(
+    <Toolbar tab={base} addressRef={createRef<HTMLInputElement>()} sitesOff={[]} bookmarked={false} onToggleBookmark={() => {}} extensions={[button]} onExtension={onExtension} />,
+  );
+  return { onExtension };
+}
+
+test("an extension with a bar has a button named after it, which asks for its bar", async () => {
+  const { onExtension } = renderWithExtension();
+  const button = screen.getByRole("button", { name: "Sync" });
+  expect(button).toHaveAttribute("aria-expanded", "false");
+  expect(button).not.toHaveClass("on");
+  expect(button.querySelector(".dot")).toBeNull();
+  await userEvent.click(button);
+  expect(onExtension).toHaveBeenCalledWith("sync");
+});
+
+test("an extension's button is lit while the extension says it is active, or its bar is open", () => {
+  renderWithExtension({ active: true, title: "A device follows this video" });
+  const button = screen.getByRole("button", { name: "Sync" });
+  expect(button).toHaveClass("on");
+  expect(button).toHaveAttribute("title", "A device follows this video");
+  expect(button).toHaveAttribute("aria-expanded", "false");
+});
+
+test("an extension's button shows a dot when there is something to see, and that its bar is open", () => {
+  renderWithExtension({ dot: true, open: true });
+  const button = screen.getByRole("button", { name: "Sync" });
+  expect(button).toHaveClass("on");
+  expect(button).toHaveAttribute("aria-expanded", "true");
+  expect(button.querySelector(".dot")).not.toBeNull();
+});
+
+test("without extensions the toolbar has no buttons of theirs", () => {
+  renderToolbar();
+  expect(screen.queryByRole("button", { name: "Sync" })).toBeNull();
 });
