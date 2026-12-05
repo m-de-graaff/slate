@@ -20,13 +20,22 @@ visit.
   runs in a sandboxed frame and can only do what its permissions, approved on install, allow.
   See [Extensions](#extensions).
 - **The phone.** An Android app that pairs with a profile over the local network.
-- **Updates.** Built and switched off; see `docs/plans/2026-12-04-auto-updates.md`.
+- **Updates.** Settings → About has Check for updates. Slate asks only when you press it;
+  an update is a signed installer from this repository's releases.
 
 Some features are still built in and are moving out into extensions one at a time: the media
 library, downloads, and the tools around them. The plan and its state are in
 [`docs/plans/2026-12-04-extensions.md`](docs/plans/2026-12-04-extensions.md).
 
-## Running it
+## Installing it
+
+Download the file ending in `x64-setup.exe` from the
+[latest release](https://github.com/m-de-graaff/slate/releases/latest) and run it. It installs
+for the current user and asks for no administrator rights. Windows may warn that the
+publisher is unknown: the installer is not signed with a certificate. Installing over an
+older version keeps your profiles.
+
+## Running it from source
 
 You need Rust (stable), Node 22 or later with pnpm, and on Windows the WebView2 runtime,
 which Windows 11 has.
@@ -116,4 +125,7 @@ holds the extensions themselves and the script that packs them.
 ## Releases
 
 A tag `v<version>` matching `version` in `src-tauri/tauri.conf.json` builds the Windows
-installer and attaches it to a draft release. The Android app is built by its own workflow.
+installer, signs it for updates and attaches it to a draft release. Publishing the draft
+makes it the version installed apps update to. The steps are in
+[`docs/plans/2026-12-04-auto-updates.md`](docs/plans/2026-12-04-auto-updates.md). The Android
+app is built by its own workflow.
