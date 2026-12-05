@@ -582,7 +582,8 @@ fn extension_checks(app: &AppHandle, report: &mut Report, port: u16) {
 
     crate::library::NOTES.lock().unwrap_or_else(|p| p.into_inner()).clear();
     let before = SEEN.lock().unwrap_or_else(|p| p.into_inner()).len();
-    let host = |id: &str, file: &str, ask: &str| include_str!("../extensions/probe-host.js").replace("__ID__", id).replace("__FILE__", file).replace("__ASK__", ask);
+    let host_in = |id: &str, file: &str, ask: &str, kept: &str| include_str!("../extensions/probe-host.js").replace("__ID__", id).replace("__FILE__", file).replace("__ASK__", ask).replace("__KEPT__", kept);
+    let host = |id: &str, file: &str, ask: &str| host_in(id, file, ask, "");
     let script = host(ID, "probe.html", "");
     let ran = app.get_webview_window("main").map(|window| window.eval(&script).is_ok()).unwrap_or(false);
     let read = |key: &str| state.with_session(|session| Ok(extensions::data_get(session.db(), ID, key)?)).ok().flatten();
@@ -642,6 +643,9 @@ fn extension_checks(app: &AppHandle, report: &mut Report, port: u16) {
         let _ = window.eval("document.getElementById('slate-probe-frame-slate-probe')?.remove()");
     }
 
+    timing_checks(app, report, false, &|id, file| host_in(id, file, "", "hidden"));
+    timing_checks(app, report, true, &|id, file| host_in(id, file, "", "shown"));
+
     // The real Script Finder, where the extensions folder is checked out and built: its
     // background page starts in the same frame and answers what device sync asks it.
     let built = Path::new(env!("CARGO_MANIFEST_DIR")).join("../extensions/dist/script-finder.slate");
@@ -669,6 +673,81 @@ fn extension_checks(app: &AppHandle, report: &mut Report, port: u16) {
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.eval("document.getElementById('slate-probe-frame-script-finder')?.remove()");
     }
+}
+
+/// How well a background page keeps time: the loop a device-driving extension would run,
+/// with the window as it is, minimized, and back. `shown` is how the app keeps such a page (a
+/// few pixels that are really on screen, underneath everything), and must keep time. The
+/// other way, a page in a part of the window that is not laid out, is only measured: the
+/// engine gives such a page one timer tick a second and lets it wait seconds for a message.
+fn timing_checks(app: &AppHandle, report: &mut Report, shown: bool, host: &dyn Fn(&str, &str) -> String) {
+    use slate_core::extensions;
+    const ID: &str = "slate-timing";
+    let manifest = serde_json::json!({
+        "manifest": 1, "id": ID, "name": "Timing", "version": "1.0.0", "permissions": ["storage"],
+        "entries": { "background": { "file": "timing.html", "on": "desktop" } }
+    })
+    .to_string();
+    let page = r#"<!doctype html><meta charset="utf-8"><script src="/_slate/sdk.js"></script><script src="timing.js"></script>"#;
+    let package = extensions::pack(&[("manifest.json", manifest.as_bytes()), ("timing.html", page.as_bytes()), ("timing.js", include_bytes!("../extensions/timing.js"))]);
+    let state = app.state::<AppState>();
+    let installed = extensions::read_package(&package).ok().and_then(|package| state.with_session(|session| Ok(extensions::install(session.db(), &package, "file", 1)?)).ok());
+    let Some(window) = app.get_webview_window("main") else { return };
+    let started = installed.is_some() && window.eval(host(ID, "timing.html")).is_ok();
+    // Minimizing locks the app unless that is switched off, and a locked app runs no extension.
+    let before = state.settings();
+    let _ = state.update_settings(crate::settings::Settings { lock_on_minimize: false, ..before.clone() });
+    let now = crate::extensions::host_ms;
+    thread::sleep(Duration::from_millis(1500));
+    let t0 = now();
+    thread::sleep(Duration::from_secs(3));
+    let _ = window.minimize();
+    let t1 = now();
+    thread::sleep(Duration::from_secs(3));
+    let _ = window.unminimize();
+    let t2 = now();
+    thread::sleep(Duration::from_secs(2));
+    let t3 = now();
+    let _ = state.update_settings(before);
+    let read = || state.with_session(|session| Ok(extensions::data_get(session.db(), ID, "timing")?)).ok().flatten();
+    wait_for(if shown { 10 } else { 3 }, || read().is_some());
+    // Each row: gap since the last tick, round trip, the app's clock on arrival, the page's clock.
+    let rows: Vec<[f64; 4]> = read().and_then(|json| serde_json::from_str(&json).ok()).unwrap_or_default();
+    let answered: Vec<[f64; 4]> = rows.iter().copied().filter(|r| r[2] >= 0.0).collect();
+    // The app's clock less the page's is a constant plus how long the call took to arrive.
+    let least = answered.iter().map(|r| r[2] - r[3]).fold(f64::INFINITY, f64::min);
+    let at = |values: &mut Vec<f64>, part: f64| {
+        values.sort_by(|a, b| a.total_cmp(b));
+        values.get(((values.len() as f64 - 1.0) * part).round() as usize).copied().unwrap_or(f64::NAN)
+    };
+    let mut kept_time = started;
+    let mut said = Vec::new();
+    for (name, from, to) in [("as it is", t0, t1), ("minimized", t1 + 500.0, t2), ("back", t2 + 500.0, t3)] {
+        let part: Vec<&[f64; 4]> = answered.iter().filter(|r| r[2] >= from && r[2] < to).collect();
+        let mut late: Vec<f64> = part.iter().map(|r| r[0] - 15.0).collect();
+        let mut reach: Vec<f64> = part.iter().map(|r| r[2] - r[3] - least).collect();
+        let due = (to - from) / 15.0;
+        // Nine ticks in ten, 19 in 20 of them within 10 ms, and 19 calls in 20 with the app within 10 ms.
+        kept_time &= part.len() as f64 > due * 0.9 && at(&mut late, 0.95) < 10.0 && at(&mut reach, 0.95) < 10.0;
+        said.push(format!(
+            "{name}: {} of {due:.0} ticks, late by {:.1} / {:.1} / {:.1} ms, reaching the app in {:.1} / {:.1} / {:.1} ms",
+            part.len(),
+            at(&mut late, 0.5),
+            at(&mut late, 0.95),
+            at(&mut late, 1.0),
+            at(&mut reach, 0.5),
+            at(&mut reach, 0.95),
+            at(&mut reach, 1.0),
+        ));
+    }
+    let said = format!("(middle / 19 in 20 / worst) {}", said.join("; "));
+    if shown {
+        report.check("a background page keeps time, with the window minimized too", kept_time, said);
+    } else {
+        report.info("a background page that is not laid out", if rows.is_empty() { "did not finish ten seconds of ticks in time".to_string() } else { said });
+    }
+    let _ = state.with_session(|session| Ok(extensions::remove(session.db(), ID)?));
+    let _ = window.eval(&format!("document.getElementById('slate-probe-home-{ID}')?.remove()"));
 }
 
 /// A phone pairs with the open profile over the network and streams a saved video.

@@ -114,10 +114,18 @@ fn text<'a>(args: &'a Value, name: &str) -> Result<&'a str, AppError> {
     args.get(name).and_then(Value::as_str).ok_or(AppError::NotAllowed)
 }
 
+/// The app's clock: milliseconds since it was first asked. What extensions time their work
+/// against, because a page's own timers are not to be trusted.
+pub fn host_ms() -> f64 {
+    static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    START.get_or_init(std::time::Instant::now).elapsed().as_secs_f64() * 1000.0
+}
+
 fn call(app: &AppHandle, id: &str, method: &str, args: &Value) -> CmdResult<Value> {
     let state = app.state::<AppState>();
     let ext = state.with_session(|session| Ok(extensions::running(session.db(), id)?))?;
     match method {
+        "time.now" => Ok(json!((host_ms() * 10.0).round() / 10.0)),
         "storage.get" => state.with_session(|session| Ok(json!(extensions::data_get(session.db(), id, text(args, "key")?)?))),
         "storage.set" => state.with_session(|session| {
             extensions::data_set(session.db(), id, text(args, "key")?, text(args, "value")?)?;

@@ -31,7 +31,17 @@
       );
     });
     frame.src = "http://ext.localhost/__ID__/__FILE__";
-    document.body.appendChild(frame);
+    // A background page is kept as the app keeps them (the class), or, to show why it does,
+    // in a part of the window that is not laid out at all.
+    let home = document.body;
+    if ("__KEPT__") {
+      home = document.createElement("div");
+      home.id = "slate-probe-home-__ID__";
+      if ("__KEPT__" === "hidden") home.hidden = true;
+      else home.className = "extension-backgrounds";
+      document.body.appendChild(home);
+    }
+    home.appendChild(frame);
     note("frame added");
   } catch (error) {
     note("failed " + error);

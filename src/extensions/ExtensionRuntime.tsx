@@ -11,7 +11,8 @@ export function runsHere(extension: Installed, entry: "view" | "settings" | "bac
 
 /**
  * Keeps the extensions of the open profile running: listens for what their pages ask, and
- * holds the background page of each one that is switched on. It lives inside the browser
+ * holds the background page of each one that is switched on, out of sight but laid out (see
+ * `.extension-backgrounds` in the styles for why). It lives inside the browser
  * screen, so locking the app takes every extension page down with it.
  */
 export default function ExtensionRuntime({ extensions }: { extensions: Installed[] }) {
@@ -22,7 +23,7 @@ export default function ExtensionRuntime({ extensions }: { extensions: Installed
   }, []);
 
   return (
-    <div className="extension-backgrounds" hidden>
+    <div className="extension-backgrounds" aria-hidden="true" inert>
       {extensions
         .filter((extension) => runsHere(extension, "background"))
         .map((extension) => (

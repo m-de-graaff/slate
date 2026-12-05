@@ -53,6 +53,8 @@
     net: { fetch: (url, options) => call("net.fetch", { url, ...(options || {}) }) },
     cookies: { names: (host) => call("cookies.names", { host }) },
     tabs: { open: (url) => call("tabs.open", { url }) },
+    // The app's own clock, in milliseconds.
+    time: { now: () => call("time.now") },
     provide: (name, handler) => {
       offers.set(String(name), handler);
     },
@@ -62,6 +64,7 @@
   Object.freeze(slate.net);
   Object.freeze(slate.cookies);
   Object.freeze(slate.tabs);
+  Object.freeze(slate.time);
   Object.defineProperty(window, "slate", { value: Object.freeze(slate), writable: false, configurable: false });
 
   // Once the page's own scripts have run and made their offers.

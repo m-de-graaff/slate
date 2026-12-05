@@ -178,6 +178,51 @@ Each ships on its own.
 7. **Downloads.** `fetch-media`.
 8. **Panic key.** `lock`.
 
+## Step 4, Sync: timing measured first (2026-12-05)
+
+The user chose to move all of device sync out: protocols and timing in TypeScript too. The
+worry was that a background page cannot keep time. Measured in the running app by the
+self-test, with the loop the built-in driver runs (every 15 ms, work out a move, hand it to
+the app):
+
+| Background page kept | Timer ticks | A call reaching the app |
+|---|---|---|
+| in a part of the window that is not laid out (`hidden`, as step 1 had it) | one a second | under 1 ms, but the page then waits up to 3.6 s for the answer |
+| one pixel, transparent | one a second | the same |
+| 16 pixels inside the window, underneath everything | all of them, at most 2 ms late | 0.3 ms usually, 2 ms for 19 in 20, 20 ms at worst |
+
+The last row held with the window minimized as well. The built-in loop sleeps 15 ms on a
+thread, so it is no better. Background pages are therefore kept the third way, and the
+self-test fails if such a page loses more than one tick in ten or is late by 10 ms.
+
+Not measured: a video in full screen over the whole window, the window fully covered by
+another program's, and hours of running. This rests on how the engine treats frames it
+thinks nobody can see, which can change with a WebView2 update; the self-test is the guard.
+If it ever fails, the fallback is a block that plays writes the extension timed ahead.
+
+`slate.time.now()` gives every extension the app's clock. It needs no permission.
+
+### Stages
+
+Each leaves the app working; the Rust code goes only in the last.
+
+1. **The logic, in `extensions/sync`.** Funscript reading and the line between actions, the
+   plan that sends each move once, the clock and what counts as a jump, the Handy (both
+   firmwares) and Sam Neo 2 packets, the Intiface messages. Pure functions; every Rust test
+   of `core/scripts.rs`, `haptics/mod.rs` (the plan), `bluetooth/protocol.rs` and
+   `buttplug.rs` ported.
+2. **Blocks.** `bluetooth` (find devices by advertised name, connect, write, be told when
+   one goes), `video-clock` (where the video in a tab or the player is, pushed to the page),
+   a socket to a program on this computer for Intiface, reading a folder the user chose,
+   and the attached and kept scripts in their present tables. Events from the app to a page.
+3. **Places.** A toolbar button, a bar under the toolbar, a strip in the player.
+4. **The extension.** Its background page drives; its bar, strip and settings replace
+   `SyncBar`, the player's sync strip and Settings → Sync. Script Finder `needs` it and
+   hands scripts over by `slate.call`; `script_target` and `script_attach_fetched` go.
+5. **Parity, then deletion.** The list of what sync does today checked item by item in the
+   running app with a device; then `haptics/` goes, except what Page badges and Script
+   Maker still use until step 5 of the main list.
+
 ## Risks
 
 - **The building-block list grows until plain Slate is the old app again.** The rule under
