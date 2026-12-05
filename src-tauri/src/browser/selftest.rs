@@ -468,9 +468,9 @@ fn capture_checks(app: &AppHandle, report: &mut Report, port: u16) {
 
     // A script is made from a saved video: ffmpeg reads it, decrypted, from the loopback
     // server. A clip without up-and-down movement is still read; only then is it turned down.
-    let haptics = app.state::<crate::haptics::Haptics>();
-    let _ = crate::haptics::script_make(app.clone(), app.state::<AppState>(), clip, None);
-    let finished = || crate::haptics::script_make_status(haptics.clone()).filter(|s| s.state != "running");
+    let made_scripts = app.state::<crate::scripts::Scripts>();
+    let _ = crate::scripts::script_make(app.clone(), app.state::<AppState>(), clip, None);
+    let finished = || crate::scripts::script_make_status(made_scripts.clone()).filter(|s| s.state != "running");
     wait_for(90, || finished().is_some());
     let made = finished();
     report.check(
@@ -481,36 +481,21 @@ fn capture_checks(app: &AppHandle, report: &mut Report, port: u16) {
         format!("{made:?}"),
     );
     if made.as_ref().is_some_and(|s| s.state == "done") {
-        let tuning = crate::haptics::TuningArg { strength: 0.5, detail: 0.3, smoothness: 0.1 };
-        let shaped = crate::haptics::script_shape(haptics.clone(), tuning);
+        let tuning = crate::scripts::TuningArg { strength: 0.5, detail: 0.3, smoothness: 0.1 };
+        let shaped = crate::scripts::script_shape(made_scripts.clone(), tuning);
         report.check(
             "a made script can be shaped again without reading the video",
             shaped.as_ref().is_some_and(|s| s.video == clip && !s.graph.is_empty() && s.graph.iter().all(|p| (25..=75).contains(p))),
             format!("{shaped:?}"),
         );
+        // What the player hands the Sync extension to play before the script is kept.
+        let text = crate::scripts::script_made_text(made_scripts.clone(), tuning);
+        report.check(
+            "a made script is handed over as a script's text without being attached again",
+            text.as_ref().is_some_and(|m| m.video == clip && slate_core::scripts::parse(&m.text).is_some()),
+            format!("{:?}", text.map(|m| m.text.len())),
+        );
     }
-
-    // A script in the user's own folder is found by the video's title and attached.
-    let folder = browser.data_root().join("selftest-scripts");
-    let _ = fs::create_dir_all(folder.join("nested"));
-    let _ = fs::write(folder.join("nested").join("Selftest Clip.funscript"), r#"{"actions":[{"at":0,"pos":0},{"at":400,"pos":100}]}"#);
-    let _ = fs::write(folder.join("Unrelated Scene.funscript"), r#"{"actions":[{"at":0,"pos":0}]}"#);
-    let prefs = crate::haptics::Prefs { folder: folder.display().to_string(), ..Default::default() };
-    let _ = crate::haptics::haptics_set_prefs(app.clone(), app.state(), app.state::<AppState>(), prefs);
-    let suggested = tauri::async_runtime::block_on(crate::haptics::script_suggest(app.clone(), Some(clip), None));
-    let name = suggested.as_ref().ok().and_then(|s| s.as_ref().map(|s| s.name.clone()));
-    report.check("a script in the user's folder is found by the video's title", name.as_deref() == Some("Selftest Clip.funscript"), format!("{name:?}"));
-    let path = suggested.ok().flatten().map(|s| s.path).unwrap_or_default();
-    let used = crate::haptics::script_attach_found(app.clone(), app.state::<AppState>(), clip, path);
-    report.check(
-        "the found script is attached to the video",
-        used.as_ref().is_ok_and(|a| a.as_ref().is_some_and(|a| a.actions == 2)),
-        format!("{:?}", used.map_err(|e| e.to_string())),
-    );
-    let outside = crate::haptics::script_attach_found(app.clone(), app.state::<AppState>(), clip, browser.data_root().join("settings.json").display().to_string());
-    report.check("a file outside the folder is never read", matches!(outside, Ok(None)), format!("{:?}", outside.map_err(|e| e.to_string())));
-    let _ = crate::haptics::haptics_set_prefs(app.clone(), app.state(), app.state::<AppState>(), crate::haptics::Prefs::default());
-    let _ = fs::remove_dir_all(&folder);
 
     // Real playback in the app's window: load, seek to 5 s, and have a picture there.
     crate::library::NOTES.lock().unwrap_or_else(|p| p.into_inner()).clear();
@@ -647,7 +632,7 @@ fn extension_checks(app: &AppHandle, report: &mut Report, port: u16) {
     timing_checks(app, report, true, &|id, file| host_in(id, file, "", "shown"));
 
     // The real Script Finder, where the extensions folder is checked out and built: its
-    // background page starts in the same frame and answers what device sync asks it.
+    // background page starts in the same frame and answers what the Sync extension asks it.
     let built = Path::new(env!("CARGO_MANIFEST_DIR")).join("../extensions/dist/script-finder.slate");
     let Ok(bytes) = fs::read(&built) else {
         report.info("Script Finder", "not built here (extensions/dist), so not started");
@@ -1045,7 +1030,7 @@ pub fn run(app: AppHandle) {
         browser.media_active(),
     );
 
-    // Device sync reads the video's clock and follows the page while it stays there.
+    // The video's clock is read from the page, for extensions that follow videos.
     let read_clock = |app: &AppHandle| {
         let (tx, rx) = std::sync::mpsc::channel();
         browser::video_clock(app, a, move |clock| {
@@ -1061,30 +1046,6 @@ pub fn run(app: AppHandle) {
         matches!((first, later), (Some(f), Some(l)) if f.playing && l.time_ms > f.time_ms),
         format!("{first:?} then {later:?}"),
     );
-    let script = r#"{"actions":[{"at":0,"pos":0},{"at":500,"pos":100}]}"#;
-    let attached = crate::haptics::haptics_tab_attach(app.clone(), app.state::<AppState>(), a, "selftest.funscript".into(), script.into());
-    report.check(
-        "a script attached to the page is followed",
-        attached.as_ref().is_ok_and(|s| s.following && s.script.is_some()),
-        format!("{:?}", attached.as_ref().map(|s| (s.following, s.script.is_some())).map_err(|e| e.to_string())),
-    );
-    let followed = wait_for(5, || {
-        crate::haptics::haptics_tab(app.clone(), app.state::<AppState>(), a).is_ok_and(|s| s.video.is_some_and(|v| v.playing))
-    });
-    report.check("the followed tab reports its video playing", followed, followed);
-    let _ = browser::navigate(&app, a, &format!("{base}/two"));
-    wait_for(30, || loaded(a, "Selftest Two"));
-    let left = wait_for(5, || crate::haptics::haptics_tab(app.clone(), app.state::<AppState>(), a).is_ok_and(|s| !s.following));
-    report.check("going to another page stops following", left, left);
-    let _ = browser::navigate(&app, a, &format!("{base}/video"));
-    wait_for(30, || loaded(a, "Selftest Video"));
-    let back = crate::haptics::haptics_tab(app.clone(), app.state::<AppState>(), a);
-    report.check(
-        "coming back to the page follows its remembered script",
-        back.as_ref().is_ok_and(|s| s.following),
-        format!("{:?}", back.as_ref().map(|s| s.following).map_err(|e| e.to_string())),
-    );
-    let _ = crate::haptics::haptics_tab_detach(app.clone(), app.state::<AppState>(), a);
     let _ = browser::navigate(&app, a, &format!("{base}/two"));
     wait_for(30, || loaded(a, "Selftest Two"));
     report.check(
@@ -1127,49 +1088,43 @@ pub fn run(app: AppHandle) {
     browser::activate_tab(&app, a);
     let _ = browser::navigate(&app, a, &format!("{base}/thumbs"));
     wait_for(30, || loaded(a, "Selftest Thumbs"));
-    let prefs = crate::haptics::Prefs { folder: folder.display().to_string(), mark_pages: true, ..Default::default() };
-    let _ = crate::haptics::haptics_set_prefs(app.clone(), app.state(), app.state::<AppState>(), prefs);
-    let marked = || crate::haptics::haptics_tab(app.clone(), app.state::<AppState>(), a).map(|s| s.marked).unwrap_or(0);
+    let prefs = crate::scripts::MarkPrefs { folder: folder.display().to_string(), mark_pages: true, ..Default::default() };
+    let _ = crate::scripts::marks_set_prefs(app.clone(), app.state(), app.state::<AppState>(), prefs);
+    let marked = || crate::scripts::page_marks(app.clone(), a).marked;
     let found = wait_for(15, || marked() == 1);
     let badges = engine::eval(&app, a, "[...document.querySelectorAll('.slate-mark')].map(m => m.closest('li').innerText.trim())");
     report.check("the one video a script fits is badged", found && badges.contains("Morning Swim") && !badges.contains("Evening"), format!("{} {badges}", marked()));
-    let _ = crate::haptics::haptics_tab_only(app.clone(), a, true);
+    let _ = crate::scripts::page_marks_only(app.clone(), a, true);
     let shown = || engine::eval(&app, a, "[...document.querySelectorAll('li')].filter(li => li.offsetParent !== null).length");
     report.check("only the badged video is shown when asked", wait_for(5, || shown() == "1"), shown());
-    let _ = crate::haptics::haptics_tab_only(app.clone(), a, false);
+    let _ = crate::scripts::page_marks_only(app.clone(), a, false);
     report.check("everything is shown again", wait_for(5, || shown() == "3"), shown());
 
-    // A script downloaded while one is wanted for a page is attached to it, not cancelled; the
-    // working copy is gone afterwards.
-    let thumbs = format!("{base}/thumbs");
-    crate::haptics::expect_script(&app, crate::haptics::Target::Page { tab: a, url: thumbs.clone() });
+    // A script downloaded while an extension expects one is taken, not cancelled; the working
+    // copy is gone afterwards. Whether it reaches the extension's page is its own tests' matter.
+    crate::extensions::files::expect_for_selftest("selftest", "funscript", 60.0);
     let cancelled_before = engine::DOWNLOADS_CANCELLED.load(Ordering::Relaxed);
     engine::eval(&app, a, "location.href = '/get-script'; 1");
-    let script = || crate::haptics::haptics_tab(app.clone(), app.state::<AppState>(), a).ok().and_then(|s| s.script);
-    let caught = wait_for(20, || script().is_some());
-    report.check(
-        "a script downloaded for a page is attached to it",
-        caught && script().is_some_and(|s| s.name == "Morning Swim.funscript" && s.actions == 3),
-        format!("{:?}", script().map(|s| (s.name, s.actions))),
-    );
-    report.check("it was not cancelled", engine::DOWNLOADS_CANCELLED.load(Ordering::Relaxed) == cancelled_before, "");
+    // A download nobody expects is cancelled as it starts, well within this.
+    thread::sleep(Duration::from_secs(3));
+    report.check("a script download an extension expects is not cancelled", engine::DOWNLOADS_CANCELLED.load(Ordering::Relaxed) == cancelled_before, "");
     let leftovers = || {
         fs::read_dir(browser.work_root())
             .map(|d| d.filter_map(Result::ok).filter(|e| e.file_name().to_string_lossy().starts_with("caught-")).count())
             .unwrap_or(0)
     };
     report.check("the downloaded copy is removed", wait_for(5, || leftovers() == 0), leftovers());
-    let _ = crate::haptics::haptics_tab_detach(app.clone(), app.state::<AppState>(), a);
+    crate::extensions::files::stop(&app, Some("selftest"));
     // A fresh page: Chromium holds back a second automatic download from the same one.
     let _ = browser::navigate(&app, a, &format!("{base}/"));
     wait_for(30, || loaded(a, "Selftest One"));
     engine::eval(&app, a, "location.href = '/get-script'; 1");
     report.check(
-        "once caught, the next script download is cancelled again",
+        "once nobody expects one, the next script download is cancelled again",
         wait_for(10, || engine::DOWNLOADS_CANCELLED.load(Ordering::Relaxed) > cancelled_before),
         "",
     );
-    let _ = crate::haptics::haptics_set_prefs(app.clone(), app.state(), app.state::<AppState>(), crate::haptics::Prefs::default());
+    let _ = crate::scripts::marks_set_prefs(app.clone(), app.state(), app.state::<AppState>(), crate::scripts::MarkPrefs::default());
     let _ = fs::remove_dir_all(&folder);
 
     // Cycling and closing.

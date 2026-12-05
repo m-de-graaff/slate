@@ -1,4 +1,4 @@
-//! The desktop app: the browser, capture, the library, haptics and the phone server.
+//! The desktop app: the browser, capture, the library, scripts, extensions and the phone server.
 
 use tauri::{Manager, RunEvent, WindowEvent};
 use tauri_plugin_global_shortcut::ShortcutState;
@@ -8,7 +8,7 @@ use crate::crypto::KdfParams;
 use crate::state::AppState;
 #[cfg(debug_assertions)]
 use crate::devcontrol;
-use crate::{browser, capture, commands, extensions, haptics, hotkey, library, lockwatch, net, sync, updates};
+use crate::{browser, capture, commands, extensions, hotkey, library, lockwatch, net, scripts, sync, updates};
 
 pub fn run() {
     let app = tauri::Builder::default()
@@ -67,7 +67,7 @@ pub fn run() {
             app.manage(Browser::new(&data_root));
             app.manage(capture::Jobs::new(&data_root));
             app.manage(sync::Sharing::default());
-            app.manage(haptics::Haptics::default());
+            app.manage(scripts::Scripts::default());
             // Every tab is pointed at this proxy. Without it nothing may load, so a proxy that
             // cannot start stops the app.
             app.manage(net::Net::start(dns)?);
@@ -141,43 +141,27 @@ pub fn run() {
             commands::get_settings,
             commands::set_settings,
             commands::set_hotkey_paused,
-            haptics::haptics_status,
-            haptics::haptics_connect,
-            haptics::haptics_disconnect,
-            haptics::haptics_scan,
-            haptics::haptics_bluetooth,
-            haptics::haptics_set_prefs,
-            haptics::haptics_test,
-            haptics::haptics_load,
-            haptics::haptics_clock,
+            scripts::marks_prefs,
+            scripts::marks_set_prefs,
+            scripts::page_marks,
+            scripts::page_marks_only,
+            scripts::page_script,
+            scripts::scripts_folder_count,
+            scripts::script_online_status,
             extensions::video::extension_player_clock,
-            haptics::haptics_tab,
-            haptics::haptics_tab_attach,
-            haptics::haptics_tab_detach,
-            haptics::script_make,
-            haptics::script_make_status,
-            haptics::script_make_cancel,
-            haptics::script_shape,
-            haptics::script_feel,
-            haptics::script_keep,
-            haptics::scripts_folder_count,
-            haptics::script_suggest,
-            haptics::script_attach_found,
-            haptics::haptics_tab_attach_found,
-            haptics::haptics_tab_only,
-            haptics::script_target,
-            haptics::script_open_found,
-            haptics::script_online_status,
-            haptics::script_attach_fetched,
-            haptics::script_export,
-            haptics::script_keep_page,
-            haptics::scripts_kept,
-            haptics::script_kept_delete,
-            haptics::script_kept_attach,
-            haptics::script_kept_export,
-            haptics::scripts_list,
-            haptics::script_attach,
-            haptics::script_detach,
+            scripts::script_make,
+            scripts::script_make_status,
+            scripts::script_make_cancel,
+            scripts::script_shape,
+            scripts::script_made_text,
+            scripts::script_keep,
+            scripts::scripts_kept,
+            scripts::script_kept_delete,
+            scripts::script_kept_attach,
+            scripts::script_kept_export,
+            scripts::scripts_list,
+            scripts::script_attach,
+            scripts::script_detach,
             commands::set_search_engine,
             commands::network_status,
             commands::network_set_dns,

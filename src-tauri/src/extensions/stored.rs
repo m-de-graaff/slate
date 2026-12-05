@@ -93,7 +93,7 @@ fn answer(conn: &Connection, method: &str, args: &Value, here: &Here) -> Result<
             let folder = here.downloads.ok_or_else(|| AppError::Internal("no downloads folder".to_string()))?;
             json!(save(folder, name, script)?)
         }
-        // What the built-in device sync stored, for an extension to take over once. Settings
+        // What device sync stored when it was built in, for an extension to take over once. Settings
         // are an object; anything else there is nothing to take over.
         "stored.formerSettings" => {
             let stored = slate_core::db::get_meta(conn, "haptics")?;

@@ -109,6 +109,7 @@ holds the extensions themselves and the script that packs them.
 | `src-tauri/src/` | The desktop app (Rust): browser engine, proxy, locking, the blocks extensions use |
 | `src-tauri/core/` | `slate-core`: the vault and everything shared with the phone app |
 | `src-tauri/src/extensions/` | Serving extension pages, checking their calls, and one module per permission |
+| `src-tauri/src/scripts/`, `src/scripts/` | Marks on the videos of web pages that have a script, and making a script from a video. Playing one on a device is the Sync extension's work |
 | `docs/plans/` | The design of each part, with what was built and what was measured |
 | `extensions/` | A checkout of slate-extensions, ignored by this repository |
 

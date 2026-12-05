@@ -3,9 +3,9 @@ import userEvent from "@testing-library/user-event";
 import { beforeEach, expect, test, vi } from "vitest";
 import Library from "./Library";
 import { libraryApi, type Playlist, type Video } from "./api";
-import { hapticsApi } from "../haptics/api";
+import { scriptsApi } from "../scripts/api";
 
-vi.mock("../haptics/api", () => ({ hapticsApi: { scripts: vi.fn(), kept: vi.fn(), attachKept: vi.fn(), exportKept: vi.fn(), deleteKept: vi.fn() } }));
+vi.mock("../scripts/api", () => ({ scriptsApi: { scripts: vi.fn(), kept: vi.fn(), attachKept: vi.fn(), exportKept: vi.fn(), deleteKept: vi.fn() } }));
 
 vi.mock("./api", async () => {
   const actual = await vi.importActual<typeof import("./api")>("./api");
@@ -50,7 +50,7 @@ const evenings: Playlist = { id: 9, name: "Evenings", videos: [1, 3] };
 beforeEach(() => {
   vi.clearAllMocks();
   mocked.videos.mockResolvedValue(videos);
-  vi.mocked(hapticsApi.scripts).mockResolvedValue([]);
+  vi.mocked(scriptsApi.scripts).mockResolvedValue([]);
   mocked.playlists.mockResolvedValue([evenings]);
 });
 
@@ -153,7 +153,7 @@ test("an empty library says how to save a video", async () => {
 });
 
 test("videos with a script are marked, and can be the only ones shown", async () => {
-  vi.mocked(hapticsApi.scripts).mockResolvedValue([{ video: 2, name: "walk.funscript", actions: 40, duration_ms: 60_000 }]);
+  vi.mocked(scriptsApi.scripts).mockResolvedValue([{ video: 2, name: "walk.funscript", actions: 40, duration_ms: 60_000 }]);
   render(<Library onPlay={() => {}} />);
   const river = await screen.findByRole("button", { name: "Play River walk" });
   expect(await within(river).findByText("Script")).toBeInTheDocument();
@@ -163,27 +163,27 @@ test("videos with a script are marked, and can be the only ones shown", async ()
 });
 
 test("scripts kept in the vault are listed, attached to a video, exported and deleted", async () => {
-  const haptics = vi.mocked(hapticsApi);
+  const scripts = vi.mocked(scriptsApi);
   mocked.videos.mockResolvedValue([video(1, "Morning swim")]);
   mocked.playlists.mockResolvedValue([]);
-  haptics.scripts.mockResolvedValue([]);
-  haptics.kept.mockResolvedValue([
+  scripts.scripts.mockResolvedValue([]);
+  scripts.kept.mockResolvedValue([
     { id: 7, name: "BrattySis Lana Rhoades.funscript", page: "https://www.pornhub.com/view_video.php?viewkey=x", actions: 900, duration_ms: 600_000, added_at: 1 },
   ]);
-  haptics.attachKept.mockResolvedValue(true);
-  haptics.exportKept.mockResolvedValue(String.raw`C:\Users\you\Downloads\BrattySis Lana Rhoades.funscript`);
-  haptics.deleteKept.mockResolvedValue();
+  scripts.attachKept.mockResolvedValue(true);
+  scripts.exportKept.mockResolvedValue(String.raw`C:\Users\you\Downloads\BrattySis Lana Rhoades.funscript`);
+  scripts.deleteKept.mockResolvedValue();
   render(<Library onPlay={() => {}} />);
   await userEvent.click(await screen.findByRole("button", { name: "Scripts" }));
   const list = await screen.findByRole("list", { name: "Kept scripts" });
   expect(within(list).getByText(/900 moves/)).toHaveTextContent("pornhub.com");
   await userEvent.selectOptions(screen.getByRole("combobox", { name: /Attach BrattySis/ }), "1");
-  expect(haptics.attachKept).toHaveBeenCalledWith(7, 1);
+  expect(scripts.attachKept).toHaveBeenCalledWith(7, 1);
   expect(await screen.findByText("Attached to Morning swim.")).toBeInTheDocument();
   await userEvent.click(screen.getByRole("button", { name: "Export file" }));
   expect(await screen.findByText(/outside Slate's vault/)).toBeInTheDocument();
   await userEvent.click(screen.getByRole("button", { name: /Delete BrattySis/ }));
   await userEvent.click(screen.getByRole("button", { name: "Delete for good" }));
-  expect(haptics.deleteKept).toHaveBeenCalledWith(7);
+  expect(scripts.deleteKept).toHaveBeenCalledWith(7);
   expect(await screen.findByText(/Scripts you keep appear here/)).toBeInTheDocument();
 });

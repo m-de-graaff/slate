@@ -358,7 +358,7 @@ button.small { height: 26px; margin-top: 0; padding: 0 10px; font-size: 12px; }
 .downloads-view .note.warn { padding: 10px 12px; border: 1px solid rgba(229, 180, 84, 0.25); border-radius: var(--radius); background: rgba(229, 180, 84, 0.06); color: var(--warn); }
 .downloads-view code, .tools-settings code { font-family: ui-monospace, "Cascadia Code", Consolas, monospace; font-size: 12px; color: var(--text); }
 .media-list, .job-list, .tool-list { list-style: none; margin: 14px 0 0; padding: 0; }
-.job, .sync-text { font-variant-numeric: tabular-nums; }
+.job, .bar-text { font-variant-numeric: tabular-nums; }
 .media-row, .job { display: flex; align-items: center; gap: 12px; min-height: 44px; padding: 8px 0; border-top: 1px solid var(--border); }
 .media-row:first-child, .job:first-child { border-top: none; }
 .script-row { display: flex; align-items: center; gap: 12px; min-height: 44px; padding: 8px 0; margin-bottom: 4px; border-bottom: 1px solid var(--border); }
@@ -423,7 +423,7 @@ button.small { height: 26px; margin-top: 0; padding: 0 10px; font-size: 12px; }
 .library-head form.row { align-items: center; }
 .library-head form input { width: 240px; height: 28px; }
 .library-tools { display: flex; align-items: center; gap: 6px; }
-.sync-row { display: flex; align-items: center; gap: 8px; margin-top: 14px; padding: 8px 10px; border: 1px solid var(--border); border-radius: var(--radius-lg); background: rgba(255, 255, 255, 0.02); color: var(--accent); font-size: 13px; }
+.player-script { display: flex; align-items: center; gap: 8px; margin-top: 14px; padding: 8px 10px; border: 1px solid var(--border); border-radius: var(--radius-lg); background: rgba(255, 255, 255, 0.02); color: var(--accent); font-size: 13px; }
 /* Making a script: a card under the sync row. */
 .make-strip { margin-top: 8px; padding: 12px; border: 1px solid var(--border); border-radius: var(--radius-lg); background: var(--panel); }
 .make-row { display: flex; align-items: center; gap: 8px; }
@@ -442,27 +442,17 @@ button.small { height: 26px; margin-top: 0; padding: 0 10px; font-size: 12px; }
 .make-sliders { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; }
 .make-slider { margin: 0; display: flex; flex-direction: column; gap: 6px; font-size: 12px; color: var(--text-2); }
 .make-slider input { width: 100%; accent-color: var(--accent); }
-.toolbar .sync { width: auto; min-width: 28px; gap: 4px; padding: 0 6px; font-size: 12px; font-variant-numeric: tabular-nums; }
-.toolbar .sync.on { color: var(--accent); }
-.sync-bar .filter-toggle { height: 26px; font-size: 12px; }
-.sync-bar { display: flex; align-items: center; gap: 8px; min-height: 40px; padding: 0 10px 0 14px; border-bottom: 1px solid var(--border); background: rgba(255, 255, 255, 0.02); color: var(--accent); font-size: 13px; }
-.sync-bar .error { margin: 0; font-size: 12px; }
-.sync-bar .icon-only { width: 28px; padding: 0; justify-content: center; }
-.sync-text { flex: 1; min-width: 0; color: var(--text-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.sync-text strong { color: var(--text); font-weight: 500; }
+.toolbar .marks { width: auto; min-width: 28px; gap: 4px; padding: 0 6px; font-size: 12px; font-variant-numeric: tabular-nums; }
+.toolbar .marks.on { color: var(--accent); }
+.marks-bar .filter-toggle { height: 26px; font-size: 12px; }
+.marks-bar { display: flex; align-items: center; gap: 8px; min-height: 40px; padding: 0 10px 0 14px; border-bottom: 1px solid var(--border); background: rgba(255, 255, 255, 0.02); color: var(--accent); font-size: 13px; }
+.marks-bar .error { margin: 0; font-size: 12px; }
+.marks-bar .icon-only { width: 28px; padding: 0; justify-content: center; }
+.bar-text { flex: 1; min-width: 0; color: var(--text-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bar-text strong { color: var(--text); font-weight: 500; }
 /* Status lines and messages can be selected and copied. */
-.sync-text, .sync-bar .error, .note, .error { user-select: text; cursor: text; }
+.bar-text, .marks-bar .error, .note, .error { user-select: text; cursor: text; }
 .muted { color: var(--text-3); }
-.haptics-connected { display: flex; align-items: center; gap: 10px; margin-top: 12px; }
-.haptics-connected > span:nth-child(2) { flex: 1; }
-.status-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--text-3); }
-.status-dot.on { background: var(--ok); box-shadow: 0 0 0 3px rgba(76, 195, 138, 0.15); }
-.haptic-devices { list-style: none; margin: 10px 0 0; padding: 0; }
-.haptic-devices li { display: flex; align-items: center; gap: 12px; min-height: 44px; border-top: 1px solid var(--border); }
-.haptic-devices li:first-child { border-top: none; }
-.haptic-name { flex: 1; display: flex; flex-direction: column; color: var(--text); }
-.haptic-name .muted { font-size: 12px; }
-.range-pair input[type="range"] { flex: 1; }
 input[type="range"] { width: 100%; max-width: 320px; accent-color: var(--accent); }
 .library-tools .sort-select { height: 28px; width: auto; margin: 0; padding: 0 8px; font-size: 12px; color: var(--text-2); background: var(--panel); border: 1px solid var(--border); border-radius: var(--radius); }
 .search-wrap { display: flex; align-items: center; gap: 6px; height: 28px; width: 200px; padding: 0 8px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--panel); color: var(--text-3); }
@@ -601,7 +591,7 @@ button.small.danger { color: var(--danger); }
 }
 .extension-frame { display: block; width: 100%; height: 100%; border: 0; background: var(--bg); color-scheme: dark; }
 .extension-frame.fit { height: 240px; margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--border); background: transparent; }
-/* An extension's bar under the toolbar, where the sync bar goes: as tall as its page says,
+/* An extension's bar under the toolbar, where the marks bar goes: as tall as its page says,
    but never so tall that it takes the page away. */
 .extension-frame.bar { flex: none; box-sizing: content-box; height: 40px; max-height: 200px; border-bottom: 1px solid var(--border); background: transparent; }
 /* An extension's strip in the player, under the sync row. */

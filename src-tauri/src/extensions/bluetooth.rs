@@ -6,8 +6,7 @@
 //! the bytes. What the app keeps is who connected what. A device belongs to the extension that
 //! connected it, and nobody else writes to it or lets it go.
 //!
-//! Bluetooth itself runs on a thread of its own, as the built-in driver's does
-//! (`haptics/bluetooth`), started by the first call that needs it. Writes do not go through
+//! Bluetooth itself runs on a thread of its own, started by the first call that needs it. Writes do not go through
 //! that thread's inbox: they are put in the device's own outbox and a task of that device
 //! sends them in order.
 
@@ -664,8 +663,8 @@ async fn work(inbox: &mut mpsc::UnboundedReceiver<Order>, tell: &Tell) -> Result
                     Ok(tx) => {
                         let outbox = Outbox::new(stop);
                         if lock(&STATE).table.connected(&ext, &device, outbox.clone()) {
-                            // With the device's confirmation where it gives one, as the built-in driver
-                            // always wrote: a Sam Neo 2 sent its two packets (vibration, then suction)
+                            // With the device's confirmation where it gives one, as the driver that was
+                            // once built in always wrote: a Sam Neo 2 sent its two packets (vibration, then suction)
                             // back to back without it obeyed only the first.
                             let how = if tx.properties.contains(CharPropFlags::WRITE) { WriteType::WithResponse } else { WriteType::WithoutResponse };
                             let link_to = Linked { peripheral, tx, how };
@@ -740,7 +739,7 @@ async fn join(peripheral: &Peripheral, link: &Link) -> Result<Characteristic, St
     let find = |uuid| peripheral.characteristics().into_iter().find(|c: &Characteristic| c.service_uuid == link.service && c.uuid == uuid);
     let tx = find(link.tx).ok_or("it is not the device it seemed to be")?;
     if let Some(rx) = link.rx.and_then(find) {
-        // As the built-in driver does: a device that will not be listened to is still driven.
+        // A device that will not be listened to is still driven.
         let _ = peripheral.subscribe(&rx).await;
     }
     Ok(tx)

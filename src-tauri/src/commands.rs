@@ -30,7 +30,7 @@ pub fn unlock(app: AppHandle, state: State<'_, AppState>, passcode: String) -> C
     crate::browser::shutdown(&app);
     let result = state.unlock(&passcode);
     if result.is_ok() {
-        crate::haptics::opened(&app);
+        crate::scripts::opened(&app);
     }
     if matches!(result, Err(AppError::WrongPasscode)) {
         let delay = u64::from(state.failed_unlocks()).min(MAX_BACKOFF_SECS);
@@ -50,7 +50,7 @@ pub fn unlock_profile(app: AppHandle, state: State<'_, AppState>, id: String, pa
     crate::browser::shutdown(&app);
     let result = state.unlock_profile(&id, &passcode);
     if result.is_ok() {
-        crate::haptics::opened(&app);
+        crate::scripts::opened(&app);
     }
     if matches!(result, Err(AppError::WrongPasscode)) {
         let delay = u64::from(state.failed_unlocks()).min(MAX_BACKOFF_SECS);
@@ -64,7 +64,7 @@ pub fn create_and_open_profile(app: AppHandle, state: State<'_, AppState>, passc
     crate::browser::shutdown(&app);
     let result = state.create_and_open(&passcode);
     if result.is_ok() {
-        crate::haptics::opened(&app);
+        crate::scripts::opened(&app);
     }
     result
 }
@@ -74,7 +74,7 @@ pub fn start_ephemeral(app: AppHandle, state: State<'_, AppState>) -> CmdResult<
     crate::browser::shutdown(&app);
     let result = state.start_ephemeral();
     if result.is_ok() {
-        crate::haptics::opened(&app);
+        crate::scripts::opened(&app);
     }
     result
 }

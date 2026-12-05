@@ -1,4 +1,4 @@
-import { act, render, screen } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, expect, test, vi } from "vitest";
 import Browser from "./Browser";
@@ -6,6 +6,7 @@ import { api } from "../api";
 import { browserApi, type TabsSnapshot } from "../browser/api";
 import { extensionsApi, type Installed } from "../extensions/api";
 import { extensionHost } from "../extensions/host";
+import { scriptsApi, type PageMarks } from "../scripts/api";
 
 let tabsHandler: ((snapshot: TabsSnapshot) => void) | undefined;
 let focusHandler: (() => void) | undefined;
@@ -96,8 +97,9 @@ vi.mock("../library/Library", () => ({
 }));
 vi.mock("../library/Player", () => ({ default: () => <div role="region" aria-label="Player" /> }));
 
-// The built-in bar has its own tests; here only its place matters.
-vi.mock("../haptics/SyncBar", () => ({ default: () => <div role="region" aria-label="Device sync bar" /> }));
+// The marks bar has its own tests; here only its place matters, and when its button shows.
+vi.mock("../scripts/MarksBar", () => ({ default: () => <div role="region" aria-label="Marks bar" /> }));
+vi.mock("../scripts/api", () => ({ scriptsApi: { pageMarks: vi.fn() } }));
 
 vi.mock("../api", async () => {
   const actual = await vi.importActual<typeof import("../api")>("../api");
@@ -170,6 +172,8 @@ const blankTab: TabsSnapshot = {
   held: [],
 };
 
+const marksOff: PageMarks = { marked: 0, only_marked: false, links: 0, checked: 0, pending: 0, marking: false, online: false };
+
 function renderBrowser() {
   const onLocked = vi.fn();
   render(<Browser profile={profile} onProfileChange={() => {}} onLocked={onLocked} />);
@@ -187,6 +191,7 @@ beforeEach(() => {
   mockedBrowser.networkStatus.mockResolvedValue({ dns: "cloudflare", refused_service: 0, refused_filter: 0 });
   mockedApi.lock.mockResolvedValue();
   mockedExtensions.list.mockResolvedValue([]);
+  vi.mocked(scriptsApi.pageMarks).mockResolvedValue(marksOff);
   extensionHost.setBar(null);
   mockedApi.getSettings.mockResolvedValue({
     panic_hotkey: "Ctrl+Shift+F12",
@@ -423,7 +428,28 @@ test("an extension's toolbar button opens its bar under the toolbar, and closes 
   expect(button).toHaveAttribute("aria-expanded", "false");
 });
 
-test("one bar shows at a time: another extension's, or the built-in sync bar, takes its place", async () => {
+test("the marks button is there only while marks are on, and says how many videos on the page have a script", async () => {
+  mockedBrowser.restore.mockResolvedValue(oneTab);
+  renderBrowser();
+  await screen.findByRole("button", { name: "Bookmark this page" });
+  await waitFor(() => expect(scriptsApi.pageMarks).toHaveBeenCalledWith(1));
+  expect(screen.queryByRole("button", { name: /^Videos with scripts/ })).toBeNull();
+  cleanup();
+
+  vi.mocked(scriptsApi.pageMarks).mockResolvedValue({ ...marksOff, marking: true, links: 24, marked: 3 });
+  renderBrowser();
+  const button = await screen.findByRole("button", { name: "Videos with scripts, 3 on this page" });
+  expect(button).toHaveTextContent("3");
+  expect(screen.queryByRole("region", { name: "Marks bar" })).toBeNull();
+  await userEvent.click(button);
+  expect(screen.getByRole("region", { name: "Marks bar" })).toBeInTheDocument();
+  expect(button).toHaveAttribute("aria-expanded", "true");
+  await userEvent.click(button);
+  expect(screen.queryByRole("region", { name: "Marks bar" })).toBeNull();
+});
+
+test("one bar shows at a time: another extension's, or the marks bar, takes its place", async () => {
+  vi.mocked(scriptsApi.pageMarks).mockResolvedValue({ ...marksOff, marking: true });
   mockedBrowser.restore.mockResolvedValue(oneTab);
   mockedExtensions.list.mockResolvedValue([withBar("sync", "Sync"), withBar("notes", "Notes")]);
   renderBrowser();
@@ -434,13 +460,13 @@ test("one bar shows at a time: another extension's, or the built-in sync bar, ta
   expect(screen.queryByTitle("Sync bar")).toBeNull();
   expect(screen.getByTitle("Notes bar")).toBeInTheDocument();
 
-  await userEvent.click(screen.getByRole("button", { name: /^Device sync/ }));
-  expect(screen.getByRole("region", { name: "Device sync bar" })).toBeInTheDocument();
+  await userEvent.click(await screen.findByRole("button", { name: "Videos with scripts" }));
+  expect(screen.getByRole("region", { name: "Marks bar" })).toBeInTheDocument();
   expect(screen.queryByTitle("Notes bar")).toBeNull();
 
   await userEvent.click(screen.getByRole("button", { name: "Sync" }));
   expect(screen.getByTitle("Sync bar")).toBeInTheDocument();
-  expect(screen.queryByRole("region", { name: "Device sync bar" })).toBeNull();
+  expect(screen.queryByRole("region", { name: "Marks bar" })).toBeNull();
 });
 
 test("an extension's page lights its button, marks it with a dot and opens its own bar", async () => {

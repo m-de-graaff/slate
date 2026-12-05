@@ -18,10 +18,9 @@ type Props = {
   onSave?: () => void;
   /** The user went somewhere in the tab: the page should be in front again. */
   onBrowse?: () => void;
-  /** Opens or closes the sync bar; `syncing` while a device follows this tab. */
-  onSync?: () => void;
-  syncOpen?: boolean;
-  syncing?: boolean;
+  /** Opens or closes the marks bar. Left out while marks are off: there is nothing to show. */
+  onMarks?: () => void;
+  marksOpen?: boolean;
   /** Videos on the page marked as having a script. */
   marked?: number;
   /** The running extensions that have a bar: a button each, which opens or closes it. */
@@ -37,9 +36,8 @@ export default function Toolbar({
   onToggleBookmark,
   onSave,
   onBrowse,
-  onSync,
-  syncOpen = false,
-  syncing = false,
+  onMarks,
+  marksOpen = false,
   marked = 0,
   extensions = [],
   onExtension,
@@ -226,24 +224,18 @@ export default function Toolbar({
             {(tab?.media.length ?? 0) > 0 && <span aria-hidden="true">{tab?.media.length}</span>}
           </button>
         )}
-        {onSync && (
+        {onMarks && (
           <button
             type="button"
-            className={syncing || marked > 0 ? "sync on" : "sync"}
-            aria-label={
-              syncing
-                ? "Device sync, following this video"
-                : marked > 0
-                  ? `Device sync, ${marked} videos here have a script`
-                  : "Device sync"
-            }
-            aria-expanded={syncOpen}
-            title={syncing ? "A device follows this video" : "Sync a device to this video"}
+            className={marked > 0 ? "marks on" : "marks"}
+            aria-label={marked > 0 ? `Videos with scripts, ${marked} on this page` : "Videos with scripts"}
+            aria-expanded={marksOpen}
+            title="Videos on this page that have a script"
             disabled={!tab}
-            onClick={onSync}
+            onClick={onMarks}
           >
             <Icon name="pulse" />
-            {marked > 0 && !syncing && <span aria-hidden="true">{marked}</span>}
+            {marked > 0 && <span aria-hidden="true">{marked}</span>}
           </button>
         )}
         {extensions.map(({ manifest, active, dot, title, open: barOpen }) => (

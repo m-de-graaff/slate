@@ -13,7 +13,7 @@ use std::time::Duration;
 use slate_core::{matching, scripts};
 use tauri::{AppHandle, Manager};
 
-use super::Haptics;
+use super::Scripts;
 
 /// How often the page in front is looked at again: pages load more videos as they scroll.
 const EVERY: Duration = Duration::from_millis(2500);
@@ -153,20 +153,20 @@ impl Marks {
     /// Starts looking at pages, unless already looking. Stops by itself once the user turns
     /// marks off, or has neither a folder nor looking online.
     pub fn start(app: &AppHandle) {
-        let haptics = app.state::<Haptics>();
-        if haptics.marks.running.swap(true, Ordering::SeqCst) {
+        let ours = app.state::<Scripts>();
+        if ours.marks.running.swap(true, Ordering::SeqCst) {
             return;
         }
         let app = app.clone();
         thread::spawn(move || {
-            let haptics = app.state::<Haptics>();
+            let ours = app.state::<Scripts>();
             loop {
-                let prefs = super::lock(&haptics.prefs).clone();
+                let prefs = super::lock(&ours.prefs).clone();
                 if !prefs.mark_pages || (prefs.folder.trim().is_empty() && !prefs.online) {
-                    haptics.marks.running.store(false, Ordering::SeqCst);
+                    ours.marks.running.store(false, Ordering::SeqCst);
                     return;
                 }
-                look_once(&app, &haptics, &prefs);
+                look_once(&app, &ours, &prefs);
                 thread::sleep(EVERY);
             }
         });
@@ -174,14 +174,14 @@ impl Marks {
 }
 
 /// Marks what is new on the page in front.
-fn look_once(app: &AppHandle, haptics: &Haptics, prefs: &super::Prefs) {
+fn look_once(app: &AppHandle, ours: &Scripts, prefs: &super::MarkPrefs) {
     let Some(tab) = crate::browser::active_tab(app) else { return };
     let Some(url) = crate::browser::tab_url(app, tab).filter(|u| u.starts_with("https://") || u.starts_with("http://")) else {
         return;
     };
     let page = scripts::page_key(&url);
     let only = {
-        let mut marks = lock(&haptics.marks.page);
+        let mut marks = lock(&ours.marks.page);
         if marks.tab != tab || marks.page != page {
             *marks = PageMarks { tab, page: page.clone(), ..PageMarks::default() };
         }
@@ -194,22 +194,22 @@ fn look_once(app: &AppHandle, haptics: &Haptics, prefs: &super::Prefs) {
     let Ok(Some(result)) = rx.recv_timeout(Duration::from_secs(5)) else { return };
     let links: Vec<(u32, String)> = serde_json::from_str(&result).unwrap_or_default();
     {
-        let mut marks = lock(&haptics.marks.page);
+        let mut marks = lock(&ours.marks.page);
         if marks.tab == tab && marks.page == page {
             marks.links += links.len();
         }
     }
-    let entries = if prefs.folder.trim().is_empty() { Default::default() } else { haptics.folder.entries(&prefs.folder) };
+    let entries = if prefs.folder.trim().is_empty() { Default::default() } else { ours.folder.entries(&prefs.folder) };
     let (matched, rest): (Vec<_>, Vec<_>) =
         links.into_iter().partition(|(_, text)| matching::best(text, entries.iter().map(|e| (e.words(), ()))).is_some());
     let matched: Vec<u32> = matched.into_iter().map(|(id, _)| id).collect();
-    let found = if prefs.online { look_online(app, haptics, tab, &page, rest) } else { Vec::new() };
+    let found = if prefs.online { look_online(app, ours, tab, &page, rest) } else { Vec::new() };
     let (tx, rx) = mpsc::channel();
     crate::browser::run_script(app, tab, mark_script(&matched, &found, only), move |result| {
         let _ = tx.send(result);
     });
     if let Ok(Some(count)) = rx.recv_timeout(Duration::from_secs(5)) {
-        let mut marks = lock(&haptics.marks.page);
+        let mut marks = lock(&ours.marks.page);
         if marks.tab == tab && marks.page == page {
             marks.count = count.trim().parse().unwrap_or(marks.count);
         }
@@ -218,9 +218,9 @@ fn look_once(app: &AppHandle, haptics: &Haptics, prefs: &super::Prefs) {
 
 /// Queues `links` for page `page` in tab `tab` and looks up the next few online. Returns the
 /// links found, each with the site that has the best match.
-fn look_online(app: &AppHandle, haptics: &Haptics, tab: u32, page: &str, links: Vec<(u32, String)>) -> Vec<(u32, &'static str)> {
+fn look_online(app: &AppHandle, ours: &Scripts, tab: u32, page: &str, links: Vec<(u32, String)>) -> Vec<(u32, &'static str)> {
     let titles: Option<Vec<String>> = {
-        let mut marks = lock(&haptics.marks.page);
+        let mut marks = lock(&ours.marks.page);
         if marks.tab != tab || marks.page != page {
             return Vec::new();
         }
@@ -243,19 +243,19 @@ fn look_online(app: &AppHandle, haptics: &Haptics, tab: u32, page: &str, links: 
         let broad = super::online::broad_queries(&titles);
         thread::scope(|scope| {
             for query in &broad {
-                scope.spawn(move || haptics.online.browse(proxy_url, ero, query));
+                scope.spawn(move || ours.online.browse(proxy_url, ero, query));
             }
         });
         super::sync_index(app);
     }
     let mut found: Vec<(u32, &'static str)> = Vec::new();
     let next: Vec<(u32, String)> = {
-        let mut marks = lock(&haptics.marks.page);
+        let mut marks = lock(&ours.marks.page);
         if marks.tab != tab || marks.page != page {
             return Vec::new();
         }
         let before = marks.waiting.len();
-        marks.waiting.retain(|(id, text)| match haptics.online.known(text, ero.is_some()).into_iter().find(|f| f.downloadable) {
+        marks.waiting.retain(|(id, text)| match ours.online.known(text, ero.is_some()).into_iter().find(|f| f.downloadable) {
             Some(best) => {
                 found.push((*id, best.site));
                 false
@@ -279,7 +279,7 @@ fn look_online(app: &AppHandle, haptics: &Haptics, tab: u32, page: &str, links: 
                 scope.spawn(move || {
                     // FapTap only, side by side: EroScripts takes one search at a time, so on a
                     // list it is searched once for the page (above), not once per video.
-                    let found = haptics.online.lookup(proxy_url, None, &text, None, false).ok()?;
+                    let found = ours.online.lookup(proxy_url, None, &text, None, false).ok()?;
                     // Only what Slate can play here: a script that plays on its own site alone is
                     // no use on this page.
                     found.iter().find(|f| f.downloadable).map(|best| (id, best.site))
@@ -289,7 +289,7 @@ fn look_online(app: &AppHandle, haptics: &Haptics, tab: u32, page: &str, links: 
         found.extend(handles.into_iter().filter_map(|handle| handle.join().ok().flatten()));
     });
     {
-        let mut marks = lock(&haptics.marks.page);
+        let mut marks = lock(&ours.marks.page);
         if marks.tab == tab && marks.page == page {
             marks.checked += asked;
         }

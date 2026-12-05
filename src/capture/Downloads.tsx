@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { errorMessage } from "../api";
 import Icon from "../Icon";
 import type { TabInfo } from "../browser/api";
-import { hapticsApi, type PageScript } from "../haptics/api";
+import { scriptsApi, type PageScript } from "../scripts/api";
 import { captureApi, failureText, formatBytes, type JobInfo, type ToolsStatus } from "./api";
 
 type Props = {
@@ -68,50 +68,24 @@ export default function Downloads({ tab, jobs, tools }: Props) {
   const onPage = tab !== null && /^https?:\/\//.test(pageUrl);
   const media = onPage ? tab.media : [];
   const finished = jobs.some((job) => job.state !== "queued" && job.state !== "running");
-  // The script remembered for the page: saved with the video unless the user says not to, or
-  // saved on its own as a file.
+  // The script remembered for the page (the Sync extension attaches them): saved with the
+  // video unless the user says not to.
   const [script, setScript] = useState<PageScript | null>(null);
   const [withScript, setWithScript] = useState(true);
-  const [exported, setExported] = useState("");
-  const [kept, setKept] = useState(false);
   const tabId = tab?.id;
 
   useEffect(() => {
     setScript(null);
-    setExported("");
-    setKept(false);
     if (tabId === undefined || !onPage) return;
     let cancelled = false;
-    void hapticsApi
-      .tab(tabId)
-      .then((sync) => !cancelled && setScript(sync.script))
+    void scriptsApi
+      .pageScript(tabId)
+      .then((found) => !cancelled && setScript(found))
       .catch(() => {});
     return () => {
       cancelled = true;
     };
   }, [tabId, pageUrl, onPage]);
-
-  async function keepScript() {
-    if (!tab) return;
-    setError("");
-    try {
-      setKept((await hapticsApi.keepScript(tab.id)) !== null);
-    } catch (e) {
-      setError(errorMessage(e));
-    }
-  }
-
-  async function exportScript() {
-    if (!tab) return;
-    setError("");
-    setExported("");
-    try {
-      const path = await hapticsApi.exportScript(tab.id);
-      if (path) setExported(path);
-    } catch (e) {
-      setError(errorMessage(e));
-    }
-  }
 
   async function save(url?: string) {
     if (!tab) return;
@@ -149,23 +123,7 @@ export default function Downloads({ tab, jobs, tools }: Props) {
               <input type="checkbox" checked={withScript} onChange={(e) => setWithScript(e.target.checked)} />
               Save with the video
             </label>
-            <button type="button" className="small" onClick={() => void keepScript()} disabled={kept}>
-              {kept ? "Kept in vault" : "Keep in vault"}
-            </button>
-            <button type="button" className="ghost small" onClick={() => void exportScript()}>
-              Export file
-            </button>
           </div>
-        )}
-        {kept && (
-          <p className="note" role="status">
-            Kept in the vault. It is under Scripts in the Library.
-          </p>
-        )}
-        {exported && (
-          <p className="note" role="status">
-            Saved to {exported}. That file is outside Slate's vault.
-          </p>
         )}
         {onPage && media.length === 0 && (
           <p className="note">This page has not loaded a video that can be saved. Start playing it first.</p>

@@ -80,6 +80,24 @@ test("the app asks a background page, once it is ready, and gets its answer", as
   await expect(answer).resolves.toEqual([1, 2]);
 });
 
+test("an extension runs while its background page is up, whatever other pages it shows", () => {
+  const host = new ExtensionHost(vi.fn());
+  const heard = vi.fn();
+  host.subscribe(heard);
+  expect(host.runs("sync")).toBe(false);
+  const bar = frame();
+  host.attach(bar, manifest("sync"), false);
+  expect(host.runs("sync")).toBe(false);
+  const background = frame();
+  const detach = host.attach(background, manifest("sync"), true);
+  expect(host.runs("sync")).toBe(true);
+  expect(host.runs("finder")).toBe(false);
+  heard.mockClear();
+  detach();
+  expect(host.runs("sync")).toBe(false);
+  expect(heard).toHaveBeenCalled();
+});
+
 test("only the frame that was asked may answer", async () => {
   const host = new ExtensionHost(vi.fn());
   const background = frame();
