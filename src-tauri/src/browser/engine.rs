@@ -386,19 +386,24 @@ fn names_a_script(texts: &[&str]) -> bool {
 
 /// Main thread only. While the user is fetching a script for a video, a `.funscript` download
 /// is saved into the session's working folder, read, handed to whoever asked and deleted.
+/// The same for a file of a kind an extension is expecting (`slate.files.expect`), in tab
+/// `id`: either can take the download, and when both wait for it, both get it.
 /// False for anything else: that is cancelled, as every download is.
-fn catch_script(app: &AppHandle, args: &ICoreWebView2DownloadStartingEventArgs) -> bool {
-    if !app.state::<crate::haptics::Haptics>().wants_script() {
-        return false;
-    }
+fn catch_script(app: &AppHandle, id: u32, args: &ICoreWebView2DownloadStartingEventArgs) -> bool {
+    let built_in = app.state::<crate::haptics::Haptics>().wants_script();
     let Ok(operation) = (unsafe { args.DownloadOperation() }) else { return false };
     let uri = unsafe { read_text(|p| operation.Uri(p)) };
     let disposition = unsafe { read_text(|p| operation.ContentDisposition(p)) };
     let suggested = unsafe { read_text(|p| args.ResultFilePath(p)) };
     let name = Path::new(&suggested).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    if !names_a_script(&[&uri, &disposition, &name]) {
+    let built_in = built_in && names_a_script(&[&uri, &disposition, &name]);
+    // The kind of file an extension is expecting now, if this download is of one.
+    let expected = crate::extensions::files::wanted(&[&uri, &disposition, &name]);
+    if !built_in && expected.is_none() {
         return false;
     }
+    // The page the tab is on as the download starts: it may have moved on when it ends.
+    let page = browser::tab_url(app, id).unwrap_or_default();
     // Straight in the working folder, which is emptied when the session locks.
     let dir = app.state::<Browser>().work_root().to_path_buf();
     if fs::create_dir_all(&dir).is_err() {
@@ -422,6 +427,7 @@ fn catch_script(app: &AppHandle, args: &ICoreWebView2DownloadStartingEventArgs) 
                     return Ok(());
                 }
                 let (app, path, name) = (handle.clone(), path.clone(), name.clone());
+                let (expected, page) = (expected.clone(), page.clone());
                 let completed = state == COREWEBVIEW2_DOWNLOAD_STATE_COMPLETED;
                 thread::spawn(move || {
                     let text = completed
@@ -429,7 +435,12 @@ fn catch_script(app: &AppHandle, args: &ICoreWebView2DownloadStartingEventArgs) 
                         .flatten();
                     let _ = fs::remove_file(&path);
                     if let Some(text) = text {
-                        crate::haptics::deliver(&app, &name, &text);
+                        if built_in {
+                            crate::haptics::deliver(&app, &name, &text);
+                        }
+                        if let Some(kind) = &expected {
+                            crate::extensions::files::deliver(&app, kind, &name, &text, id, &page);
+                        }
                     }
                 });
                 Ok(())
@@ -731,7 +742,7 @@ unsafe fn wire(
     core.cast::<ICoreWebView2_4>()?.add_DownloadStarting(
         &DownloadStartingEventHandler::create(Box::new(move |_sender, args| {
             let Some(args) = args else { return Ok(()) };
-            if catch_script(&catcher, &args) {
+            if catch_script(&catcher, id, &args) {
                 return Ok(());
             }
             DOWNLOADS_CANCELLED.fetch_add(1, Ordering::Relaxed);

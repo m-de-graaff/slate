@@ -86,6 +86,16 @@ vi.mock("../extensions/api", async () => {
   return { ...actual, extensionsApi: { list: vi.fn(), call: vi.fn(), playerClock: vi.fn() } };
 });
 
+// The library and its player have their own tests; here only that Settings can take their place.
+vi.mock("../library/Library", () => ({
+  default: ({ onPlay }: { onPlay: (queue: number[], index: number) => void }) => (
+    <button type="button" onClick={() => onPlay([1], 0)}>
+      Play the first video
+    </button>
+  ),
+}));
+vi.mock("../library/Player", () => ({ default: () => <div role="region" aria-label="Player" /> }));
+
 // The built-in bar has its own tests; here only its place matters.
 vi.mock("../haptics/SyncBar", () => ({ default: () => <div role="region" aria-label="Device sync bar" /> }));
 
@@ -98,6 +108,15 @@ const mockedBrowser = vi.mocked(browserApi);
 const mockedApi = vi.mocked(api);
 const mockedExtensions = vi.mocked(extensionsApi);
 
+// The window the host knows an extension's background page by. Asked of the host, not of the
+// frame on screen: jsdom may give a frame another window once it has "loaded" its page.
+const attach = vi.spyOn(extensionHost, "attach");
+function backgroundOf(id: string) {
+  const call = [...attach.mock.calls].reverse().find(([, manifest, background]) => manifest.id === id && background);
+  if (!call) throw new Error(`${id} has no background page`);
+  return call[0];
+}
+
 function withBar(id: string, name: string): Installed {
   return {
     manifest: {
@@ -109,7 +128,11 @@ function withBar(id: string, name: string): Installed {
       permissions: [],
       needs: [],
       provides: [],
-      entries: { background: { file: "background.html", on: "desktop" }, bar: { file: "bar.html", on: "desktop" } },
+      entries: {
+        background: { file: "background.html", on: "desktop" },
+        bar: { file: "bar.html", on: "desktop" },
+        settings: { file: "settings.html", on: "desktop" },
+      },
     },
     enabled: true,
     source: "file",
@@ -425,9 +448,9 @@ test("an extension's page lights its button, marks it with a dot and opens its o
   mockedExtensions.list.mockResolvedValue([withBar("sync", "Sync")]);
   renderBrowser();
   const button = await screen.findByRole("button", { name: "Sync" });
-  const background = screen.getByTitle("Sync, running") as HTMLIFrameElement;
+  const background = backgroundOf("sync");
   const say = (call: number, method: string, args: unknown) =>
-    act(async () => extensionHost.handle({ source: background.contentWindow, data: { slate: 1, call, method, args } }));
+    act(async () => extensionHost.handle({ source: background, data: { slate: 1, call, method, args } }));
 
   await say(1, "ui.button", { active: true, dot: true, title: "Following" });
   expect(button).toHaveClass("on");
@@ -451,4 +474,47 @@ test("a bar is gone with its extension, and only shows over the page", async () 
   expect(screen.queryByTitle("Sync bar")).toBeNull();
   await userEvent.click(screen.getByRole("button", { name: "Example" }));
   expect(screen.getByTitle("Sync bar")).toBeInTheDocument();
+});
+
+test("an extension's page opens Settings at its own settings, from the page and from the player", async () => {
+  mockedBrowser.restore.mockResolvedValue(oneTab);
+  mockedExtensions.list.mockResolvedValue([withBar("notes", "Notes"), withBar("sync", "Sync")]);
+  renderBrowser();
+  await screen.findByRole("button", { name: "Sync" });
+  const background = backgroundOf("sync");
+  const openSettings = (call: number) =>
+    act(async () => extensionHost.handle({ source: background, data: { slate: 1, call, method: "ui.settings", args: {} } }));
+
+  await openSettings(1);
+  expect(screen.getByRole("heading", { name: "Extensions", level: 2 })).toBeInTheDocument();
+  expect(await screen.findByTitle("Sync")).toHaveAttribute("src", "http://ext.localhost/sync/settings.html");
+  expect(screen.queryByTitle("Notes")).toBeNull();
+  expect(mockedBrowser.setPageVisible).toHaveBeenLastCalledWith(false);
+
+  // Somewhere else in Settings by now: asked again, it is the extension's settings again.
+  await userEvent.click(screen.getByRole("button", { name: "About" }));
+  expect(screen.queryByTitle("Sync")).toBeNull();
+  await openSettings(2);
+  expect(await screen.findByTitle("Sync")).toBeInTheDocument();
+
+  await userEvent.click(screen.getByRole("button", { name: "Library" }));
+  await userEvent.click(screen.getByRole("button", { name: "Play the first video" }));
+  expect(screen.getByRole("region", { name: "Player" })).toBeInTheDocument();
+  await openSettings(3);
+  expect(screen.queryByRole("region", { name: "Player" })).toBeNull();
+  expect(await screen.findByTitle("Sync")).toBeInTheDocument();
+});
+
+test("opening Extensions from the sidebar afterwards does not open the settings an extension asked for earlier", async () => {
+  mockedBrowser.restore.mockResolvedValue(oneTab);
+  mockedExtensions.list.mockResolvedValue([withBar("sync", "Sync")]);
+  renderBrowser();
+  await screen.findByRole("button", { name: "Sync" });
+  const background = backgroundOf("sync");
+  await act(async () => extensionHost.handle({ source: background, data: { slate: 1, call: 1, method: "ui.settings", args: {} } }));
+  expect(await screen.findByTitle("Sync")).toBeInTheDocument();
+  await userEvent.click(screen.getByRole("button", { name: "Example" }));
+  await userEvent.click(screen.getByRole("button", { name: "Extensions" }));
+  expect(await screen.findByRole("heading", { name: "Extensions", level: 2 })).toBeInTheDocument();
+  expect(screen.queryByTitle("Sync")).toBeNull();
 });

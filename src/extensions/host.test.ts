@@ -337,3 +337,21 @@ test("an extension whose last page is gone leaves no button state behind", async
   stopBackground();
   expect(host.ui().buttons).toEqual({});
 });
+
+test("a page opens Settings at its own extension, if the extension has settings", async () => {
+  const backend = vi.fn();
+  const settings = vi.fn();
+  const host = new ExtensionHost(backend, () => {}, settings);
+  const strip = frame();
+  const plain = frame();
+  host.attach(strip, manifest("sync", { entries: { settings: { file: "settings.html", on: "desktop" } } }), false);
+  host.attach(plain, manifest("plain"), false);
+  // Whatever the page names, it is its own settings that open.
+  host.handle({ source: strip, data: { slate: 1, call: 1, method: "ui.settings", args: { extension: "plain", id: "plain" } } });
+  host.handle({ source: plain, data: { slate: 1, call: 2, method: "ui.settings", args: {} } });
+  await settle();
+  expect(strip.postMessage).toHaveBeenCalledWith({ slate: 1, reply: 1, ok: true, value: null }, "*");
+  expect(plain.postMessage).toHaveBeenCalledWith({ slate: 1, reply: 2, ok: false, error: "not_allowed" }, "*");
+  expect(settings.mock.calls).toEqual([["sync"]]);
+  expect(backend).not.toHaveBeenCalled();
+});

@@ -14,7 +14,7 @@ import Settings, { type SettingsPage } from "./Settings";
 import { extensionsApi, type Installed } from "../extensions/api";
 import ExtensionFrame from "../extensions/ExtensionFrame";
 import ExtensionRuntime, { runsHere, useExtensionUi } from "../extensions/ExtensionRuntime";
-import { extensionHost, onExtensionTab } from "../extensions/host";
+import { extensionHost, onExtensionSettings, onExtensionTab } from "../extensions/host";
 import { hapticsApi, type TabSync } from "../haptics/api";
 import SyncBar from "../haptics/SyncBar";
 
@@ -40,6 +40,8 @@ export default function Browser({ profile, onProfileChange, onLocked }: Props) {
   const [collapsed, setCollapsed] = useState(false);
   const [extensions, setExtensions] = useState<Installed[]>([]);
   const [settingsPage, setSettingsPage] = useState<SettingsPage>("profile");
+  // An extension whose page asked for its settings; `n` tells one asking from the next.
+  const [settingsExtension, setSettingsExtension] = useState<{ id: string; n: number } | null>(null);
   const [bookmarks, setBookmarks] = useState<Bookmark[]>([]);
   const [jobs, setJobs] = useState<JobInfo[]>([]);
   const [tools, setTools] = useState<ToolsStatus | null>(null);
@@ -100,6 +102,7 @@ export default function Browser({ profile, onProfileChange, onLocked }: Props) {
   /** Opens an app section, or goes back to the page if it is already open. */
   function toggle(section: "settings" | "downloads" | "library" | "history" | `ext:${string}`) {
     if (section === "settings") setSettingsPage("profile");
+    setSettingsExtension(null);
     setView((current) => (current === section || (section === "library" && current === "player") ? "page" : section));
   }
 
@@ -107,6 +110,7 @@ export default function Browser({ profile, onProfileChange, onLocked }: Props) {
   function toggleExtensions() {
     setView((current) => (current === "settings" && settingsPage === "extensions" ? "page" : "settings"));
     setSettingsPage("extensions");
+    setSettingsExtension(null);
   }
 
   // The profile's extensions: their background pages run for as long as this screen is up.
@@ -117,9 +121,17 @@ export default function Browser({ profile, onProfileChange, onLocked }: Props) {
       .then((all) => !cancelled && setExtensions(all))
       .catch(() => {});
     const stop = onExtensionTab(() => setView("page"));
+    // From its bar or its strip in the player: Settings takes the place of whatever is showing,
+    // the player too, since Settings cannot be shown over it.
+    const stopSettings = onExtensionSettings((id) => {
+      setSettingsPage("extensions");
+      setSettingsExtension((asked) => ({ id, n: (asked?.n ?? 0) + 1 }));
+      setView("settings");
+    });
     return () => {
       cancelled = true;
       stop();
+      stopSettings();
     };
   }, []);
 
@@ -360,13 +372,16 @@ export default function Browser({ profile, onProfileChange, onLocked }: Props) {
         <div className="page-area" ref={pageRef}>
           {view === "settings" && (
             <Settings
-              key={settingsPage}
+              // Asked for by an extension, Settings starts over at that extension, wherever in
+              // Settings the user had gone.
+              key={`${settingsPage}:${settingsExtension?.n ?? 0}`}
               profile={profile}
               onProfileChange={onProfileChange}
               onLocked={onLocked}
               tools={tools}
               initial={settingsPage}
               onExtensionsChange={setExtensions}
+              showExtension={settingsExtension}
             />
           )}
           {shownExtension && <ExtensionFrame extension={shownExtension} entry="view" />}

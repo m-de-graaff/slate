@@ -20,19 +20,23 @@ pub fn call(app: &AppHandle, ext: &Installed, method: &str, args: &Value) -> Res
     if !ext.manifest.allows(&Permission::StoredScripts) {
         return Err(AppError::NotAllowed);
     }
-    let state = app.state::<AppState>();
-    if method == "stored.save" {
-        let (name, script) = (text(args, "name")?, text(args, "text")?);
-        // A file leaves the vault, so not from a session that keeps nothing. And only a script
-        // is written: the block is no way to put any file an extension likes on the disk.
-        state.with_session(|session| if session.is_ephemeral() { Err(AppError::Ephemeral) } else { Ok(()) })?;
-        if scripts::parse(script).is_none() {
-            return Err(AppError::NotAllowed);
-        }
-        let folder = app.path().download_dir().map_err(|e| AppError::Internal(e.to_string()))?;
-        return Ok(json!(save(&folder, name, script)?));
-    }
-    state.with_session(|session| answer(session.db(), method, args, crate::browser::unix_now()))
+    // Asked for before the session is: only `stored.save` needs it, and it is cheap.
+    let downloads = app.path().download_dir().ok();
+    app.state::<AppState>().with_session(|session| {
+        let here = Here { now: crate::browser::unix_now(), private: session.is_ephemeral(), downloads: downloads.as_deref() };
+        answer(session.db(), method, args, &here)
+    })
+}
+
+/// What a call needs to know besides the database.
+struct Here<'a> {
+    /// The time a script kept by this call is said to be added at.
+    now: i64,
+    /// The session keeps nothing: what would outlast it is refused, as the app's own keeping
+    /// and exporting of scripts is.
+    private: bool,
+    /// The user's downloads folder, where `stored.save` writes.
+    downloads: Option<&'a Path>,
 }
 
 fn text<'a>(args: &'a Value, name: &str) -> Result<&'a str, AppError> {
@@ -48,9 +52,12 @@ fn shown(name: &str) -> String {
     name.trim().chars().take(200).collect()
 }
 
-/// Everything but `stored.save`, over the profile's database. `now` is the time a script kept
-/// by this call is said to be added at.
-fn answer(conn: &Connection, method: &str, args: &Value, now: i64) -> Result<Value, AppError> {
+/// Answers `method` over the profile's database.
+fn answer(conn: &Connection, method: &str, args: &Value, here: &Here) -> Result<Value, AppError> {
+    // Refused before anything else is looked at, as the app's own keeping and exporting are.
+    if here.private && matches!(method, "stored.keep" | "stored.save") {
+        return Err(AppError::Ephemeral);
+    }
     let stored = |found: Option<(String, String)>| json!(found.map(|(name, text)| json!({ "name": name, "text": text })));
     Ok(match method {
         "stored.forVideo" => stored(video_text(conn, number(args, "video")?)?),
@@ -70,12 +77,27 @@ fn answer(conn: &Connection, method: &str, args: &Value, now: i64) -> Result<Val
         "stored.kept" => json!(kept::list(conn)?),
         "stored.keep" => {
             let page = args.get("page").and_then(Value::as_str).map(scripts::page_key);
-            json!(kept::keep(conn, &shown(text(args, "name")?), page.as_deref(), text(args, "text")?, now)?)
+            json!(kept::keep(conn, &shown(text(args, "name")?), page.as_deref(), text(args, "text")?, here.now)?)
         }
         "stored.keptText" => stored(kept::text(conn, number(args, "id")?)?),
         "stored.forget" => {
             kept::delete(conn, number(args, "id")?)?;
             Value::Null
+        }
+        "stored.save" => {
+            let (name, script) = (text(args, "name")?, text(args, "text")?);
+            // Only a script is written: the block is no way to put any file an extension likes on the disk.
+            if scripts::parse(script).is_none() {
+                return Err(AppError::NotAllowed);
+            }
+            let folder = here.downloads.ok_or_else(|| AppError::Internal("no downloads folder".to_string()))?;
+            json!(save(folder, name, script)?)
+        }
+        // What the built-in device sync stored, for an extension to take over once. Settings
+        // are an object; anything else there is nothing to take over.
+        "stored.formerSettings" => {
+            let stored = slate_core::db::get_meta(conn, "haptics")?;
+            stored.and_then(|text| serde_json::from_str::<Value>(&text).ok()).filter(Value::is_object).unwrap_or(Value::Null)
         }
         _ => return Err(AppError::NotAllowed),
     })
@@ -128,13 +150,14 @@ mod tests {
 
     fn profile() -> Connection {
         let conn = Connection::open_in_memory().unwrap();
+        slate_core::db::init(&conn).unwrap();
         scripts::init(&conn).unwrap();
         kept::init(&conn).unwrap();
         conn
     }
 
     fn ask(conn: &Connection, method: &str, args: Value) -> Value {
-        answer(conn, method, &args, 100).unwrap()
+        answer(conn, method, &args, &Here { now: 100, private: false, downloads: None }).unwrap()
     }
 
     #[test]
@@ -193,7 +216,7 @@ mod tests {
             ("stored.forget", json!({})),
             ("stored.drop", json!({})),
         ] {
-            assert!(matches!(answer(&conn, method, &args, 0), Err(AppError::NotAllowed)), "{method} {args}");
+            assert!(matches!(answer(&conn, method, &args, &Here { now: 0, private: false, downloads: None }), Err(AppError::NotAllowed)), "{method} {args}");
         }
     }
 
@@ -216,5 +239,47 @@ mod tests {
         assert_eq!(save(&inner, "C:/Windows/x.funscript", SCRIPT).unwrap(), "C__Windows_x.funscript");
         assert_eq!(save(&inner, " .. ", SCRIPT).unwrap(), "script.funscript");
         assert_eq!(std::fs::read_dir(folder.path()).unwrap().count(), 4, "three scripts and the folder, nothing beside it");
+    }
+
+    #[test]
+    fn a_script_is_saved_into_the_downloads_folder_only_if_it_is_one() {
+        let conn = profile();
+        let folder = tempfile::tempdir().unwrap();
+        let here = Here { now: 100, private: false, downloads: Some(folder.path()) };
+        assert_eq!(answer(&conn, "stored.save", &json!({ "name": "Scene", "text": SCRIPT }), &here).unwrap(), json!("Scene.funscript"));
+        assert_eq!(std::fs::read_to_string(folder.path().join("Scene.funscript")).unwrap(), SCRIPT);
+        assert!(matches!(answer(&conn, "stored.save", &json!({ "name": "run.bat", "text": "del /s" }), &here), Err(AppError::NotAllowed)), "the block writes scripts, not any file");
+        assert_eq!(std::fs::read_dir(folder.path()).unwrap().count(), 1);
+        let nowhere = Here { now: 100, private: false, downloads: None };
+        assert!(matches!(answer(&conn, "stored.save", &json!({ "name": "Scene", "text": SCRIPT }), &nowhere), Err(AppError::Internal(_))), "no downloads folder to write to");
+    }
+
+    #[test]
+    fn a_session_that_keeps_nothing_keeps_and_saves_no_script() {
+        let conn = profile();
+        let folder = tempfile::tempdir().unwrap();
+        let private = Here { now: 100, private: true, downloads: Some(folder.path()) };
+        let kept = answer(&conn, "stored.keep", &json!({ "name": "Scene.funscript", "page": null, "text": SCRIPT }), &private);
+        assert!(matches!(kept, Err(AppError::Ephemeral)), "{kept:?}");
+        let saved = answer(&conn, "stored.save", &json!({ "name": "Scene", "text": SCRIPT }), &private);
+        assert!(matches!(saved, Err(AppError::Ephemeral)), "{saved:?}");
+        assert_eq!(AppError::Ephemeral.code(), "ephemeral", "the word a page gets for it");
+        assert_eq!(std::fs::read_dir(folder.path()).unwrap().count(), 0, "nothing was written");
+        assert_eq!(answer(&conn, "stored.kept", &json!({}), &private).unwrap(), json!([]), "nothing was kept");
+        // What dies with the session is still its to do.
+        assert_eq!(answer(&conn, "stored.attachToVideo", &json!({ "video": 7, "name": "a", "text": SCRIPT }), &private).unwrap(), json!(true));
+        assert_eq!(answer(&conn, "stored.forVideo", &json!({ "video": 7 }), &private).unwrap()["text"], SCRIPT);
+    }
+
+    #[test]
+    fn the_built_in_syncs_settings_are_handed_over_as_they_were_stored() {
+        let conn = profile();
+        assert_eq!(ask(&conn, "stored.formerSettings", json!({})), Value::Null, "it had none");
+        slate_core::db::set_meta(&conn, "haptics", r#"{"address":"ws://127.0.0.1:12345","offset_ms":-40,"low":10,"high":90,"folder":"D:\\scripts","bluetooth":true}"#).unwrap();
+        assert_eq!(ask(&conn, "stored.formerSettings", json!({})), json!({ "address": "ws://127.0.0.1:12345", "offset_ms": -40, "low": 10, "high": 90, "folder": "D:\\scripts", "bluetooth": true }));
+        slate_core::db::set_meta(&conn, "haptics", "not json").unwrap();
+        assert_eq!(ask(&conn, "stored.formerSettings", json!({})), Value::Null);
+        slate_core::db::set_meta(&conn, "haptics", "[1, 2]").unwrap();
+        assert_eq!(ask(&conn, "stored.formerSettings", json!({})), Value::Null, "settings are an object or nothing");
     }
 }

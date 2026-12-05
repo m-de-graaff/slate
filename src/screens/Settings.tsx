@@ -23,6 +23,8 @@ type Props = {
   tools: ToolsStatus | null;
   initial?: SettingsPage;
   onExtensionsChange?: (extensions: Installed[]) => void;
+  /** An extension whose settings to show on the Extensions page. */
+  showExtension?: { id: string; n: number } | null;
 };
 
 const PAGES: { id: SettingsPage; label: string; icon: IconName; description: string }[] = [
@@ -36,7 +38,7 @@ const PAGES: { id: SettingsPage; label: string; icon: IconName; description: str
   { id: "about", label: "About", icon: "info", description: "This version of Slate, and updates." },
 ];
 
-export default function Settings({ profile, onProfileChange, onLocked, tools, initial = "profile", onExtensionsChange }: Props) {
+export default function Settings({ profile, onProfileChange, onLocked, tools, initial = "profile", onExtensionsChange, showExtension = null }: Props) {
   const [page, setPage] = useState<SettingsPage>(initial);
   const current = PAGES.find((p) => p.id === page) ?? PAGES[0];
 
@@ -80,7 +82,7 @@ export default function Settings({ profile, onProfileChange, onLocked, tools, in
       content = <PhoneSettings ephemeral={profile.ephemeral} />;
       break;
     case "extensions":
-      content = <ExtensionsSettings ephemeral={profile.ephemeral} onChange={onExtensionsChange} />;
+      content = <ExtensionsSettings ephemeral={profile.ephemeral} onChange={onExtensionsChange} show={showExtension} />;
       break;
     case "about":
       content = <UpdateSettings />;

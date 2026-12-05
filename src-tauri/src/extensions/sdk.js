@@ -69,9 +69,10 @@
       connect: (id, link) => call("bluetooth.connect", { id, ...link }),
       write: (id, bytes) => call("bluetooth.write", { id, bytes: Array.from(bytes) }),
       disconnect: (id) => call("bluetooth.disconnect", { id }),
+      stopScan: () => call("bluetooth.stopScan"),
       status: () => call("bluetooth.status"),
     },
-    video: { current: () => call("video.current"), follow: (on) => call("video.follow", { on: Boolean(on) }) },
+    video: { current: () => call("video.current"), follow: (on) => call("video.follow", { on: Boolean(on) }), watch: (tab) => call("video.watch", { tab: tab === undefined ? null : tab }) },
     socket: {
       open: (address) => call("socket.open", { address }),
       send: (socket, text) => call("socket.send", { socket, text }),
@@ -90,10 +91,11 @@
       keptText: (id) => call("stored.keptText", { id }),
       forget: (id) => call("stored.forget", { id }),
       save: (name, text) => call("stored.save", { name, text }),
+      formerSettings: () => call("stored.formerSettings"),
     },
-    files: { list: (folder) => call("files.list", { folder }), read: (folder, path) => call("files.read", { folder, path }) },
+    files: { list: (folder) => call("files.list", { folder }), read: (folder, path) => call("files.read", { folder, path }), expect: (seconds) => call("files.expect", { seconds: seconds === undefined ? 0 : seconds }) },
     // Answered by the app's window, not by the app behind it.
-    ui: { button: (state) => call("ui.button", state || {}), bar: (open) => call("ui.bar", { open: Boolean(open) }) },
+    ui: { button: (state) => call("ui.button", state || {}), bar: (open) => call("ui.bar", { open: Boolean(open) }), settings: () => call("ui.settings") },
     on: (name, handler) => {
       const key = String(name);
       if (!heard.has(key)) heard.set(key, []);

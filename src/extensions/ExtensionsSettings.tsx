@@ -7,6 +7,8 @@ type Props = {
   ephemeral: boolean;
   /** The installed extensions changed: the rest of the app follows. */
   onChange?: (extensions: Installed[]) => void;
+  /** An extension whose settings were asked for: opened and brought in sight. A new `n` asks again. */
+  show?: { id: string; n: number } | null;
 };
 
 /** The largest file read: the backend refuses more. */
@@ -23,7 +25,7 @@ export function ExtensionIcon({ extension, size = 16 }: { extension: Installed["
   );
 }
 
-export default function ExtensionsSettings({ ephemeral, onChange }: Props) {
+export default function ExtensionsSettings({ ephemeral, onChange, show = null }: Props) {
   const [extensions, setExtensions] = useState<Installed[] | null>(null);
   const [offer, setOffer] = useState<{ file: Uint8Array; items: Offered[] } | null>(null);
   const [error, setError] = useState("");
@@ -31,6 +33,16 @@ export default function ExtensionsSettings({ ephemeral, onChange }: Props) {
   const [removing, setRemoving] = useState<string | null>(null);
   const [open, setOpen] = useState<string | null>(null);
   const input = useRef<HTMLInputElement>(null);
+  const shownRow = useRef<HTMLLIElement>(null);
+
+  // The list arrives after the first render, so this waits for it: only a row that is there
+  // can be scrolled to.
+  const loaded = extensions !== null;
+  useEffect(() => {
+    if (!show || !loaded) return;
+    setOpen(show.id);
+    shownRow.current?.scrollIntoView?.({ block: "nearest" });
+  }, [show?.id, show?.n, loaded]);
 
   useEffect(() => {
     let cancelled = false;
@@ -161,7 +173,7 @@ export default function ExtensionsSettings({ ephemeral, onChange }: Props) {
             const { manifest } = extension;
             const hasSettings = runsHere(extension, "settings");
             return (
-              <li key={manifest.id}>
+              <li key={manifest.id} ref={show?.id === manifest.id ? shownRow : undefined}>
                 <div className="extension-row">
                   <ExtensionIcon extension={manifest} size={20} />
                   <div className="extension-about">

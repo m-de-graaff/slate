@@ -3,9 +3,9 @@
 //! The contract is `extensions/api/slate.d.ts` (`slate.video`); every call needs ``video-clock``.
 //!
 //! The app's own player tells where it is through `extension_player_clock`; a tab's video is
-//! asked. While any extension follows, one thread looks every `POLL_MS` and tells them all.
-//! What is in front and what is worth telling are decided by `in_front` and `news`, which know
-//! nothing of the browser.
+//! asked. While any extension follows or watches a tab, one thread looks every `POLL_MS` and
+//! tells them all. What is in front, which tabs to ask and what is worth telling are decided by
+//! `in_front`, `news`, `asks` and `sight`, which know nothing of the browser.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Mutex, MutexGuard};
@@ -16,10 +16,11 @@ use serde::Serialize;
 use serde_json::{json, Value};
 use slate_core::extensions::{Installed, Permission};
 use slate_core::scripts;
-use tauri::AppHandle;
+use tauri::{AppHandle, Manager};
 
 use crate::browser::VideoClock;
 use crate::error::AppError;
+use crate::state::AppState;
 
 /// How often a followed tab's video is asked where it is.
 const POLL_MS: u64 = 100;
@@ -31,7 +32,8 @@ const ANSWER_MS: u64 = 2000;
 #[serde(tag = "kind", rename_all = "lowercase")]
 enum Source {
     Tab { tab: u32, page: String, title: String },
-    Player { video: i64, title: String },
+    /// `page` is the address the library video was saved from, if the library knows it.
+    Player { video: i64, title: String, page: Option<String> },
 }
 
 impl Source {
@@ -94,6 +96,57 @@ fn in_front(player: Option<&Playing>, tab: Option<Tab>, reading: Option<Clock>) 
     Some(Playing { source: Source::Tab { tab: tab.id, page: scripts::page_key(tab.url), title: tab.title.to_string() }, clock: reading })
 }
 
+/// The address a library video was saved from, as pages are named here: without its fragment,
+/// and `None` for a video the library has no address for.
+fn saved_from(page_url: Option<&str>) -> Option<String> {
+    page_url.map(str::trim).filter(|url| !url.is_empty()).map(scripts::page_key)
+}
+
+/// The tabs to ask on one look: the one in front when somebody follows it (`front`), and
+/// every watched one, in front or not. Each once, however many want it.
+fn asks(front: Option<u32>, watched: &[u32]) -> Vec<u32> {
+    let mut tabs = Vec::new();
+    for tab in front.iter().chain(watched) {
+        if !tabs.contains(tab) {
+            tabs.push(*tab);
+        }
+    }
+    tabs
+}
+
+/// A tab an extension watches, and the page it was on when the watching began.
+struct Watch {
+    ext: String,
+    tab: u32,
+    page: String,
+    /// What the extension was told last.
+    last: Option<Playing>,
+}
+
+/// What a watcher is told on one look at its tab.
+#[derive(Debug, PartialEq)]
+enum Sight {
+    /// The tab closed or went to another page: said once, and the watch is over.
+    Ended,
+    /// Still a page without a video, as was said.
+    Quiet,
+    Report(Playing),
+}
+
+/// What there is to tell about a tab watched on `page`, when it now shows `shows` (its address
+/// and title, `None` once it has closed) and its video reads `reading`. `last` is what was told
+/// before. Whether the tab is in front plays no part.
+fn sight(tab: u32, page: &str, last: Option<&Playing>, shows: Option<(&str, &str)>, reading: Option<Clock>) -> Sight {
+    let Some((_, title)) = shows.filter(|(url, _)| scripts::page_key(url) == page) else {
+        return Sight::Ended;
+    };
+    // As for followers: a page without a video is said once, not ten times a second.
+    if reading.is_none() && last.is_some_and(|last| last.clock.is_none()) {
+        return Sight::Quiet;
+    }
+    Sight::Report(Playing { source: Source::Tab { tab, page: page.to_string(), title: title.to_string() }, clock: reading })
+}
+
 /// What followers are told about `now`, given `last`, what they were told before.
 #[derive(Debug, Default, PartialEq)]
 struct News {
@@ -122,9 +175,18 @@ struct State {
     player: Option<Playing>,
     /// What the followers were told last.
     last: Option<Playing>,
+    /// The tabs watched, one for an extension at most.
+    watches: Vec<Watch>,
 }
 
-static STATE: Mutex<State> = Mutex::new(State { followers: Vec::new(), player: None, last: None });
+impl State {
+    /// True when nobody is to be told anything: the thread may end.
+    fn idle(&self) -> bool {
+        self.followers.is_empty() && self.watches.is_empty()
+    }
+}
+
+static STATE: Mutex<State> = Mutex::new(State { followers: Vec::new(), player: None, last: None, watches: Vec::new() });
 /// True while the polling thread runs.
 static POLLING: AtomicBool = AtomicBool::new(false);
 
@@ -156,34 +218,64 @@ fn front_tab(app: &AppHandle) -> Option<(u32, String, String)> {
     Some((id, url, crate::browser::tab_title(app, id).unwrap_or_default()))
 }
 
-/// Looks at what is in front and tells the followers. A tab's video answers later; by then
-/// the player may have opened or another tab come in front, so it is all looked at again.
+/// Tells the watchers of `tab` what it shows now, and ends the watches it has left.
+fn tell_watchers(app: &AppHandle, state: &mut State, tab: u32, shows: Option<(&str, &str)>, reading: Option<Clock>) {
+    state.watches.retain_mut(|watch| {
+        if watch.tab != tab {
+            return true;
+        }
+        match sight(tab, &watch.page, watch.last.as_ref(), shows, reading) {
+            Sight::Ended => {
+                crate::extensions::emit(app, &watch.ext, "video.watched", Value::Null);
+                false
+            }
+            Sight::Quiet => true,
+            Sight::Report(now) => {
+                crate::extensions::emit(app, &watch.ext, "video.watched", json!(now));
+                watch.last = Some(now);
+                true
+            }
+        }
+    });
+}
+
+/// Looks at what is in front and at the watched tabs, and tells whoever follows or watches.
+/// A tab's video answers later; by then the player may have opened, another tab come in front
+/// or the tab gone elsewhere, so it is all looked at again.
 fn look(app: &AppHandle) {
     // The browser is never asked with the state held: it may wait for the main thread, where
     // the player's reports and the tabs' answers arrive and want the state too.
-    let player = state().player.clone();
+    let (player, following, watched) = {
+        let state = state();
+        (state.player.clone(), !state.followers.is_empty(), state.watches.iter().map(|watch| watch.tab).collect::<Vec<_>>())
+    };
+    let mut front = None;
     if player.is_some() {
         tell(app, &mut state(), player);
-        return;
-    }
-    let Some((id, _, _)) = front_tab(app) else {
-        let mut state = state();
-        let now = in_front(state.player.as_ref(), None, None);
-        tell(app, &mut state, now);
-        return;
-    };
-    let answer = app.clone();
-    crate::browser::video_clock(app, id, move |clock| {
-        let at = crate::extensions::host_ms();
-        let Some((front, url, title)) = front_tab(&answer) else { return };
-        if front != id {
-            // The next look reads the tab that is in front now.
-            return;
+    } else if following {
+        front = crate::browser::active_tab(app);
+        if front.is_none() {
+            let mut state = state();
+            let now = in_front(state.player.as_ref(), None, None);
+            tell(app, &mut state, now);
         }
-        let mut state = state();
-        let now = in_front(state.player.as_ref(), Some(Tab { id, url: &url, title: &title }), clock.map(|clock| reading(clock, at)));
-        tell(&answer, &mut state, now);
-    });
+    }
+    for tab in asks(front, &watched) {
+        let answer = app.clone();
+        crate::browser::video_clock(app, tab, move |clock| {
+            let reading = clock.map(|clock| reading(clock, crate::extensions::host_ms()));
+            let url = crate::browser::tab_url(&answer, tab);
+            let title = crate::browser::tab_title(&answer, tab).unwrap_or_default();
+            let in_front_now = crate::browser::active_tab(&answer) == Some(tab);
+            let mut state = state();
+            if let (true, Some(url)) = (in_front_now, &url) {
+                // Otherwise the next look reads the tab that is in front by then.
+                let now = in_front(state.player.as_ref(), Some(Tab { id: tab, url, title: &title }), reading);
+                tell(&answer, &mut state, now);
+            }
+            tell_watchers(&answer, &mut state, tab, url.as_deref().map(|url| (url, title.as_str())), reading);
+        });
+    }
 }
 
 fn reading(clock: VideoClock, at: f64) -> Clock {
@@ -207,7 +299,27 @@ fn current(app: &AppHandle) -> Option<Playing> {
     in_front(player.as_ref(), Some(Tab { id, url: &url, title: &title }), clock)
 }
 
-/// Starts telling extension `id`, and the thread that looks, unless it runs.
+/// Starts the thread that looks, unless it runs. It ends when nobody follows or watches.
+fn poll(app: &AppHandle) {
+    if POLLING.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let app = app.clone();
+    thread::spawn(move || loop {
+        thread::sleep(Duration::from_millis(POLL_MS));
+        if state().idle() {
+            POLLING.store(false, Ordering::SeqCst);
+            // An extension may have started following or watching just as this thread was ending.
+            if !state().idle() && !POLLING.swap(true, Ordering::SeqCst) {
+                continue;
+            }
+            return;
+        }
+        look(&app);
+    });
+}
+
+/// Starts telling extension `id` what is in front.
 fn follow(app: &AppHandle, id: &str) {
     {
         let mut state = state();
@@ -215,22 +327,29 @@ fn follow(app: &AppHandle, id: &str) {
             state.followers.push(id.to_string());
         }
     }
-    if POLLING.swap(true, Ordering::SeqCst) {
-        return;
-    }
-    let app = app.clone();
-    thread::spawn(move || loop {
-        thread::sleep(Duration::from_millis(POLL_MS));
-        if state().followers.is_empty() {
-            POLLING.store(false, Ordering::SeqCst);
-            // An extension may have started following just as this thread was ending.
-            if !state().followers.is_empty() && !POLLING.swap(true, Ordering::SeqCst) {
-                continue;
-            }
-            return;
+    poll(app);
+}
+
+/// Extension `id` watches `tab` from now on, on the page it shows now, in place of the tab it
+/// watched before; `None` only ends that. Nothing is said about the watch that ends here.
+fn watch(app: &AppHandle, id: &str, tab: Option<u32>) -> Result<(), AppError> {
+    let watch = match tab {
+        Some(tab) => {
+            let url = crate::browser::tab_url(app, tab).ok_or(AppError::NoSuchTab)?;
+            Some(Watch { ext: id.to_string(), tab, page: scripts::page_key(&url), last: None })
         }
-        look(&app);
-    });
+        None => None,
+    };
+    let watching = watch.is_some();
+    {
+        let mut state = state();
+        state.watches.retain(|known| known.ext != id);
+        state.watches.extend(watch);
+    }
+    if watching {
+        poll(app);
+    }
+    Ok(())
 }
 
 /// Answers `method` (one of `video.*`) for extension `ext`.
@@ -248,6 +367,14 @@ pub fn call(app: &AppHandle, ext: &Installed, method: &str, args: &Value) -> Res
             }
             Ok(Value::Null)
         }
+        "video.watch" => {
+            let tab = match args.get("tab") {
+                None | Some(Value::Null) => None,
+                Some(tab) => Some(tab.as_u64().and_then(|tab| u32::try_from(tab).ok()).ok_or(AppError::NoSuchTab)?),
+            };
+            watch(app, &ext.manifest.id, tab)?;
+            Ok(Value::Null)
+        }
         _ => Err(AppError::NotAllowed),
     }
 }
@@ -256,9 +383,13 @@ pub fn call(app: &AppHandle, ext: &Installed, method: &str, args: &Value) -> Res
 pub fn stop(_app: &AppHandle, id: Option<&str>) {
     let mut state = state();
     match id {
-        Some(id) => state.followers.retain(|known| known != id),
+        Some(id) => {
+            state.followers.retain(|known| known != id);
+            state.watches.retain(|known| known.ext != id);
+        }
         None => {
             state.followers.clear();
+            state.watches.clear();
             state.player = None;
         }
     }
@@ -279,7 +410,16 @@ pub fn extension_player_clock(app: AppHandle, video: Option<i64>, title: String,
         look(&app);
         return;
     };
-    let report = Playing { source: Source::Player { video, title }, clock: Some(Clock::read(time_ms, playing, rate, crate::extensions::host_ms())) };
+    // The library is asked once for a video, not at every report of it.
+    let known = match &state().player {
+        Some(Playing { source: Source::Player { video: playing, page, .. }, .. }) if *playing == video => Some(page.clone()),
+        _ => None,
+    };
+    let page = known.unwrap_or_else(|| {
+        let saved = app.state::<AppState>().with_session(|session| Ok(slate_core::videos::get(session.db(), video)?)).ok().flatten();
+        saved_from(saved.as_ref().map(|video| video.page_url.as_str()))
+    });
+    let report = Playing { source: Source::Player { video, title, page }, clock: Some(Clock::read(time_ms, playing, rate, crate::extensions::host_ms())) };
     let mut state = state();
     state.player = Some(report.clone());
     tell(&app, &mut state, Some(report));
@@ -294,7 +434,7 @@ mod tests {
     }
 
     fn player(video: i64, time_ms: f64) -> Playing {
-        Playing { source: Source::Player { video, title: "A film".into() }, clock: Some(clock(time_ms)) }
+        Playing { source: Source::Player { video, title: "A film".into(), page: Some("https://a.example/film".into()) }, clock: Some(clock(time_ms)) }
     }
 
     fn tab(id: u32, url: &str, reading: Option<Clock>) -> Playing {
@@ -384,7 +524,60 @@ mod tests {
             json!(front),
             json!({ "source": { "kind": "tab", "tab": 3, "page": "https://a.example/watch", "title": "A page" }, "clock": { "timeMs": 1500.0, "playing": true, "rate": 2.0, "at": 5000.0 } })
         );
-        assert_eq!(json!(player(7, 0.0))["source"], json!({ "kind": "player", "video": 7, "title": "A film" }));
+        assert_eq!(json!(player(7, 0.0))["source"], json!({ "kind": "player", "video": 7, "title": "A film", "page": "https://a.example/film" }));
+    }
+
+    #[test]
+    fn a_library_video_is_named_by_the_page_it_was_saved_from() {
+        assert_eq!(saved_from(Some("https://a.example/film?v=1#t=30")), Some("https://a.example/film?v=1".into()));
+        assert_eq!(saved_from(Some("  ")), None);
+        assert_eq!(saved_from(None), None);
+        let unknown = Playing { source: Source::Player { video: 7, title: "A film".into(), page: None }, clock: None };
+        assert_eq!(json!(unknown)["source"]["page"], Value::Null);
+        // The same video is the same source, whatever is known of its page.
+        assert!(!news(Some(&unknown), Some(&player(7, 0.0))).changed);
+    }
+
+    #[test]
+    fn a_watched_tab_behind_another_keeps_being_asked() {
+        assert_eq!(asks(Some(4), &[3]), vec![4, 3]);
+        // The player is open, or nobody follows what is in front.
+        assert_eq!(asks(None, &[3]), vec![3]);
+        // One answer serves the follower and every watcher of the tab.
+        assert_eq!(asks(Some(3), &[3, 5, 3]), vec![3, 5]);
+        assert_eq!(asks(Some(4), &[]), vec![4]);
+        assert_eq!(asks(None, &[]), Vec::<u32>::new());
+    }
+
+    #[test]
+    fn a_watched_tab_reports_while_it_stays_on_its_page() {
+        let page = "https://a.example/watch";
+        let first = sight(3, page, None, Some(("https://a.example/watch#t=1", "A page")), Some(clock(20.0)));
+        let told = tab(3, page, Some(clock(20.0)));
+        assert_eq!(first, Sight::Report(told.clone()));
+        let next = sight(3, page, Some(&told), Some((page, "Another title")), Some(clock(120.0)));
+        let Sight::Report(next) = next else { panic!("a tick is reported") };
+        assert_eq!(next.clock, Some(clock(120.0)));
+        assert_eq!(next.source, Source::Tab { tab: 3, page: page.into(), title: "Another title".into() });
+    }
+
+    #[test]
+    fn a_watched_tab_that_changed_page_or_closed_ends() {
+        let page = "https://a.example/watch";
+        let told = tab(3, page, Some(clock(20.0)));
+        assert_eq!(sight(3, page, Some(&told), Some(("https://a.example/other", "Other")), Some(clock(0.0))), Sight::Ended);
+        assert_eq!(sight(3, page, Some(&told), None, None), Sight::Ended);
+        assert_eq!(sight(3, page, None, None, None), Sight::Ended);
+    }
+
+    #[test]
+    fn a_watched_page_without_a_video_is_told_once() {
+        let page = "https://a.example/watch";
+        let with = tab(3, page, Some(clock(20.0)));
+        let without = tab(3, page, None);
+        assert_eq!(sight(3, page, None, Some((page, "A page")), None), Sight::Report(without.clone()));
+        assert_eq!(sight(3, page, Some(&without), Some((page, "A page")), None), Sight::Quiet);
+        assert_eq!(sight(3, page, Some(&with), Some((page, "A page")), None), Sight::Report(without));
     }
 
     #[test]

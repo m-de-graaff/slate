@@ -155,3 +155,23 @@ test("its settings open in a frame that may run scripts and nothing else", async
   expect(frame).toHaveAttribute("sandbox", "allow-scripts");
   expect(frame).toHaveAttribute("src", "http://ext.localhost/script-finder/settings.html");
 });
+
+test("asked to show an extension, its settings are open and in sight, each time it is asked", async () => {
+  const scrolled = vi.fn();
+  Element.prototype.scrollIntoView = scrolled;
+  const other = installed({ manifest: manifest({ id: "notes", name: "Notes" }), sha256: "cd".repeat(32) });
+  api.list.mockResolvedValue([other, installed()]);
+  const { rerender } = render(<ExtensionsSettings ephemeral={false} show={{ id: "script-finder", n: 1 }} />);
+  const frame = await screen.findByTitle("Script Finder");
+  expect(frame).toHaveAttribute("src", "http://ext.localhost/script-finder/settings.html");
+  expect(screen.queryByTitle("Notes")).toBeNull();
+  expect(scrolled).toHaveBeenCalledTimes(1);
+  expect(scrolled.mock.contexts[0]).toBe(frame.closest("li"));
+
+  // Closed by the user, then asked for again.
+  await userEvent.click(within(frame.closest("li")!).getByRole("button", { name: "Settings" }));
+  expect(screen.queryByTitle("Script Finder")).toBeNull();
+  rerender(<ExtensionsSettings ephemeral={false} show={{ id: "script-finder", n: 2 }} />);
+  expect(screen.getByTitle("Script Finder")).toBeInTheDocument();
+  expect(scrolled).toHaveBeenCalledTimes(2);
+});

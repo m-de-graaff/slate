@@ -3,10 +3,12 @@
 //!
 //! The contract is `extensions/api/slate.d.ts` (`slate.files`).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::fs;
 use std::io::Read;
 use std::path::Path;
+use std::sync::{LazyLock, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 use slate_core::extensions::{Installed, Manifest, Permission};
@@ -23,11 +25,33 @@ const MAX_BYTES: u64 = 8 * 1024 * 1024;
 
 /// Answers `method` (one of `files.*`) for extension `ext`.
 pub fn call(_app: &AppHandle, ext: &Installed, method: &str, args: &Value) -> Result<Value, AppError> {
-    answer(&ext.manifest, method, args)
+    answer(&ext.manifest, &EXPECTING, method, args)
 }
 
-/// The same, without the app: the files block needs nothing but the disk.
-fn answer(manifest: &Manifest, method: &str, args: &Value) -> Result<Value, AppError> {
+/// Ends what extension `id` expects of downloads, or what every extension does when `None`.
+pub fn stop(_app: &AppHandle, id: Option<&str>) {
+    EXPECTING.stop(id);
+}
+
+/// For the browser, when a tab starts a download: the kind of file it is, if an extension
+/// is expecting one of that kind now. `texts` are the names the download goes by (its
+/// address, what the server calls it, the file name the engine suggests). `None` means no
+/// extension wants it.
+pub fn wanted(texts: &[&str]) -> Option<String> {
+    EXPECTING.wanted(texts, Instant::now())
+}
+
+/// For the browser, when a download `wanted` gave `kind` for has been read: hands it to every
+/// extension expecting that kind. `tab` downloaded it while on the page at `url`.
+pub fn deliver(app: &AppHandle, kind: &str, name: &str, text: &str, tab: u32, url: &str) {
+    let Some(data) = downloaded(name, text, tab, url) else { return };
+    for id in EXPECTING.takers(kind, Instant::now()) {
+        crate::extensions::emit(app, &id, "files.downloaded", data.clone());
+    }
+}
+
+/// The same, without the app: the files block needs nothing but the disk and who is expecting.
+fn answer(manifest: &Manifest, expecting: &Expecting, method: &str, args: &Value) -> Result<Value, AppError> {
     let kinds = kinds(manifest);
     if kinds.is_empty() {
         return Err(AppError::NotAllowed);
@@ -39,8 +63,77 @@ fn answer(manifest: &Manifest, method: &str, args: &Value) -> Result<Value, AppE
             Ok(json!(found))
         }
         "files.read" => Ok(json!(read(text("folder")?, text("path")?, &kinds))),
+        "files.expect" => {
+            let seconds = args.get("seconds").and_then(Value::as_f64).ok_or(AppError::NotAllowed)?;
+            expecting.set(&manifest.id, kinds, seconds, Instant::now());
+            Ok(Value::Null)
+        }
         _ => Err(AppError::NotAllowed),
     }
+}
+
+/// The longest a download is expected for, in seconds.
+const MAX_EXPECT: f64 = 900.0;
+
+/// Which extensions are expecting a download: the kinds of file each may take, and until when.
+#[derive(Default)]
+struct Expecting(Mutex<HashMap<String, (BTreeSet<String>, Instant)>>);
+
+static EXPECTING: LazyLock<Expecting> = LazyLock::new(Expecting::default);
+
+impl Expecting {
+    fn lock(&self) -> MutexGuard<'_, HashMap<String, (BTreeSet<String>, Instant)>> {
+        self.0.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// Extension `id` expects a file of one of `kinds` for `seconds` from `now`; none ends it.
+    fn set(&self, id: &str, kinds: BTreeSet<String>, seconds: f64, now: Instant) {
+        let seconds = if seconds.is_finite() { seconds.clamp(0.0, MAX_EXPECT) } else { 0.0 };
+        let mut all = self.lock();
+        if seconds > 0.0 {
+            all.insert(id.to_string(), (kinds, now + Duration::from_secs_f64(seconds)));
+        } else {
+            all.remove(id);
+        }
+    }
+
+    /// The kind of file a download going by `texts` is, if someone expects that kind at `now`.
+    fn wanted(&self, texts: &[&str], now: Instant) -> Option<String> {
+        let mut all = self.lock();
+        // Whoever's time is up is no longer expecting: looked at here, where a download asks.
+        all.retain(|_, (_, until)| now < *until);
+        all.values().flat_map(|(kinds, _)| kinds).find(|kind| names_kind(texts, kind)).cloned()
+    }
+
+    /// The extensions expecting a file of `kind` at `now`.
+    fn takers(&self, kind: &str, now: Instant) -> Vec<String> {
+        let mut ids: Vec<String> = self.lock().iter().filter(|(_, (kinds, until))| now < *until && kinds.contains(kind)).map(|(id, _)| id.clone()).collect();
+        ids.sort();
+        ids
+    }
+
+    fn stop(&self, id: Option<&str>) {
+        self.lock().retain(|held, _| id.is_some_and(|id| held != id));
+    }
+}
+
+/// True if one of the names a download goes by ends in `.kind`: the address before its `?`,
+/// the file name a server gives in quotes, or the name the engine suggests. The same reading
+/// the browser gives a script download.
+fn names_kind(texts: &[&str], kind: &str) -> bool {
+    let (ending, quoted) = (format!(".{kind}"), format!(".{kind}\""));
+    texts.iter().any(|text| {
+        let text = text.to_ascii_lowercase();
+        text.split(['?', '#']).next().is_some_and(|path| path.ends_with(&ending)) || text.contains(&quoted) || text.ends_with(&ending)
+    })
+}
+
+/// What an extension is told of a download it was expecting, or `None` if it is too big to hand over.
+fn downloaded(name: &str, text: &str, tab: u32, url: &str) -> Option<Value> {
+    if text.len() as u64 > MAX_BYTES {
+        return None;
+    }
+    Some(json!({ "name": name, "text": text, "tab": tab, "page": slate_core::scripts::page_key(url) }))
 }
 
 /// The kinds of file the extension may read: the `<ext>` of every `files:<ext>` it holds, in
@@ -229,15 +322,86 @@ mod tests {
     fn the_block_answers_only_an_extension_with_a_kind_of_file() {
         let (_base, root, _) = folders();
         let args = json!({ "folder": root });
-        assert!(matches!(answer(&manifest(&["storage", "stored-scripts"]), "files.list", &args), Err(AppError::NotAllowed)));
+        assert!(matches!(answer(&manifest(&["storage", "stored-scripts"]), &Expecting::default(), "files.list", &args), Err(AppError::NotAllowed)));
         let held = manifest(&["files:funscript", "files:txt"]);
-        let found = answer(&held, "files.list", &args).unwrap();
+        let found = answer(&held, &Expecting::default(), "files.list", &args).unwrap();
         assert_eq!(found.as_array().unwrap().len(), 3);
         assert_eq!(found[1]["name"], "notes.txt");
         assert!(found[1]["path"].as_str().unwrap().ends_with("notes.txt"));
-        assert_eq!(answer(&held, "files.read", &json!({ "folder": root, "path": "notes.txt" })).unwrap(), json!("not a script"));
-        assert_eq!(answer(&manifest(&["files:funscript"]), "files.read", &json!({ "folder": root, "path": "notes.txt" })).unwrap(), Value::Null);
-        assert!(answer(&held, "files.read", &args).is_err(), "no path");
-        assert!(answer(&held, "files.delete", &args).is_err());
+        assert_eq!(answer(&held, &Expecting::default(), "files.read", &json!({ "folder": root, "path": "notes.txt" })).unwrap(), json!("not a script"));
+        assert_eq!(answer(&manifest(&["files:funscript"]), &Expecting::default(), "files.read", &json!({ "folder": root, "path": "notes.txt" })).unwrap(), Value::Null);
+        assert!(answer(&held, &Expecting::default(), "files.read", &args).is_err(), "no path");
+        assert!(answer(&held, &Expecting::default(), "files.delete", &args).is_err());
+    }
+
+    fn kinds_of(kinds: &[&str]) -> BTreeSet<String> {
+        kinds.iter().map(|kind| kind.to_string()).collect()
+    }
+
+    #[test]
+    fn a_download_is_taken_only_while_expected_and_only_of_a_permitted_kind() {
+        let expecting = Expecting::default();
+        let start = Instant::now();
+        let after = |seconds: u64| start + Duration::from_secs(seconds);
+        let by_address = ["https://cdn.example/s/Scene.FunScript?sig=1", "", ""];
+        assert_eq!(expecting.wanted(&by_address, start), None, "nobody is expecting anything");
+
+        expecting.set("one", kinds_of(&["funscript"]), 60.0, start);
+        assert_eq!(expecting.wanted(&by_address, start).as_deref(), Some("funscript"));
+        assert_eq!(expecting.wanted(&["https://cdn.example/dl/9", "attachment; filename=\"Scene one.funscript\"", ""], start).as_deref(), Some("funscript"));
+        assert_eq!(expecting.wanted(&["", "", "Scene one.funscript"], start).as_deref(), Some("funscript"));
+        assert_eq!(expecting.wanted(&["https://cdn.example/video.mp4", "attachment; filename=\"a.funscript.exe\"", "a.funscript.exe"], start), None);
+        assert_eq!(expecting.wanted(&["https://cdn.example/notes.txt", "", "notes.txt"], start), None, "a kind it does not hold");
+        assert_eq!(expecting.wanted(&["", "", ""], start), None);
+        assert_eq!(expecting.takers("funscript", start), ["one"]);
+        assert!(expecting.takers("txt", start).is_empty());
+
+        // Another extension, for longer than is allowed: both take a script while both expect one.
+        expecting.set("two", kinds_of(&["funscript", "txt"]), 5000.0, start);
+        assert_eq!(expecting.takers("funscript", after(10)), ["one", "two"]);
+        assert_eq!(expecting.takers("txt", after(10)), ["two"]);
+        assert_eq!(expecting.wanted(&["", "", "notes.txt"], after(10)).as_deref(), Some("txt"));
+        assert_eq!(expecting.takers("funscript", after(61)), ["two"], "the first one's minute is over");
+        assert_eq!(expecting.wanted(&by_address, after(899)).as_deref(), Some("funscript"));
+        assert_eq!(expecting.wanted(&by_address, after(901)), None, "never longer than a quarter of an hour");
+        assert!(expecting.takers("funscript", after(901)).is_empty());
+
+        // Ended by asking for no time, by the extension being stopped, and for all at once.
+        expecting.set("one", kinds_of(&["funscript"]), 60.0, start);
+        expecting.set("two", kinds_of(&["funscript"]), 0.0, start);
+        assert_eq!(expecting.takers("funscript", start), ["one"]);
+        expecting.set("two", kinds_of(&["funscript"]), 60.0, start);
+        expecting.stop(Some("one"));
+        assert_eq!(expecting.takers("funscript", start), ["two"]);
+        expecting.set("one", kinds_of(&["funscript"]), -5.0, start);
+        expecting.set("one", kinds_of(&["funscript"]), f64::NAN, start);
+        assert_eq!(expecting.takers("funscript", start), ["two"], "no time is no time");
+        expecting.stop(None);
+        assert_eq!(expecting.wanted(&by_address, start), None);
+    }
+
+    #[test]
+    fn a_download_is_handed_over_with_its_tab_and_page_unless_it_is_too_big() {
+        assert_eq!(
+            downloaded("Scene.funscript", SCRIPT, 3, "https://site.example/watch?v=1#t=30"),
+            Some(json!({ "name": "Scene.funscript", "text": SCRIPT, "tab": 3, "page": "https://site.example/watch?v=1" }))
+        );
+        assert!(downloaded("fits.funscript", &" ".repeat(MAX_BYTES as usize), 3, "https://site.example/").is_some());
+        assert_eq!(downloaded("huge.funscript", &" ".repeat(MAX_BYTES as usize + 1), 3, "https://site.example/"), None);
+    }
+
+    #[test]
+    fn an_extension_expects_only_the_kinds_it_holds() {
+        let expecting = Expecting::default();
+        let held = manifest(&["files:funscript"]);
+        assert_eq!(answer(&held, &expecting, "files.expect", &json!({ "seconds": 30 })).unwrap(), Value::Null);
+        assert_eq!(expecting.takers("funscript", Instant::now()), ["probe"]);
+        assert_eq!(expecting.wanted(&["", "", "notes.txt"], Instant::now()), None);
+        assert_eq!(answer(&held, &expecting, "files.expect", &json!({ "seconds": 0 })).unwrap(), Value::Null);
+        assert!(expecting.takers("funscript", Instant::now()).is_empty());
+        assert!(answer(&held, &expecting, "files.expect", &json!({ "seconds": "long" })).is_err());
+        assert!(answer(&held, &expecting, "files.expect", &json!({})).is_err());
+        assert!(matches!(answer(&manifest(&["storage"]), &expecting, "files.expect", &json!({ "seconds": 30 })), Err(AppError::NotAllowed)));
+        assert!(expecting.takers("funscript", Instant::now()).is_empty());
     }
 }

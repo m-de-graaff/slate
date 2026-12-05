@@ -35,8 +35,12 @@ const MAX_WRITE: usize = 512;
 /// The most writes that wait for one device. Past this the oldest is dropped: a device that
 /// cannot keep up is better off with what is asked of it now than with what was a while ago.
 const MAX_PENDING: usize = 8;
+/// The most packets a device is told to stop with.
+const MAX_STOP: usize = 4;
 const MAX_ID: usize = 64;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
+/// The longest a device is given to take its last words. Locking the app waits for no device.
+const LET_GO: Duration = Duration::from_millis(300);
 /// How often a scan looks over every device heard so far.
 const SWEEP_EVERY: Duration = Duration::from_secs(1);
 
@@ -80,31 +84,55 @@ impl Link {
     }
 }
 
-/// The bytes of a write: a list of numbers from 0 to 255, at least one and at most `MAX_WRITE`.
-fn bytes(args: &Value) -> Result<Vec<u8>, AppError> {
-    let list = args.get("bytes").and_then(Value::as_array).ok_or(AppError::NotAllowed)?;
+/// One packet for a device: a list of numbers from 0 to 255, at least one and at most `MAX_WRITE`.
+fn packet(value: &Value) -> Result<Vec<u8>, AppError> {
+    let list = value.as_array().ok_or(AppError::NotAllowed)?;
     if list.is_empty() || list.len() > MAX_WRITE {
         return Err(AppError::NotAllowed);
     }
     list.iter().map(|n| n.as_u64().and_then(|n| u8::try_from(n).ok()).ok_or(AppError::NotAllowed)).collect()
 }
 
+/// The bytes of a write.
+fn bytes(args: &Value) -> Result<Vec<u8>, AppError> {
+    packet(args.get("bytes").ok_or(AppError::NotAllowed)?)
+}
+
+/// What makes a device stop, as its extension gave it when connecting: the packets the app
+/// writes right before it lets go of the device. None when the page gave none.
+fn stop_packets(args: &Value) -> Result<Vec<Vec<u8>>, AppError> {
+    let packets = match args.get("stop") {
+        None | Some(Value::Null) => return Ok(Vec::new()),
+        Some(value) => value.as_array().ok_or(AppError::NotAllowed)?,
+    };
+    if packets.len() > MAX_STOP {
+        return Err(AppError::NotAllowed);
+    }
+    packets.iter().map(packet).collect()
+}
+
 /// The writes waiting for one connected device, and the word that it was let go.
 struct Outbox {
+    /// What makes the device stop, written before it is let go.
+    stop: Vec<Vec<u8>>,
     pending: Mutex<VecDeque<Vec<u8>>>,
     waiting: Notify,
     shut: watch::Sender<bool>,
 }
 
 impl Outbox {
-    fn new() -> Arc<Self> {
-        Arc::new(Self { pending: Mutex::new(VecDeque::new()), waiting: Notify::new(), shut: watch::channel(false).0 })
+    fn new(stop: Vec<Vec<u8>>) -> Arc<Self> {
+        Arc::new(Self { stop, pending: Mutex::new(VecDeque::new()), waiting: Notify::new(), shut: watch::channel(false).0 })
     }
 
-    /// Adds a write behind the ones waiting; when too many wait, the oldest goes.
+    /// Adds a write behind the ones waiting; when too many wait, the oldest goes. Nothing is
+    /// taken once the device is let go: it would be sent after its stop, or never.
     fn push(&self, bytes: Vec<u8>) {
         {
             let mut pending = lock(&self.pending);
+            if *self.shut.borrow() {
+                return;
+            }
             if pending.len() >= MAX_PENDING {
                 pending.pop_front();
             }
@@ -117,10 +145,39 @@ impl Outbox {
         lock(&self.pending).pop_front()
     }
 
+    /// What to write to the device as it is let go, in order: what makes it stop. The writes
+    /// that still waited are dropped then, since the stop would only undo them. A device
+    /// with no stop given gets those writes instead: its page's last one is often its stop.
+    fn last_words(&self) -> Vec<Vec<u8>> {
+        let waited: Vec<Vec<u8>> = lock(&self.pending).drain(..).collect();
+        if self.stop.is_empty() {
+            waited
+        } else {
+            self.stop.clone()
+        }
+    }
+
     /// Ends the task that serves this device. What still waits is for whoever lets it go.
     fn close(&self) {
         self.shut.send_replace(true);
     }
+}
+
+/// Writes `words` in order with `write`, which says whether a write went. Ends at the first
+/// that did not, and after `within` whatever is left.
+async fn say<W, Went>(words: Vec<Vec<u8>>, within: Duration, mut write: W)
+where
+    W: FnMut(Vec<u8>) -> Went,
+    Went: std::future::Future<Output = bool>,
+{
+    let all = async {
+        for bytes in words {
+            if !write(bytes).await {
+                break;
+            }
+        }
+    };
+    let _ = tokio::time::timeout(within, all).await;
 }
 
 /// A device an extension holds: being connected (no outbox yet) or connected.
@@ -312,8 +369,8 @@ type Answer = reply::Sender<Result<(), String>>;
 
 enum Order {
     Scan { ext: String, seconds: u64, answer: Answer },
-    Connect { ext: String, device: String, link: Link, answer: Answer },
-    /// Let these devices go; nobody holds them any more. Also sent with none, when scans ended.
+    Connect { ext: String, device: String, link: Link, stop: Vec<Vec<u8>>, answer: Answer },
+    /// Let these devices go; nobody holds them any more. Also sent with none, when a scan was ended.
     Drop(Vec<(String, Arc<Outbox>)>),
     /// Why Bluetooth cannot be used now, or `None` when it can.
     Off(reply::Sender<Option<String>>),
@@ -340,11 +397,11 @@ fn answer(tell: &dyn Fn() -> Tell, me: &str, method: &str, args: &Value) -> Resu
             done(me, ask(tell, Duration::from_secs(10), |answer| Order::Scan { ext: me.to_string(), seconds, answer }))
         }
         "bluetooth.connect" => {
-            let (device, link) = (device(args)?, Link::read(args)?);
+            let (device, link, stop) = (device(args)?, Link::read(args)?, stop_packets(args)?);
             if lock(&STATE).table.holder(&device).is_some_and(|holder| holder != me) {
                 return Err(AppError::NotAllowed);
             }
-            done(me, ask(tell, CONNECT_TIMEOUT + Duration::from_secs(5), |answer| Order::Connect { ext: me.to_string(), device, link, answer }))
+            done(me, ask(tell, CONNECT_TIMEOUT + Duration::from_secs(5), |answer| Order::Connect { ext: me.to_string(), device, link, stop, answer }))
         }
         "bluetooth.write" => {
             let (device, bytes) = (device(args)?, bytes(args)?);
@@ -368,6 +425,12 @@ fn answer(tell: &dyn Fn() -> Tell, me: &str, method: &str, args: &Value) -> Resu
             }
             Ok(Value::Null)
         }
+        "bluetooth.stopScan" => {
+            lock(&STATE).scans.forget(Some(me));
+            // Bluetooth itself stops scanning if this was the last scan.
+            send(Order::Drop(Vec::new()));
+            Ok(Value::Null)
+        }
         "bluetooth.status" => {
             let off = ask(tell, Duration::from_secs(10), Order::Off).unwrap_or_else(Some);
             Ok(status(&lock(&STATE), me, off, Instant::now()))
@@ -377,8 +440,8 @@ fn answer(tell: &dyn Fn() -> Tell, me: &str, method: &str, args: &Value) -> Resu
 }
 
 /// Lets go of what extension `id` holds here, or of everything when `None`. Each device is
-/// sent what was still waiting for it (a page's last word to a device is often "stop") and
-/// then disconnected.
+/// told to stop (`Outbox::last_words`) and then disconnected, by the Bluetooth thread: this
+/// does not wait for it, and that thread gives all of them together no longer than `LET_GO`.
 pub fn stop(_app: &AppHandle, id: Option<&str>) {
     let gone = {
         let mut state = lock(&STATE);
@@ -471,6 +534,25 @@ impl Linked {
     async fn write(&self, bytes: &[u8]) -> bool {
         self.peripheral.write(&self.tx, bytes, self.how).await.is_ok()
     }
+
+    /// True if the device can confirm a write.
+    fn confirms(&self) -> bool {
+        self.tx.properties.contains(CharPropFlags::WRITE)
+    }
+
+    /// Tells the device its last words and disconnects it. They go with the device's
+    /// confirmation where it gives one: a write it does not confirm may still be on its way
+    /// out when the connection is closed behind it, so such a device is given a moment.
+    async fn let_go(&self, outbox: &Outbox) {
+        let how = if self.confirms() { WriteType::WithResponse } else { self.how };
+        let words = outbox.last_words();
+        let any = !words.is_empty();
+        say(words, LET_GO, |bytes| async move { self.peripheral.write(&self.tx, &bytes, how).await.is_ok() }).await;
+        if any && !self.confirms() {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let _ = self.peripheral.disconnect().await;
+    }
 }
 
 /// A device that finished connecting, or did not.
@@ -478,6 +560,7 @@ struct Joined {
     ext: String,
     device: String,
     link: Link,
+    stop: Vec<Vec<u8>>,
     peripheral: Peripheral,
     result: Result<Characteristic, String>,
     answer: Answer,
@@ -518,7 +601,7 @@ async fn work(inbox: &mut mpsc::UnboundedReceiver<Order>, tell: &Tell) -> Result
                     };
                     let _ = answer.send(result);
                 }
-                Some(Order::Connect { ext, device, link, answer }) => {
+                Some(Order::Connect { ext, device, link, stop, answer }) => {
                     if !lock(&STATE).table.claim(&ext, &device) {
                         let _ = answer.send(Err("The device is in use".to_string()));
                         continue;
@@ -537,20 +620,13 @@ async fn work(inbox: &mut mpsc::UnboundedReceiver<Order>, tell: &Tell) -> Result
                             Err(_) => Err("it did not answer".to_string()),
                         };
                         let result = result.map_err(|what| format!("Could not connect: {what}. Is the device on, and not connected to another app?"));
-                        let _ = joined_tx.send(Joined { ext, device, link, peripheral, result, answer });
+                        let _ = joined_tx.send(Joined { ext, device, link, stop, peripheral, result, answer });
                     });
                 }
                 Some(Order::Drop(devices)) => {
-                    for (device, outbox) in devices {
-                        let Some(link) = linked.remove(&device) else { continue };
-                        // Its last words first, in order, for as long as it takes them.
-                        while let Some(bytes) = outbox.next() {
-                            if !link.write(&bytes).await {
-                                break;
-                            }
-                        }
-                        let _ = link.peripheral.disconnect().await;
-                    }
+                    // All at once, and done before the next order: a connect that follows finds them gone.
+                    let going: Vec<(Linked, Arc<Outbox>)> = devices.into_iter().filter_map(|(device, outbox)| Some((linked.remove(&device)?, outbox))).collect();
+                    futures::future::join_all(going.iter().map(|(link, outbox)| link.let_go(outbox))).await;
                     if scanning && !lock(&STATE).scans.expire(Instant::now()) {
                         scanning = false;
                         let _ = adapter.stop_scan().await;
@@ -583,10 +659,10 @@ async fn work(inbox: &mut mpsc::UnboundedReceiver<Order>, tell: &Tell) -> Result
                 }
                 Some(_) => {}
             },
-            Some(Joined { ext, device, link, peripheral, result, answer }) = joined.recv() => {
+            Some(Joined { ext, device, link, stop, peripheral, result, answer }) = joined.recv() => {
                 let result = match result {
                     Ok(tx) => {
-                        let outbox = Outbox::new();
+                        let outbox = Outbox::new(stop);
                         if lock(&STATE).table.connected(&ext, &device, outbox.clone()) {
                             // Without waiting for the device's word where it takes that; some only take the other.
                             let how = if tx.properties.contains(CharPropFlags::WRITE_WITHOUT_RESPONSE) { WriteType::WithoutResponse } else { WriteType::WithResponse };
@@ -771,8 +847,104 @@ mod tests {
     }
 
     #[test]
+    fn what_makes_a_device_stop_is_a_few_short_packets() {
+        assert_eq!(stop_packets(&json!({})).unwrap(), Vec::<Vec<u8>>::new());
+        assert_eq!(stop_packets(&json!({ "stop": null })).unwrap(), Vec::<Vec<u8>>::new());
+        assert_eq!(stop_packets(&json!({ "stop": [] })).unwrap(), Vec::<Vec<u8>>::new());
+        assert_eq!(stop_packets(&json!({ "stop": [[1, 2], [255]] })).unwrap(), [vec![1, 2], vec![255]]);
+        assert_eq!(stop_packets(&json!({ "stop": vec![vec![7; MAX_WRITE]; MAX_STOP] })).unwrap().len(), MAX_STOP);
+        assert!(stop_packets(&json!({ "stop": vec![vec![7]; MAX_STOP + 1] })).is_err());
+        assert!(stop_packets(&json!({ "stop": [vec![7; MAX_WRITE + 1]] })).is_err());
+        assert!(stop_packets(&json!({ "stop": [[1], []] })).is_err(), "a packet of nothing is no packet");
+        assert!(stop_packets(&json!({ "stop": [1, 2] })).is_err(), "packets, not bytes");
+        assert!(stop_packets(&json!({ "stop": [[1, 256]] })).is_err());
+        assert!(stop_packets(&json!({ "stop": [[1, -1]] })).is_err());
+        assert!(stop_packets(&json!({ "stop": "AQI=" })).is_err());
+        assert!(stop_packets(&json!({ "stop": 0 })).is_err());
+    }
+
+    #[test]
+    fn a_device_let_go_is_told_to_stop_and_nothing_older() {
+        // What still waited would only be undone by the stop that follows it.
+        let outbox = Outbox::new(vec![vec![9], vec![8]]);
+        outbox.push(vec![1]);
+        outbox.push(vec![2]);
+        outbox.close();
+        assert_eq!(outbox.last_words(), [vec![9], vec![8]]);
+        assert_eq!(outbox.next(), None, "nothing is left for the task that served it to send after the stop");
+
+        // With no stop given, the page's own last writes are its last words.
+        let outbox = Outbox::new(Vec::new());
+        outbox.push(vec![1]);
+        outbox.push(vec![2]);
+        outbox.close();
+        assert_eq!(outbox.last_words(), [vec![1], vec![2]]);
+        assert_eq!(outbox.next(), None);
+
+        // And nothing is taken for a device that was let go.
+        outbox.push(vec![3]);
+        assert_eq!(outbox.next(), None);
+        assert!(outbox.last_words().is_empty());
+    }
+
+    fn briefly<T>(doing: impl std::future::Future<Output = T>) -> T {
+        tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(doing)
+    }
+
+    #[test]
+    fn last_words_go_in_order_and_end_at_the_first_that_does_not() {
+        let said = std::cell::RefCell::new(Vec::new());
+        let write = |bytes: Vec<u8>| {
+            said.borrow_mut().push(bytes[0]);
+            let went = bytes[0] != 3;
+            async move { went }
+        };
+        briefly(say(vec![vec![1], vec![2]], Duration::from_secs(5), write));
+        assert_eq!(*said.borrow(), [1, 2]);
+        said.borrow_mut().clear();
+        briefly(say(vec![vec![1], vec![3], vec![4]], Duration::from_secs(5), write));
+        assert_eq!(*said.borrow(), [1, 3], "the device is gone: no more is tried");
+    }
+
+    #[test]
+    fn a_device_that_does_not_answer_holds_nothing_up() {
+        let tried = std::cell::Cell::new(0);
+        let began = Instant::now();
+        briefly(say(vec![vec![1], vec![2]], Duration::from_millis(50), |_| {
+            tried.set(tried.get() + 1);
+            std::future::pending::<bool>()
+        }));
+        assert_eq!(tried.get(), 1);
+        assert!(began.elapsed() >= Duration::from_millis(50) && began.elapsed() < Duration::from_secs(2), "{:?}", began.elapsed());
+    }
+
+    /// Through `answer`, against the scans the app really keeps.
+    #[test]
+    fn a_scan_is_ended_by_its_own_extension_only() {
+        let now = Instant::now();
+        {
+            let mut state = lock(&STATE);
+            state.scans.start("test-scan-a", now, now + Duration::from_secs(60));
+            state.scans.start("test-scan-b", now, now + Duration::from_secs(60));
+        }
+        assert!(answer(&nobody, "test-scan-a", "bluetooth.stopScan", &Value::Null).is_ok());
+        assert!(!lock(&STATE).scans.scanning("test-scan-a", now));
+        assert!(lock(&STATE).scans.scanning("test-scan-b", now), "another extension's scan goes on");
+        assert!(answer(&nobody, "test-scan-a", "bluetooth.stopScan", &Value::Null).is_ok(), "harmless when none runs");
+        lock(&STATE).scans.forget(Some("test-scan-b"));
+    }
+
+    #[test]
+    fn a_connect_with_a_stop_that_is_none_is_refused_before_bluetooth_hears_of_it() {
+        let link = |stop: Value| json!({ "id": "test-device-of-nobody-2", "service": SERVICE, "tx": TX, "stop": stop });
+        assert!(matches!(answer(&nobody, "test-c", "bluetooth.connect", &link(json!([[1, 256]]))), Err(AppError::NotAllowed)));
+        assert!(matches!(answer(&nobody, "test-c", "bluetooth.connect", &link(json!(vec![vec![1]; MAX_STOP + 1]))), Err(AppError::NotAllowed)));
+        assert_eq!(lock(&STATE).table.holder("test-device-of-nobody-2"), None);
+    }
+
+    #[test]
     fn writes_wait_in_order_and_the_oldest_goes_when_too_many_wait() {
-        let outbox = Outbox::new();
+        let outbox = Outbox::new(Vec::new());
         outbox.push(vec![1]);
         outbox.push(vec![2]);
         assert_eq!(outbox.next(), Some(vec![1]));
@@ -796,7 +968,7 @@ mod tests {
         assert!(table.outbox("sync", "A").is_none());
         assert!(table.of("sync").is_empty());
 
-        let outbox = Outbox::new();
+        let outbox = Outbox::new(Vec::new());
         assert!(table.connected("sync", "A", outbox.clone()));
         assert!(Arc::ptr_eq(&table.outbox("sync", "A").unwrap(), &outbox));
         assert_eq!(table.of("sync"), ["A"]);
@@ -819,30 +991,30 @@ mod tests {
     #[test]
     fn connecting_again_replaces_the_link_and_a_claim_let_go_is_not_connected() {
         let mut table = Table::default();
-        let first = Outbox::new();
+        let first = Outbox::new(Vec::new());
         assert!(table.claim("sync", "A") && table.connected("sync", "A", first.clone()));
         assert!(table.claim("sync", "A"), "its own extension may connect again");
         assert!(*first.shut.borrow());
         assert!(table.outbox("sync", "A").is_none(), "no writes until it is connected again");
-        let second = Outbox::new();
+        let second = Outbox::new(Vec::new());
         assert!(table.connected("sync", "A", second.clone()));
         assert!(Arc::ptr_eq(&table.outbox("sync", "A").unwrap(), &second));
 
         // Stopped while a device was still connecting: the connection is not kept.
         assert!(table.claim("sync", "B"));
         table.forget(Some("sync"));
-        assert!(!table.connected("sync", "B", Outbox::new()));
+        assert!(!table.connected("sync", "B", Outbox::new(Vec::new())));
         assert_eq!(table.holder("B"), None);
         // Nor one that was never claimed, or was claimed by another.
         assert!(table.claim("other", "C"));
-        assert!(!table.connected("sync", "C", Outbox::new()));
-        assert!(!table.connected("sync", "D", Outbox::new()));
+        assert!(!table.connected("sync", "C", Outbox::new(Vec::new())));
+        assert!(!table.connected("sync", "D", Outbox::new(Vec::new())));
     }
 
     #[test]
     fn a_lost_device_is_told_to_its_extension_once() {
         let mut table = Table::default();
-        let outbox = Outbox::new();
+        let outbox = Outbox::new(Vec::new());
         assert!(table.claim("sync", "A") && table.connected("sync", "A", outbox.clone()));
         assert!(table.claim("sync", "B"));
         assert_eq!(table.lost("B"), None, "one still connecting was not there to lose");
@@ -857,7 +1029,7 @@ mod tests {
     #[test]
     fn stopping_an_extension_forgets_what_it_holds_and_nothing_else() {
         let mut table = Table::default();
-        let (a, b, c) = (Outbox::new(), Outbox::new(), Outbox::new());
+        let (a, b, c) = (Outbox::new(Vec::new()), Outbox::new(Vec::new()), Outbox::new(Vec::new()));
         assert!(table.claim("sync", "B") && table.connected("sync", "B", b.clone()));
         assert!(table.claim("sync", "A") && table.connected("sync", "A", a.clone()));
         assert!(table.claim("sync", "still-connecting"));
@@ -874,7 +1046,7 @@ mod tests {
         assert!(!*c.shut.borrow());
 
         // On lock: everyone's.
-        assert!(table.claim("sync", "A") && table.connected("sync", "A", Outbox::new()));
+        assert!(table.claim("sync", "A") && table.connected("sync", "A", Outbox::new(Vec::new())));
         assert_eq!(table.forget(None).len(), 2);
         assert!(table.held.is_empty());
         assert!(*c.shut.borrow());
@@ -917,9 +1089,9 @@ mod tests {
     fn status_tells_an_extension_of_its_own_devices_only() {
         let now = Instant::now();
         let mut state = State::default();
-        assert!(state.table.claim("sync", "B") && state.table.connected("sync", "B", Outbox::new()));
-        assert!(state.table.claim("sync", "A") && state.table.connected("sync", "A", Outbox::new()));
-        assert!(state.table.claim("other", "C") && state.table.connected("other", "C", Outbox::new()));
+        assert!(state.table.claim("sync", "B") && state.table.connected("sync", "B", Outbox::new(Vec::new())));
+        assert!(state.table.claim("sync", "A") && state.table.connected("sync", "A", Outbox::new(Vec::new())));
+        assert!(state.table.claim("other", "C") && state.table.connected("other", "C", Outbox::new(Vec::new())));
         state.scans.start("other", now, now + Duration::from_secs(30));
         assert_eq!(status(&state, "sync", None, now), json!({ "available": true, "error": null, "scanning": false, "connected": ["A", "B"] }));
         assert_eq!(status(&state, "other", None, now), json!({ "available": true, "error": null, "scanning": true, "connected": ["C"] }));
@@ -939,10 +1111,10 @@ mod tests {
     #[test]
     fn one_extension_cannot_write_to_or_let_go_of_anothers_device() {
         let (mine, theirs) = ("test-device-of-a", "test-device-of-b");
-        let outbox = Outbox::new();
+        let outbox = Outbox::new(Vec::new());
         {
             let mut state = lock(&STATE);
-            assert!(state.table.claim("test-a", mine) && state.table.connected("test-a", mine, Outbox::new()));
+            assert!(state.table.claim("test-a", mine) && state.table.connected("test-a", mine, Outbox::new(Vec::new())));
             assert!(state.table.claim("test-b", theirs) && state.table.connected("test-b", theirs, outbox.clone()));
         }
         let link = json!({ "id": theirs, "service": SERVICE, "tx": TX });

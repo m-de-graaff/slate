@@ -203,6 +203,7 @@ pub fn stop(app: &AppHandle, id: &str) {
     bluetooth::stop(app, Some(id));
     socket::stop(app, Some(id));
     video::stop(app, Some(id));
+    files::stop(app, Some(id));
 }
 
 /// The same for every extension. On lock and panic, before the session closes.
@@ -210,6 +211,7 @@ pub fn shut(app: &AppHandle) {
     bluetooth::stop(app, None);
     socket::stop(app, None);
     video::stop(app, None);
+    files::stop(app, None);
 }
 
 /// True if a cookie kept for `domain` (with a leading dot when it covers subdomains, as

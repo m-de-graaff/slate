@@ -52,6 +52,8 @@ export class ExtensionHost {
     private backend: Backend,
     /** A page opened a tab: the app shows it. */
     private onTabOpened: () => void = () => {},
+    /** A page asked for its extension's settings: the app shows them. */
+    private onSettings: (id: string) => void = () => {},
   ) {}
 
   /**
@@ -238,6 +240,12 @@ export class ExtensionHost {
         ),
       );
     }
+    if (method === "ui.settings") {
+      // Its own settings only, and only if it has a page of them to show.
+      if (!frame.manifest.entries.settings) throw new Error("not_allowed");
+      this.onSettings(id);
+      return null;
+    }
     if (method === "ui.button" || method === "ui.bar") {
       // The button and the bar come with a `bar` entry; without one there is nowhere to show them.
       if (!frame.manifest.entries.bar) throw new Error("not_allowed");
@@ -275,11 +283,13 @@ function errorCode(error: unknown): string {
 }
 
 let tabOpened: () => void = () => {};
+let settingsAsked: (id: string) => void = () => {};
 
 /** The one host of the app's window. */
 export const extensionHost = new ExtensionHost(
   (id, method, args) => extensionsApi.call(id, method, args),
   () => tabOpened(),
+  (id) => settingsAsked(id),
 );
 
 /**
@@ -297,6 +307,14 @@ export function followAppEvents(): () => void {
   return () => {
     stopped = true;
     unlisten?.();
+  };
+}
+
+/** What to do when an extension's page asks for its settings: the browser screen opens Settings there. */
+export function onExtensionSettings(handler: (id: string) => void): () => void {
+  settingsAsked = handler;
+  return () => {
+    if (settingsAsked === handler) settingsAsked = () => {};
   };
 }
 

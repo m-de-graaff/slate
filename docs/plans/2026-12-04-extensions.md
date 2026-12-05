@@ -241,6 +241,14 @@ script's page or a sign-in, taking a script downloaded in a tab, opening its own
 from the bar, attaching a kept script to any library video, stopping a scan, a stop packet
 on lock, and telling an ephemeral session apart. The built-in prefs are not carried over.
 
+The gaps are closed (2026-12-05), again contract first and five sessions at once:
+`video.watch` (a tab behind), `scripts.open` and `signIn` from providers, `files.expect`
+(a script downloaded in a tab), `ui.settings`, the player source's page,
+`bluetooth.stopScan`, stop packets given at connect and written before a device is let go,
+keep and save refused in an ephemeral session, and the built-in settings taken over once.
+What remains is in `extensions/sync/PARITY.md` and is small. Still true: no real device
+has been driven, and the built-in driver is in place and in use.
+
 ## Risks
 
 - **The building-block list grows until plain Slate is the old app again.** The rule under
