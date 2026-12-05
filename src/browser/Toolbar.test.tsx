@@ -239,6 +239,25 @@ test("the save button says how many videos the page loaded", async () => {
   expect(onSave).toHaveBeenCalled();
 });
 
+test("the marks button shows only when asked for, with the page's count of videos that have a script", async () => {
+  const onMarks = vi.fn();
+  const toolbar = (marked: number, on = true) => (
+    <Toolbar tab={base} addressRef={{ current: null }} sitesOff={[]} bookmarked={false} onToggleBookmark={() => {}} onMarks={on ? onMarks : undefined} marked={marked} />
+  );
+  const { rerender } = render(toolbar(0, false));
+  expect(screen.queryByRole("button", { name: /^Videos with scripts/ })).not.toBeInTheDocument();
+  rerender(toolbar(0));
+  const button = screen.getByRole("button", { name: "Videos with scripts" });
+  expect(button).not.toHaveClass("on");
+  expect(button).toHaveAttribute("aria-expanded", "false");
+  rerender(toolbar(4));
+  const counted = screen.getByRole("button", { name: "Videos with scripts, 4 on this page" });
+  expect(counted).toHaveClass("on");
+  expect(counted).toHaveTextContent("4");
+  await userEvent.click(counted);
+  expect(onMarks).toHaveBeenCalled();
+});
+
 const syncExtension: Manifest = {
   manifest: 1,
   id: "sync",

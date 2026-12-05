@@ -249,6 +249,48 @@ keep and save refused in an ephemeral session, and the built-in settings taken o
 What remains is in `extensions/sync/PARITY.md` and is small. Still true: no real device
 has been driven, and the built-in driver is in place and in use.
 
+Stage 5 is done (2026-12-05), on the branch `remove-built-in-sync`: the user installed Sync,
+tried it with a device and asked for the built-in one to go.
+
+- **Gone from Rust:** `haptics/bluetooth/` and `haptics/buttplug.rs`; the driver in
+  `haptics/mod.rs` (the plan, the clock, the 15 ms loop, following a tab); the catch of a
+  downloaded script and its hook in `browser/engine.rs` (the extensions' `files.expect`
+  hook stays); the commands `haptics_status`, `haptics_connect`, `haptics_disconnect`,
+  `haptics_scan`, `haptics_bluetooth`, `haptics_set_prefs`, `haptics_test`, `haptics_load`,
+  `haptics_clock`, `haptics_tab`, `haptics_tab_attach`, `haptics_tab_attach_found`,
+  `haptics_tab_detach`, `haptics_tab_only`, `script_suggest`, `script_attach_found`,
+  `script_target`, `script_open_found`, `script_attach_fetched`, `script_export`,
+  `script_keep_page`, `script_feel`; and from `core/scripts.rs` what only the driver read
+  (`next_after`, `position_at`, `speed_at`, `in_range`). `btleplug` and `tungstenite` stay:
+  the `bluetooth` and `local-socket` blocks use them.
+- **Gone from React:** `src/haptics/`, `src/extensions/scripts.ts` (the bridge that fed
+  Script Finder's results to the built-in driver), the device and "script for this video"
+  parts of the bar, Settings → Sync's Bluetooth, Devices, Intiface and Feel, the player's
+  folder and online offers, and Downloads' "Keep in vault" and "Export file" for a page's
+  script (both are in Sync's bar).
+- **What is left, under names that say what it is:** `src-tauri/src/scripts/` (was
+  `haptics/`) holds page marks (`marks.rs`, `online.rs`, `folder.rs`), Script Maker
+  (`make.rs`) and the Library's script commands; its state is `Scripts`, its choices
+  `MarkPrefs` (`folder`, `mark_pages`, `online`) with the commands `marks_prefs`,
+  `marks_set_prefs`, `page_marks`, `page_marks_only` and `page_script` (the page's script,
+  which Downloads saves with its video). In React, `src/scripts/`: `MarksBar`,
+  `MarksSettings` (Settings → Scripts), `api.ts`, `feel.ts`. The toolbar's marks button is
+  shown only while marks are on.
+- **Nothing stored is touched.** The choices stay in the profile under the key `haptics`,
+  written back with the entries the built-in driver kept there left as they are, because
+  `stored.formerSettings` still hands them to Sync once. No table is dropped.
+- **Feeling a made script before keeping it** goes through Sync: `script_made_text` gives
+  the shaped script's text to the app's window, which asks Sync's background page for
+  `preview` (`src/scripts/feel.ts`). Without Sync running the control is not shown.
+- **The self-test** lost the checks that drove the built-in sync (a script found in the
+  folder for a library video and attached; a script attached to a page being followed, its
+  clock reported, left and come back to) and had two adapted: the marks checks call the new
+  commands, and the download check expects a script on an extension's behalf
+  (`files::expect_for_selftest`) where it asked the built-in catch. It gained one: a made
+  script is handed over as text. The self-test was not run for this change.
+
+Step 5 of the main list is still to do: page marks and Script Maker are the app's own.
+
 ## Risks
 
 - **The building-block list grows until plain Slate is the old app again.** The rule under
@@ -303,5 +345,14 @@ place. The player and the sync bar look the same.
 - Esc does not leave an extension's view while the keyboard focus is inside its frame.
 - Page marks still use the trimmed Rust `online.rs`, with the old "online" switch, until
   step 5. The index of scripts seen is therefore kept twice.
+- The folder of scripts is set twice: under Settings → Scripts for marks, and in Sync's own
+  settings for the video in front. Sync takes the first over once, with the rest of the
+  built-in settings, and they go their own ways after that.
+- Feeling a made script needs a Sync that offers `preview`; an older one answers
+  `not_offered` and the player says to update it. After "Use it" the player ends the
+  preview; whether Sync then plays the newly kept script without the video being reopened
+  is Sync's to get right and was not tried with a device.
+- With the built-in driver gone, the app itself stops no device on lock: `extensions::shut`
+  does, through the stop packets extensions give at connect.
 - The extension settings frame shows sign-in state and index size, not the background
   page's last note.

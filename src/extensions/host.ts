@@ -129,12 +129,9 @@ export class ExtensionHost {
     return ids;
   }
 
-  /** The sites extension `id` may reach: the hosts of its `net:` permissions. */
-  netHosts(id: string): string[] {
-    for (const frame of this.frames.values()) {
-      if (frame.manifest.id === id) return frame.manifest.permissions.filter((p) => p.startsWith("net:")).map((p) => p.slice(4));
-    }
-    return [];
+  /** True while extension `id`'s background page is up: there is someone to `ask`. */
+  runs(id: string): boolean {
+    return this.background(id) !== null;
   }
 
   private background(id: string): [FrameWindow, Frame] | null {

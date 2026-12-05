@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { errorMessage } from "../api";
 import Icon from "../Icon";
-import { hapticsApi, type KeptScript } from "../haptics/api";
+import { scriptsApi, type KeptScript } from "../scripts/api";
 import { formatDuration, type Video } from "./api";
 
 type Props = {
@@ -18,7 +18,7 @@ export default function KeptScripts({ videos }: Props) {
 
   useEffect(() => {
     let cancelled = false;
-    void hapticsApi
+    void scriptsApi
       .kept()
       .then((all) => !cancelled && setKept(all ?? []))
       .catch((e) => !cancelled && setError(errorMessage(e)));
@@ -86,7 +86,7 @@ export default function KeptScripts({ videos }: Props) {
                     const video = videos.find((v) => v.id === Number(e.target.value));
                     if (!video) return;
                     void run(async () => {
-                      const done = await hapticsApi.attachKept(script.id, video.id);
+                      const done = await scriptsApi.attachKept(script.id, video.id);
                       return done ? `Attached to ${video.title || video.site}.` : "That script could not be attached.";
                     });
                   }}
@@ -104,7 +104,7 @@ export default function KeptScripts({ videos }: Props) {
                 className="ghost small"
                 onClick={() =>
                   void run(async () => {
-                    const path = await hapticsApi.exportKept(script.id);
+                    const path = await scriptsApi.exportKept(script.id);
                     return path ? `Saved to ${path}. That file is outside Slate's vault.` : undefined;
                   })
                 }
@@ -118,7 +118,7 @@ export default function KeptScripts({ videos }: Props) {
                     className="small danger"
                     onClick={() =>
                       void run(async () => {
-                        await hapticsApi.deleteKept(script.id);
+                        await scriptsApi.deleteKept(script.id);
                         setKept((all) => (all ?? []).filter((s) => s.id !== script.id));
                         setConfirming(null);
                       })

@@ -15,8 +15,8 @@ import { extensionsApi, type Installed } from "../extensions/api";
 import ExtensionFrame from "../extensions/ExtensionFrame";
 import ExtensionRuntime, { runsHere, useExtensionUi } from "../extensions/ExtensionRuntime";
 import { extensionHost, onExtensionSettings, onExtensionTab } from "../extensions/host";
-import { hapticsApi, type TabSync } from "../haptics/api";
-import SyncBar from "../haptics/SyncBar";
+import { scriptsApi, type PageMarks } from "../scripts/api";
+import MarksBar from "../scripts/MarksBar";
 
 type Props = {
   profile: ProfileInfo;
@@ -56,21 +56,25 @@ export default function Browser({ profile, onProfileChange, onLocked }: Props) {
   viewRef.current = view;
 
   const activeTab = snapshot.tabs.find((tab) => tab.id === snapshot.active) ?? null;
-  const [sync, setSync] = useState<TabSync | null>(null);
-  const [syncOpen, setSyncOpen] = useState(false);
+  // The marks on a page, with the page they were read for: those of the page before are kept
+  // until the new ones arrive, so the toolbar's button does not come and go between pages,
+  // but its count and the bar only ever speak of the page in front.
+  const [marksRead, setMarksRead] = useState<{ tab: number; url: string; marks: PageMarks } | null>(null);
+  const [marksOpen, setMarksOpen] = useState(false);
   const activeId = activeTab?.id ?? null;
   const activeUrl = activeTab?.url ?? "";
+  const marks = marksRead && marksRead.tab === activeId && marksRead.url === activeUrl ? marksRead.marks : null;
+  // With marks off there is nothing to show, and no button for it.
+  const marksOn = marksRead?.marks.marking ?? false;
 
-  // A page with a remembered script is followed as soon as it is in front; while it is, the
-  // bar shows where the video is.
+  // The page in front is asked about every second: its links are marked as they are looked up.
   useEffect(() => {
-    setSync(null);
     if (activeId === null || view !== "page") return;
     let cancelled = false;
     const check = () =>
-      void hapticsApi
-        .tab(activeId)
-        .then((next) => !cancelled && setSync(next))
+      void scriptsApi
+        .pageMarks(activeId)
+        .then((next) => !cancelled && setMarksRead({ tab: activeId, url: activeUrl, marks: next }))
         .catch(() => {});
     check();
     const timer = window.setInterval(check, 1000);
@@ -142,15 +146,15 @@ export default function Browser({ profile, onProfileChange, onLocked }: Props) {
   }, [view, shownExtension]);
 
   // Extensions with a bar: a toolbar button each, and under the toolbar the bar of the one
-  // that is open. The bar sits where the built-in sync bar does, above the page area, so the
+  // that is open. The bar sits where the marks bar does, above the page area, so the
   // page area shrinks and the native tab laid over it moves down by the bar's height.
   const extensionUi = useExtensionUi();
   const withBar = extensions.filter((e) => runsHere(e, "bar"));
   const barExtension = withBar.find((e) => e.manifest.id === extensionUi.bar) ?? null;
-  // One bar at a time: an extension's takes the place of the built-in one. The other way
-  // round is where the built-in one is opened.
+  // One bar at a time: an extension's takes the place of the marks bar. The other way
+  // round is where the marks bar is opened.
   useEffect(() => {
-    if (extensionUi.bar !== null) setSyncOpen(false);
+    if (extensionUi.bar !== null) setMarksOpen(false);
   }, [extensionUi.bar]);
   // An extension that was removed or switched off while its bar was open, or a bar left open
   // by the session before this one.
@@ -340,14 +344,17 @@ export default function Browser({ profile, onProfileChange, onLocked }: Props) {
           onToggleBookmark={() => void toggleBookmark()}
           onSave={() => toggle("downloads")}
           onBrowse={() => setView("page")}
-          onSync={() => {
-            setView("page");
-            setSyncOpen((open) => view !== "page" || !open);
-            extensionHost.setBar(null);
-          }}
-          syncOpen={syncOpen && view === "page"}
-          syncing={sync?.following ?? false}
-          marked={sync?.marked ?? 0}
+          onMarks={
+            marksOn
+              ? () => {
+                  setView("page");
+                  setMarksOpen((open) => view !== "page" || !open);
+                  extensionHost.setBar(null);
+                }
+              : undefined
+          }
+          marksOpen={marksOpen && marksOn && view === "page"}
+          marked={marks?.marked ?? 0}
           extensions={withBar.map(({ manifest }) => ({
             manifest,
             active: extensionUi.buttons[manifest.id]?.active ?? false,
@@ -359,14 +366,18 @@ export default function Browser({ profile, onProfileChange, onLocked }: Props) {
         />
         )}
         {barExtension && view === "page" && <ExtensionFrame key={barExtension.manifest.id} extension={barExtension} entry="bar" fit />}
-        {syncOpen && view === "page" && activeId !== null && (
-          <SyncBar
+        {marksOpen && marksOn && view === "page" && activeId !== null && (
+          <MarksBar
             tab={activeId}
             page={activeUrl}
-            sync={sync}
-            onChange={setSync}
-            onSettings={() => toggle("settings")}
-            onClose={() => setSyncOpen(false)}
+            marks={marks}
+            onChange={(next) => setMarksRead({ tab: activeId, url: activeUrl, marks: next })}
+            onSettings={() => {
+              setSettingsPage("scripts");
+              setSettingsExtension(null);
+              setView("settings");
+            }}
+            onClose={() => setMarksOpen(false)}
           />
         )}
         <div className="page-area" ref={pageRef}>
@@ -412,7 +423,6 @@ export default function Browser({ profile, onProfileChange, onLocked }: Props) {
                 setView("page");
                 void browserApi.open(url);
               }}
-              onShowPage={() => setView("page")}
             />
           )}
           {view === "downloads" && (

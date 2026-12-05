@@ -3,7 +3,8 @@ import userEvent from "@testing-library/user-event";
 import { beforeEach, expect, test, vi } from "vitest";
 import Player from "./Player";
 import { libraryApi, type Video } from "./api";
-import { hapticsApi } from "../haptics/api";
+import { scriptsApi } from "../scripts/api";
+import { feel, stopFeeling, useSync } from "../scripts/feel";
 import { extensionsApi, type Installed } from "../extensions/api";
 
 vi.mock("./api", async () => {
@@ -11,27 +12,22 @@ vi.mock("./api", async () => {
   return { ...actual, libraryApi: { videos: vi.fn(), rename: vi.fn(), setPlaying: vi.fn() } };
 });
 
-vi.mock("../haptics/api", () => ({
+vi.mock("../scripts/api", () => ({
   DEFAULT_TUNING: { strength: 1, detail: 0.3, smoothness: 1 / 12 },
-  hapticsApi: {
-    load: vi.fn(),
+  scriptsApi: {
     scripts: vi.fn(),
     attach: vi.fn(),
     detach: vi.fn(),
-    clock: vi.fn(),
     make: vi.fn(),
     makeStatus: vi.fn(),
     makeCancel: vi.fn(),
-    suggest: vi.fn(),
-    attachFound: vi.fn(),
-    lookup: vi.fn(),
-    openFound: vi.fn(),
-    onCaught: vi.fn(),
     shape: vi.fn(),
-    feel: vi.fn(),
     keep: vi.fn(),
   },
 }));
+
+// The Sync extension, as the Make strip sees it: running or not, and what it is asked to play.
+vi.mock("../scripts/feel", () => ({ useSync: vi.fn(), feel: vi.fn(), stopFeeling: vi.fn() }));
 
 vi.mock("../extensions/api", async () => {
   const actual = await vi.importActual<typeof import("../extensions/api")>("../extensions/api");
@@ -40,7 +36,7 @@ vi.mock("../extensions/api", async () => {
 
 const mocked = vi.mocked(libraryApi);
 const extensions = vi.mocked(extensionsApi);
-const haptics = vi.mocked(hapticsApi);
+const scripts = vi.mocked(scriptsApi);
 
 const video = (id: number, title: string): Video => ({
   id,
@@ -58,17 +54,14 @@ const video = (id: number, title: string): Video => ({
 beforeEach(() => {
   vi.clearAllMocks();
   mocked.videos.mockResolvedValue([video(1, "First"), video(2, "Second")]);
-  haptics.load.mockResolvedValue(false);
-  haptics.scripts.mockResolvedValue([]);
-  haptics.clock.mockResolvedValue();
+  scripts.scripts.mockResolvedValue([]);
   extensions.playerClock.mockResolvedValue();
-  haptics.detach.mockResolvedValue();
-  haptics.makeStatus.mockResolvedValue(null);
-  haptics.suggest.mockResolvedValue(null);
-  haptics.lookup.mockResolvedValue([]);
-  haptics.onCaught.mockResolvedValue(() => {});
-  haptics.shape.mockResolvedValue({ video: 1, actions: 80, graph: [0, 100, 0, 100] });
-  haptics.feel.mockResolvedValue(true);
+  scripts.detach.mockResolvedValue();
+  scripts.makeStatus.mockResolvedValue(null);
+  scripts.shape.mockResolvedValue({ video: 1, actions: 80, graph: [0, 100, 0, 100] });
+  vi.mocked(useSync).mockReturnValue(true);
+  vi.mocked(feel).mockResolvedValue(true);
+  vi.mocked(stopFeeling).mockResolvedValue();
 });
 
 test("plays the video from the app's media scheme and describes it", async () => {
@@ -131,21 +124,18 @@ test("a video that cannot be played says so", async () => {
   expect(screen.getByRole("alert")).toHaveTextContent("This video could not be played.");
 });
 
-test("a video with a script says so, and the device follows its clock", async () => {
-  haptics.load.mockResolvedValue(true);
-  haptics.scripts.mockResolvedValue([{ video: 1, name: "first.funscript", actions: 120, duration_ms: 60_000 }]);
+test("a video with a script says so, and the script can be removed", async () => {
+  scripts.scripts.mockResolvedValue([{ video: 1, name: "first.funscript", actions: 120, duration_ms: 60_000 }]);
   render(<Player queue={[1, 2]} index={0} onIndex={() => {}} onClose={() => {}} onOpenPage={() => {}} />);
   expect(await screen.findByText("first.funscript")).toBeInTheDocument();
-  expect(haptics.load).toHaveBeenCalledWith(1);
-  fireEvent.play(screen.getByLabelText("First"));
-  expect(haptics.clock).toHaveBeenCalled();
+  expect(screen.getByText("Script:", { exact: false })).toBeInTheDocument();
   await userEvent.click(screen.getByRole("button", { name: "Remove" }));
-  expect(haptics.detach).toHaveBeenCalledWith(1);
+  expect(scripts.detach).toHaveBeenCalledWith(1);
   expect(await screen.findByText("No script for this video.")).toBeInTheDocument();
 });
 
 test("a script file is attached to the video, and a file that is not one is refused", async () => {
-  haptics.attach.mockResolvedValueOnce(null).mockResolvedValueOnce({ video: 1, name: "good.funscript", actions: 2, duration_ms: 500 });
+  scripts.attach.mockResolvedValueOnce(null).mockResolvedValueOnce({ video: 1, name: "good.funscript", actions: 2, duration_ms: 500 });
   render(<Player queue={[1]} index={0} onIndex={() => {}} onClose={() => {}} onOpenPage={() => {}} />);
   expect(await screen.findByText("No script for this video.")).toBeInTheDocument();
   const input = screen.getByLabelText("Script file");
@@ -154,26 +144,25 @@ test("a script file is attached to the video, and a file that is not one is refu
   const script = JSON.stringify({ actions: [{ at: 0, pos: 0 }, { at: 500, pos: 100 }] });
   await userEvent.upload(input, new File([script], "good.funscript"));
   expect(await screen.findByText("good.funscript")).toBeInTheDocument();
-  expect(haptics.attach).toHaveBeenLastCalledWith(1, "good.funscript", script);
+  expect(scripts.attach).toHaveBeenLastCalledWith(1, "good.funscript", script);
 });
 
-test("a script is made from the video, with progress, and then plays", async () => {
+test("a script is made from the video, with progress, and is then the video's script", async () => {
   const made = { video: 1, name: "Made by Slate", actions: 80, duration_ms: 120_000 };
-  haptics.make.mockResolvedValue({ video: 1, state: "running", progress: 0.1, error: null, actions: 0 });
+  scripts.make.mockResolvedValue({ video: 1, state: "running", progress: 0.1, error: null, actions: 0 });
   render(<Player queue={[1]} index={0} onIndex={() => {}} onClose={() => {}} onOpenPage={() => {}} />);
   await userEvent.click(await screen.findByRole("button", { name: "Make one" }));
   await userEvent.click(screen.getByRole("button", { name: "Make" }));
-  expect(haptics.make).toHaveBeenCalledWith(1, { x: 0, y: 0, width: 1, height: 1 });
+  expect(scripts.make).toHaveBeenCalledWith(1, { x: 0, y: 0, width: 1, height: 1 });
   expect(await screen.findByText("10%")).toBeInTheDocument();
-  haptics.makeStatus.mockResolvedValue({ video: 1, state: "done", progress: 1, error: null, actions: 80 });
-  haptics.load.mockResolvedValue(true);
-  haptics.scripts.mockResolvedValue([made]);
+  scripts.makeStatus.mockResolvedValue({ video: 1, state: "done", progress: 1, error: null, actions: 80 });
+  scripts.scripts.mockResolvedValue([made]);
   expect(await screen.findByText("Made by Slate", {}, { timeout: 3000 })).toBeInTheDocument();
 });
 
 test("a script that could not be made says why", async () => {
-  haptics.make.mockResolvedValue({ video: 1, state: "running", progress: 0, error: null, actions: 0 });
-  haptics.makeStatus.mockResolvedValueOnce(null).mockResolvedValue({
+  scripts.make.mockResolvedValue({ video: 1, state: "running", progress: 0, error: null, actions: 0 });
+  scripts.makeStatus.mockResolvedValueOnce(null).mockResolvedValue({
     video: 1,
     state: "failed",
     progress: 0,
@@ -186,68 +175,73 @@ test("a script that could not be made says why", async () => {
   expect(await screen.findByText("No clear up-and-down movement was found in this video.", {}, { timeout: 3000 })).toBeInTheDocument();
 });
 
-test("a script in the user's folder that fits the video is offered and used", async () => {
-  haptics.suggest.mockResolvedValue({ path: "D:\\Scripts\\first.funscript", name: "first.funscript", score: 0.9 });
-  haptics.attachFound.mockResolvedValue({ video: 1, name: "first.funscript", actions: 50, duration_ms: 60_000 });
-  render(<Player queue={[1]} index={0} onIndex={() => {}} onClose={() => {}} onOpenPage={() => {}} />);
-  expect(await screen.findByText("first.funscript")).toBeInTheDocument();
-  expect(haptics.suggest).toHaveBeenCalledWith({ video: 1 });
-  await userEvent.click(screen.getByRole("button", { name: "Use it" }));
-  expect(haptics.attachFound).toHaveBeenCalledWith(1, "D:\\Scripts\\first.funscript");
-  expect(await screen.findByText("Synced to", { exact: false })).toBeInTheDocument();
-  expect(screen.getByRole("button", { name: "Remove" })).toBeInTheDocument();
-});
-
-test("a script found online is opened in a tab, and attached once downloaded there", async () => {
-  haptics.lookup.mockResolvedValue([
-    { site: "FapTap", title: "First, the scene", url: "https://faptap.net/v/111", actions: 1200, duration_ms: 600_000, score: 0.8, downloadable: true },
-  ]);
-  haptics.openFound.mockResolvedValue(7);
-  let caught: (video: number | null) => void = () => {};
-  haptics.onCaught.mockImplementation(async (handler) => {
-    caught = handler;
-    return () => {};
-  });
-  const onShowPage = vi.fn();
-  render(<Player queue={[1]} index={0} onIndex={() => {}} onClose={() => {}} onOpenPage={() => {}} onShowPage={onShowPage} />);
-  expect(await screen.findByText("First, the scene")).toBeInTheDocument();
-  expect(screen.getByText("· 1200 moves", { exact: false })).toBeInTheDocument();
-  await userEvent.click(screen.getByRole("button", { name: "Open" }));
-  expect(haptics.openFound).toHaveBeenCalledWith("https://faptap.net/v/111", { video: 1 });
-  expect(onShowPage).toHaveBeenCalled();
-  expect(screen.getByText("Download the script on", { exact: false })).toBeInTheDocument();
-  haptics.load.mockResolvedValue(true);
-  haptics.scripts.mockResolvedValue([{ video: 1, name: "first.funscript", actions: 1200, duration_ms: 600_000 }]);
-  caught(2);
-  caught(1);
-  expect(await screen.findByText("Synced to", { exact: false })).toBeInTheDocument();
-});
-
-test("nothing is looked up online while a folder script fits", async () => {
-  haptics.suggest.mockResolvedValue({ path: "D:/s/first.funscript", name: "first.funscript", score: 0.9 });
-  render(<Player queue={[1]} index={0} onIndex={() => {}} onClose={() => {}} onOpenPage={() => {}} />);
-  expect(await screen.findByText("first.funscript")).toBeInTheDocument();
-  expect(haptics.lookup).not.toHaveBeenCalled();
-});
-
-test("a made script is shaped, felt and kept before the strip closes", async () => {
-  haptics.make.mockResolvedValue({ video: 1, state: "done", progress: 1, error: null, actions: 80 });
-  haptics.keep.mockResolvedValue(60);
+test("a made script is shaped, felt through Sync and kept before the strip closes", async () => {
+  scripts.make.mockResolvedValue({ video: 1, state: "done", progress: 1, error: null, actions: 80 });
+  scripts.keep.mockResolvedValue(60);
   render(<Player queue={[1]} index={0} onIndex={() => {}} onClose={() => {}} onOpenPage={() => {}} />);
   await userEvent.click(await screen.findByRole("button", { name: "Make one" }));
   await userEvent.click(screen.getByRole("button", { name: "Make" }));
   expect(await screen.findByText("80 moves")).toBeInTheDocument();
   fireEvent.change(screen.getByLabelText("Strength"), { target: { value: "50" } });
-  expect(haptics.shape).toHaveBeenLastCalledWith({ strength: 0.5, detail: 0.3, smoothness: 1 / 12 });
+  expect(scripts.shape).toHaveBeenLastCalledWith({ strength: 0.5, detail: 0.3, smoothness: 1 / 12 });
   await userEvent.click(screen.getByRole("button", { name: "Feel it" }));
-  expect(haptics.feel).toHaveBeenLastCalledWith({ strength: 0.5, detail: 0.3, smoothness: 1 / 12 });
+  expect(feel).toHaveBeenLastCalledWith({ strength: 0.5, detail: 0.3, smoothness: 1 / 12 });
+  expect(screen.getByRole("button", { name: "Feel it" })).toHaveAttribute("aria-pressed", "true");
+  // Each new shape is what Sync plays next.
+  fireEvent.change(screen.getByLabelText("Detail"), { target: { value: "60" } });
+  expect(feel).toHaveBeenLastCalledWith({ strength: 0.5, detail: 0.6, smoothness: 1 / 12 });
+  expect(stopFeeling).not.toHaveBeenCalled();
   await userEvent.click(screen.getByRole("button", { name: "Use it" }));
-  expect(haptics.keep).toHaveBeenCalledWith({ strength: 0.5, detail: 0.3, smoothness: 1 / 12 });
+  expect(scripts.keep).toHaveBeenCalledWith({ strength: 0.5, detail: 0.6, smoothness: 1 / 12 });
+  // Kept: Sync goes back to the video's own script, which is this one now.
+  expect(stopFeeling).toHaveBeenCalledTimes(1);
   expect(screen.queryByRole("region", { name: "Make a script" })).not.toBeInTheDocument();
 });
 
+test("feeling a made script ends when asked, and when the strip is left", async () => {
+  scripts.make.mockResolvedValue({ video: 1, state: "done", progress: 1, error: null, actions: 80 });
+  const { unmount } = render(<Player queue={[1]} index={0} onIndex={() => {}} onClose={() => {}} onOpenPage={() => {}} />);
+  await userEvent.click(await screen.findByRole("button", { name: "Make one" }));
+  await userEvent.click(screen.getByRole("button", { name: "Make" }));
+  const toggle = await screen.findByRole("button", { name: "Feel it" });
+  await userEvent.click(toggle);
+  await userEvent.click(toggle);
+  expect(toggle).toHaveAttribute("aria-pressed", "false");
+  expect(stopFeeling).toHaveBeenCalledTimes(1);
+  await userEvent.click(toggle);
+  unmount();
+  expect(stopFeeling).toHaveBeenCalledTimes(2);
+});
+
+test("without the Sync extension running there is no device to feel a made script on, and no control for it", async () => {
+  vi.mocked(useSync).mockReturnValue(false);
+  scripts.make.mockResolvedValue({ video: 1, state: "done", progress: 1, error: null, actions: 80 });
+  scripts.keep.mockResolvedValue(80);
+  render(<Player queue={[1]} index={0} onIndex={() => {}} onClose={() => {}} onOpenPage={() => {}} />);
+  await userEvent.click(await screen.findByRole("button", { name: "Make one" }));
+  await userEvent.click(screen.getByRole("button", { name: "Make" }));
+  expect(await screen.findByText("80 moves")).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Feel it" })).not.toBeInTheDocument();
+  // Shaping and keeping do not need it.
+  await userEvent.click(screen.getByRole("button", { name: "Use it" }));
+  expect(scripts.keep).toHaveBeenCalled();
+  expect(feel).not.toHaveBeenCalled();
+  expect(stopFeeling).not.toHaveBeenCalled();
+});
+
+test("when Sync cannot play a made script, the control lets go and says so", async () => {
+  vi.mocked(feel).mockResolvedValue(false);
+  scripts.make.mockResolvedValue({ video: 1, state: "done", progress: 1, error: null, actions: 80 });
+  render(<Player queue={[1]} index={0} onIndex={() => {}} onClose={() => {}} onOpenPage={() => {}} />);
+  await userEvent.click(await screen.findByRole("button", { name: "Make one" }));
+  await userEvent.click(screen.getByRole("button", { name: "Make" }));
+  await userEvent.click(await screen.findByRole("button", { name: "Feel it" }));
+  expect(await screen.findByRole("alert")).toHaveTextContent("Sync could not play this script.");
+  expect(screen.getByRole("button", { name: "Feel it" })).toHaveAttribute("aria-pressed", "false");
+});
+
 test("trying another area goes back to marking, and cancel closes the strip", async () => {
-  haptics.make.mockResolvedValue({ video: 1, state: "done", progress: 1, error: null, actions: 80 });
+  scripts.make.mockResolvedValue({ video: 1, state: "done", progress: 1, error: null, actions: 80 });
   render(<Player queue={[1]} index={0} onIndex={() => {}} onClose={() => {}} onOpenPage={() => {}} />);
   await userEvent.click(await screen.findByRole("button", { name: "Make one" }));
   await userEvent.click(screen.getByRole("button", { name: "Make" }));
@@ -273,20 +267,19 @@ test("extensions are told where the video is, script or not, and that the player
   const player = screen.getByLabelText("First") as HTMLVideoElement;
   player.currentTime = 2.5;
   fireEvent.seeked(player);
-  expect(haptics.clock).not.toHaveBeenCalled();
   expect(extensions.playerClock).toHaveBeenLastCalledWith({ video: 1, title: "First", timeMs: 2500, playing: false, rate: 1 });
   unmount();
   expect(extensions.playerClock).toHaveBeenLastCalledWith({ video: null, title: "", timeMs: 0, playing: false, rate: 1 });
 });
 
-test("a running extension with a strip for the player has it under the video's own sync row", async () => {
+test("a running extension with a strip for the player has it under the video's own script row", async () => {
   const all = [withStrip("sync", "Sync"), withStrip("off", "Off", false)];
   render(<Player queue={[1]} index={0} onIndex={() => {}} onClose={() => {}} onOpenPage={() => {}} extensions={all} />);
   await screen.findByRole("heading", { name: "First" });
   const strip = screen.getByTitle("Sync");
   expect(strip).toHaveAttribute("src", "http://ext.localhost/sync/player.html");
   expect(strip).toHaveClass("extension-frame", "player");
-  const row = document.querySelector(".sync-row")!;
+  const row = document.querySelector(".player-script")!;
   expect(row.compareDocumentPosition(strip) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   expect(screen.queryByTitle("Off")).toBeNull();
 });

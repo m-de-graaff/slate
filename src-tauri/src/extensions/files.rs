@@ -33,6 +33,12 @@ pub fn stop(_app: &AppHandle, id: Option<&str>) {
     EXPECTING.stop(id);
 }
 
+/// For the self-test, which has no extension page to ask: `id` expects a file of `kind` for
+/// `seconds`, as `files.expect` sets it.
+pub fn expect_for_selftest(id: &str, kind: &str, seconds: f64) {
+    EXPECTING.set(id, BTreeSet::from([kind.to_string()]), seconds, Instant::now());
+}
+
 /// For the browser, when a tab starts a download: the kind of file it is, if an extension
 /// is expecting one of that kind now. `texts` are the names the download goes by (its
 /// address, what the server calls it, the file name the engine suggests). `None` means no
@@ -118,8 +124,7 @@ impl Expecting {
 }
 
 /// True if one of the names a download goes by ends in `.kind`: the address before its `?`,
-/// the file name a server gives in quotes, or the name the engine suggests. The same reading
-/// the browser gives a script download.
+/// the file name a server gives in quotes, or the name the engine suggests.
 fn names_kind(texts: &[&str], kind: &str) -> bool {
     let (ending, quoted) = (format!(".{kind}"), format!(".{kind}\""));
     texts.iter().any(|text| {

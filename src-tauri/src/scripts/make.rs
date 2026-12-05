@@ -128,7 +128,7 @@ impl Making {
         self.cancel.store(false, Ordering::SeqCst);
         let app = app.clone();
         thread::spawn(move || {
-            let making = &app.state::<super::Haptics>().making;
+            let making = &app.state::<super::Scripts>().making;
             let result = make(&app, video, region, &making.cancel, |progress| making.update(|s| s.progress = progress));
             let result = result.map(|(actions, signal)| {
                 *lock(&making.signal) = Some((video, signal));

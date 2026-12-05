@@ -2,7 +2,7 @@ import { useEffect, useState, type FormEvent } from "react";
 import { errorMessage } from "../api";
 import { formatBytes } from "../capture/api";
 import Icon from "../Icon";
-import { hapticsApi } from "../haptics/api";
+import { scriptsApi } from "../scripts/api";
 import { formatDuration, libraryApi, posterUrl, type Playlist, type Video } from "./api";
 import KeptScripts from "./KeptScripts";
 
@@ -32,7 +32,7 @@ export default function Library({ onPlay }: Props) {
     const load = () => {
       void libraryApi.videos().then((all) => !cancelled && setVideos(all ?? []));
       void libraryApi.playlists().then((all) => !cancelled && setPlaylists(all ?? []));
-      void hapticsApi
+      void scriptsApi
         .scripts()
         .then((all) => !cancelled && setScripted(new Set((all ?? []).map((s) => s.video))))
         .catch(() => {});

@@ -13,8 +13,6 @@ mod devcontrol;
 #[cfg(desktop)]
 pub mod extensions;
 #[cfg(desktop)]
-pub mod haptics;
-#[cfg(desktop)]
 pub mod hotkey;
 #[cfg(desktop)]
 pub mod library;
@@ -22,6 +20,8 @@ pub mod library;
 pub mod lockwatch;
 #[cfg(desktop)]
 pub mod net;
+#[cfg(desktop)]
+pub mod scripts;
 #[cfg(desktop)]
 pub mod sync;
 #[cfg(desktop)]

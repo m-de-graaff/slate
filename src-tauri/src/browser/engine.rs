@@ -376,32 +376,17 @@ unsafe fn harden(core: &ICoreWebView2) -> windows::core::Result<()> {
     Ok(())
 }
 
-/// The name of a download, as the page or the server gives it.
-fn names_a_script(texts: &[&str]) -> bool {
-    texts.iter().any(|text| {
-        let text = text.to_ascii_lowercase();
-        text.split(['?', '#']).next().is_some_and(|path| path.ends_with(".funscript")) || text.contains(".funscript\"") || text.ends_with(".funscript")
-    })
-}
-
-/// Main thread only. While the user is fetching a script for a video, a `.funscript` download
-/// is saved into the session's working folder, read, handed to whoever asked and deleted.
-/// The same for a file of a kind an extension is expecting (`slate.files.expect`), in tab
-/// `id`: either can take the download, and when both wait for it, both get it.
-/// False for anything else: that is cancelled, as every download is.
-fn catch_script(app: &AppHandle, id: u32, args: &ICoreWebView2DownloadStartingEventArgs) -> bool {
-    let built_in = app.state::<crate::haptics::Haptics>().wants_script();
+/// Main thread only. A download of a kind an extension is expecting (`slate.files.expect`),
+/// in tab `id`, is saved into the session's working folder, read, handed to the extension and
+/// deleted. False for anything else: that is cancelled, as every download is.
+fn catch_expected(app: &AppHandle, id: u32, args: &ICoreWebView2DownloadStartingEventArgs) -> bool {
     let Ok(operation) = (unsafe { args.DownloadOperation() }) else { return false };
     let uri = unsafe { read_text(|p| operation.Uri(p)) };
     let disposition = unsafe { read_text(|p| operation.ContentDisposition(p)) };
     let suggested = unsafe { read_text(|p| args.ResultFilePath(p)) };
     let name = Path::new(&suggested).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    let built_in = built_in && names_a_script(&[&uri, &disposition, &name]);
     // The kind of file an extension is expecting now, if this download is of one.
-    let expected = crate::extensions::files::wanted(&[&uri, &disposition, &name]);
-    if !built_in && expected.is_none() {
-        return false;
-    }
+    let Some(expected) = crate::extensions::files::wanted(&[&uri, &disposition, &name]) else { return false };
     // The page the tab is on as the download starts: it may have moved on when it ends.
     let page = browser::tab_url(app, id).unwrap_or_default();
     // Straight in the working folder, which is emptied when the session locks.
@@ -435,12 +420,7 @@ fn catch_script(app: &AppHandle, id: u32, args: &ICoreWebView2DownloadStartingEv
                         .flatten();
                     let _ = fs::remove_file(&path);
                     if let Some(text) = text {
-                        if built_in {
-                            crate::haptics::deliver(&app, &name, &text);
-                        }
-                        if let Some(kind) = &expected {
-                            crate::extensions::files::deliver(&app, kind, &name, &text, id, &page);
-                        }
+                        crate::extensions::files::deliver(&app, &expected, &name, &text, id, &page);
                     }
                 });
                 Ok(())
@@ -742,7 +722,7 @@ unsafe fn wire(
     core.cast::<ICoreWebView2_4>()?.add_DownloadStarting(
         &DownloadStartingEventHandler::create(Box::new(move |_sender, args| {
             let Some(args) = args else { return Ok(()) };
-            if catch_script(&catcher, id, &args) {
+            if catch_expected(&catcher, id, &args) {
                 return Ok(());
             }
             DOWNLOADS_CANCELLED.fetch_add(1, Ordering::Relaxed);
@@ -1231,18 +1211,4 @@ pub(super) fn tracking_is_strict(app: &AppHandle, id: u32) -> Option<bool> {
         Some(level == COREWEBVIEW2_TRACKING_PREVENTION_LEVEL_STRICT)
     })
     .flatten()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::names_a_script;
-
-    #[test]
-    fn script_downloads_are_known_by_their_name() {
-        assert!(names_a_script(&["https://cdn.example/s/Scene.FunScript?sig=1", "", ""]));
-        assert!(names_a_script(&["https://cdn.example/dl/9", "attachment; filename=\"Scene one.funscript\"", ""]));
-        assert!(names_a_script(&["", "", "Scene one.funscript"]));
-        assert!(!names_a_script(&["https://cdn.example/video.mp4", "attachment; filename=\"a.funscript.exe\"", "a.funscript.exe"]));
-        assert!(!names_a_script(&["", "", ""]));
-    }
 }

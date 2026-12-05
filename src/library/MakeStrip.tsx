@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type PointerEvent, type RefObject } from "react";
 import { errorMessage } from "../api";
-import { DEFAULT_TUNING, hapticsApi, type Area, type MakeStatus, type Shaped, type Tuning } from "../haptics/api";
+import { DEFAULT_TUNING, scriptsApi, type Area, type MakeStatus, type Shaped, type Tuning } from "../scripts/api";
+import { feel, stopFeeling, useSync } from "../scripts/feel";
 import { posterUrl } from "./api";
 
 const WHOLE: Area = { x: 0, y: 0, width: 1, height: 1 };
@@ -22,24 +23,28 @@ type Props = {
 
 /**
  * Under the player: mark the part of the frame that moves, make a script from it, then shape
- * it (strength, detail, smoothness), feel it on the device, and keep it. See
+ * it (strength, detail, smoothness), and keep it. While the Sync extension runs it can be felt
+ * on the device first: Sync plays it, the app only hands it over. See
  * docs/plans/2026-12-05-made-script-tuning.md.
  */
 export default function MakeStrip({ video, hasThumb, videoRef, making, onMake, onCancel, onKept, onClose }: Props) {
   const [area, setArea] = useState<Area>(WHOLE);
   const [tuning, setTuning] = useState<Tuning>(DEFAULT_TUNING);
   const [shaped, setShaped] = useState<Shaped | null>(null);
-  const [feeling, setFeeling] = useState(false);
+  // Feeling it needs a device, and devices are the Sync extension's: without it, no control.
+  const sync = useSync();
+  const [wantsFeeling, setFeeling] = useState(false);
+  const feeling = wantsFeeling && sync;
   const [error, setError] = useState("");
   const [again, setAgain] = useState(false);
   const running = making?.state === "running";
   const done = making?.state === "done" && !again;
 
-  // Each change of tuning shapes the script again; while feeling, the device plays the new one.
+  // Each change of tuning shapes the script again; while feeling, Sync plays the new one.
   useEffect(() => {
     if (!done) return;
     let cancelled = false;
-    void hapticsApi
+    void scriptsApi
       .shape(tuning)
       .then((next) => {
         if (cancelled) return;
@@ -48,7 +53,16 @@ export default function MakeStrip({ video, hasThumb, videoRef, making, onMake, o
         if (next === null) setAgain(true);
       })
       .catch(() => {});
-    if (feeling) void hapticsApi.feel(tuning).catch(() => {});
+    if (feeling) {
+      setError("");
+      void feel(tuning)
+        .catch(() => false)
+        .then((playing) => {
+          if (cancelled || playing) return;
+          setFeeling(false);
+          setError("Sync could not play this script. Check that the Sync extension is up to date.");
+        });
+    }
     return () => {
       cancelled = true;
     };
@@ -59,21 +73,24 @@ export default function MakeStrip({ video, hasThumb, videoRef, making, onMake, o
   feelingRef.current = feeling;
   useEffect(
     () => () => {
-      if (feelingRef.current) void hapticsApi.load(video).catch(() => {});
+      if (feelingRef.current) void stopFeeling();
     },
     [video],
   );
 
-  async function stopFeeling() {
+  async function endFeeling() {
     setFeeling(false);
-    await hapticsApi.load(video).catch(() => {});
+    // Said here too: the strip may close before it is drawn again, and Sync is told once.
+    feelingRef.current = false;
+    await stopFeeling();
   }
 
   async function keep() {
     setError("");
     try {
-      await hapticsApi.keep(tuning);
-      setFeeling(false);
+      await scriptsApi.keep(tuning);
+      // The kept script is the video's own now: Sync goes back to what is stored.
+      if (feeling) await endFeeling();
       onKept();
     } catch (e) {
       setError(errorMessage(e));
@@ -81,7 +98,7 @@ export default function MakeStrip({ video, hasThumb, videoRef, making, onMake, o
   }
 
   function tryAgain() {
-    if (feeling) void stopFeeling();
+    if (feeling) void endFeeling();
     setShaped(null);
     setAgain(true);
   }
@@ -96,7 +113,7 @@ export default function MakeStrip({ video, hasThumb, videoRef, making, onMake, o
     <section className="make-strip" aria-label="Make a script">
       {running ? (
         <div className="make-row">
-          <span className="sync-text">
+          <span className="bar-text">
             Making a script from the video's motion…
             <span className="muted"> {Math.round((making?.progress ?? 0) * 100)}%</span>
           </span>
@@ -116,15 +133,18 @@ export default function MakeStrip({ video, hasThumb, videoRef, making, onMake, o
             <Slider label="Smoothness" hint="Evens out jitter" value={tuning.smoothness} onChange={(smoothness) => setTuning((t) => ({ ...t, smoothness }))} />
           </div>
           <div className="make-row">
-            <span className="sync-text muted">{shaped ? `${shaped.actions} moves` : "Shaping…"}</span>
-            <button
-              type="button"
-              className={feeling ? "filter-toggle small on" : "filter-toggle small"}
-              aria-pressed={feeling}
-              onClick={() => (feeling ? void stopFeeling() : setFeeling(true))}
-            >
-              Feel it
-            </button>
+            <span className="bar-text muted">{shaped ? `${shaped.actions} moves` : "Shaping…"}</span>
+            {sync && (
+              <button
+                type="button"
+                className={feeling ? "filter-toggle small on" : "filter-toggle small"}
+                aria-pressed={feeling}
+                title="The Sync extension plays it on your device, before it is kept"
+                onClick={() => (feeling ? void endFeeling() : setFeeling(true))}
+              >
+                Feel it
+              </button>
+            )}
             <button type="button" className="ghost small" onClick={tryAgain}>
               Try another area
             </button>
@@ -137,7 +157,7 @@ export default function MakeStrip({ video, hasThumb, videoRef, making, onMake, o
         <>
           <AreaPicker video={video} hasThumb={hasThumb} area={area} onChange={setArea} />
           <div className="make-row">
-            <span className="sync-text muted">
+            <span className="bar-text muted">
               {area === WHOLE ? "Drag over the part that moves, or use the whole frame." : "Only motion inside the box is followed."}
             </span>
             {area !== WHOLE && (

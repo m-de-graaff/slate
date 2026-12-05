@@ -51,9 +51,9 @@ pub fn quiet_secs(input_idle_secs: u64, since_media_secs: Option<u64>) -> u64 {
 /// working folder, then close the session. A tab whose opening was already under way when the
 /// session closed is destroyed by the second sweep.
 pub fn lock_app(app: &AppHandle, hide: bool) {
-    // Devices stop first, whatever happens next.
-    app.state::<crate::haptics::Haptics>().shut();
+    // Devices stop first, whatever happens next: extensions drive them.
     crate::extensions::shut(app);
+    app.state::<crate::scripts::Scripts>().shut();
     if hide {
         if let Some(window) = app.get_webview_window("main") {
             let _ = window.hide();

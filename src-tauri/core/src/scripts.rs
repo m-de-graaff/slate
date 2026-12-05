@@ -57,53 +57,9 @@ pub fn parse(text: &str) -> Option<Script> {
 }
 
 impl Script {
-    /// The index of the first action strictly after `t`.
-    fn next_index(&self, t: u64) -> usize {
-        self.actions.partition_point(|a| a.at <= t)
-    }
-
-    /// The next action after `t`, if any.
-    pub fn next_after(&self, t: u64) -> Option<Action> {
-        self.actions.get(self.next_index(t)).copied()
-    }
-
-    /// Where the device should be at `t`: on the line between the actions around it.
-    pub fn position_at(&self, t: u64) -> u8 {
-        let i = self.next_index(t);
-        match (i.checked_sub(1).map(|j| self.actions[j]), self.actions.get(i)) {
-            (None, Some(next)) => next.pos,
-            (Some(prev), None) => prev.pos,
-            (Some(prev), Some(next)) => {
-                let span = (next.at - prev.at) as f64;
-                let done = (t - prev.at) as f64 / span;
-                (prev.pos as f64 + (next.pos as f64 - prev.pos as f64) * done).round() as u8
-            }
-            (None, None) => 50,
-        }
-    }
-
-    /// How fast the device moves between the actions around `t`, from 0 (still) to 1 (a full
-    /// stroke in 150 ms or quicker). Drives devices that take an intensity instead of a place.
-    pub fn speed_at(&self, t: u64) -> f64 {
-        let i = self.next_index(t);
-        let (Some(prev), Some(next)) = (i.checked_sub(1).map(|j| self.actions[j]), self.actions.get(i)) else {
-            return 0.0;
-        };
-        let span = (next.at - prev.at).max(1) as f64;
-        let distance = (next.pos as f64 - prev.pos as f64).abs();
-        // Units of position per millisecond; 100 units in 150 ms is as fast as it goes.
-        (distance / span / (100.0 / 150.0)).clamp(0.0, 1.0)
-    }
-
     pub fn duration_ms(&self) -> u64 {
         self.actions.last().map_or(0, |a| a.at)
     }
-}
-
-/// Maps a script position (0 to 100) into the stroke range the user chose, as 0 to 1.
-pub fn in_range(pos: u8, low: u8, high: u8) -> f64 {
-    let (low, high) = (low.min(high) as f64, low.max(high) as f64);
-    (low + (high - low) * pos as f64 / 100.0) / 100.0
 }
 
 /// A script attached to a library video.
@@ -243,32 +199,6 @@ mod tests {
     fn inverted_and_ranged_scripts_are_turned_into_plain_positions() {
         let script = parse(r#"{"inverted":true,"range":50,"actions":[{"at":0,"pos":10},{"at":100,"pos":50}]}"#).unwrap();
         assert_eq!(script.actions.iter().map(|a| a.pos).collect::<Vec<_>>(), [80, 0]);
-    }
-
-    #[test]
-    fn the_device_follows_the_line_between_actions() {
-        let script = parse(SCRIPT).unwrap();
-        assert_eq!(script.position_at(0), 100, "before the first action: wait there");
-        assert_eq!(script.position_at(750), 50, "halfway from 100 down to 0");
-        assert_eq!(script.position_at(5000), 50, "after the last: stay");
-        assert_eq!(script.next_after(1000), Some(Action { at: 1500, pos: 100 }));
-        assert_eq!(script.next_after(2000), None);
-    }
-
-    #[test]
-    fn speed_is_how_fast_the_stroke_is() {
-        let script = parse(r#"{"actions":[{"at":0,"pos":0},{"at":150,"pos":100},{"at":1150,"pos":50},{"at":2000,"pos":50}]}"#).unwrap();
-        assert!((script.speed_at(50) - 1.0).abs() < 1e-9, "a full stroke in 150 ms");
-        assert!((script.speed_at(500) - 0.075).abs() < 1e-9);
-        assert_eq!(script.speed_at(1500), 0.0, "holding still");
-        assert_eq!(script.speed_at(9000), 0.0);
-    }
-
-    #[test]
-    fn positions_fit_the_chosen_stroke_range() {
-        assert_eq!(in_range(0, 20, 80), 0.2);
-        assert_eq!(in_range(100, 20, 80), 0.8);
-        assert_eq!(in_range(50, 80, 20), 0.5);
     }
 
     #[test]

@@ -1,4 +1,5 @@
-//! The user's own folder of scripts: found by name for a video, without asking anyone online.
+//! The user's own folder of scripts: looked through by name, to mark the videos on a page that
+//! one of them fits, without asking anyone online.
 
 use std::collections::HashSet;
 use std::fs;
@@ -6,21 +7,11 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-use serde::Serialize;
 use slate_core::matching;
 
 pub struct Entry {
-    pub path: PathBuf,
     pub name: String,
     words: HashSet<String>,
-}
-
-/// A script in the folder that fits a video.
-#[derive(Clone, Debug, PartialEq, Serialize)]
-pub struct Suggestion {
-    pub path: String,
-    pub name: String,
-    pub score: f64,
 }
 
 const MAX_DEPTH: usize = 8;
@@ -48,7 +39,7 @@ pub fn scan(root: &Path) -> Vec<Entry> {
                 pending.push((path, depth + 1));
             } else if kind.is_file() && is_script(&path) {
                 let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                out.push(Entry { words: matching::words(&name), name, path });
+                out.push(Entry { words: matching::words(&name), name });
             }
         }
     }
@@ -99,24 +90,6 @@ impl Folder {
     pub fn clear(&self) {
         *lock(&self.index) = None;
     }
-
-    /// The script in `root` that best fits a video titled `title`.
-    pub fn suggest(&self, root: &str, title: &str) -> Option<Suggestion> {
-        let entries = self.entries(root);
-        matching::best(title, entries.iter().map(|e| (&e.words, e)))
-            .map(|(e, score)| Suggestion { path: e.path.display().to_string(), name: e.name.clone(), score })
-    }
-
-    /// The file at `path`, if it is one the folder holds: nothing else is ever read.
-    pub fn read(&self, root: &str, path: &str) -> Option<(String, String)> {
-        let entries = self.entries(root);
-        let entry = entries.iter().find(|e| e.path.as_os_str() == Path::new(path).as_os_str())?;
-        let meta = fs::metadata(&entry.path).ok()?;
-        if meta.len() > 32 * 1024 * 1024 {
-            return None;
-        }
-        Some((entry.name.clone(), fs::read_to_string(&entry.path).ok()?))
-    }
 }
 
 #[cfg(test)]
@@ -124,7 +97,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_folder_is_searched_by_name_and_only_its_scripts_are_read() {
+    fn the_folder_is_looked_through_for_scripts_only_folders_inside_it_too() {
         let root = std::env::temp_dir().join(format!("slate-folder-test-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(root.join("studio")).unwrap();
@@ -133,12 +106,11 @@ mod tests {
         fs::write(root.join("notes.txt"), "not a script").unwrap();
         let folder = Folder::default();
         let base = root.display().to_string();
-        assert_eq!(folder.entries(&base).len(), 2);
-        let found = folder.suggest(&base, "Morning Swim with Jane Doe").unwrap();
-        assert_eq!(found.name, "Jane Doe - Morning Swim.funscript");
-        assert!(folder.read(&base, &found.path).is_some_and(|(_, text)| text.contains("actions")));
-        assert_eq!(folder.read(&base, &root.join("notes.txt").display().to_string()), None, "not a script in the folder");
-        assert_eq!(folder.suggest(&base, "Something else entirely"), None);
+        let entries = folder.entries(&base);
+        let mut names: Vec<&str> = entries.iter().map(|e| e.name.as_str()).collect();
+        names.sort();
+        assert_eq!(names, ["Jane Doe - Morning Swim.funscript", "Other Scene.funscript"]);
+        assert!(entries.iter().any(|e| e.words().contains("swim")), "known by the words of their names");
         assert!(folder.entries("").is_empty());
         let _ = fs::remove_dir_all(&root);
     }
