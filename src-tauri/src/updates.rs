@@ -1,7 +1,8 @@
 //! Updates for the desktop app: a newer installer, signed with Slate's own key, fetched and run.
 //!
-//! Off until there is somewhere public to fetch them from (the repository is private). While
-//! off, Slate makes no request for updates at all. Turning them on is in
+//! Slate asks for a newer version only when Check for updates is pressed in Settings → About;
+//! it never asks on its own. The request goes to this repository's releases on GitHub, at the
+//! endpoint in tauri.conf.json. How a release is made is in
 //! docs/plans/2026-12-04-auto-updates.md.
 
 use serde::Serialize;
@@ -11,9 +12,8 @@ use tauri_plugin_updater::UpdaterExt;
 use crate::error::AppError;
 use crate::lockwatch;
 
-/// Whether Slate looks for updates. Flip once releases are published where the app can reach
-/// them, at the endpoint in tauri.conf.json.
-pub const ENABLED: bool = false;
+/// Whether Slate can look for updates. `false` builds an app that never makes the request.
+pub const ENABLED: bool = true;
 
 #[derive(Debug, Serialize, PartialEq)]
 pub struct UpdateStatus {

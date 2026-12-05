@@ -80,7 +80,7 @@ const answers: Record<string, unknown> = {
   script_made_text: null,
   script_keep: 96,
   scripts_list: [{ video: 1, name: "evening-walk.funscript", actions: 1240, duration_ms: 750_000 }],
-  update_status: { version: "0.1.0", enabled: params.has("updates") },
+  update_status: { version: "0.2.0", enabled: !params.has("no-updates") },
   update_check: { version: "0.2.0", notes: "Faster script lookups." },
   scripts_kept: [
     { id: 1, name: "BrattySis Lana Rhoades - Pornhubcom.funscript", page: "https://www.pornhub.com/view_video.php?viewkey=ph5b6387e0249c7", actions: 1834, duration_ms: 1_920_000, added_at: 2 },

@@ -1,6 +1,7 @@
 # Auto-updates for the desktop app
 
-Status: built and switched off. Slate makes no request for updates until they are turned on.
+Status: on since 0.2.0. Slate asks for a newer version only when Check for updates is pressed
+in Settings → About, never on its own.
 
 ## What is in place
 
@@ -9,12 +10,12 @@ Status: built and switched off. Slate makes no request for updates until they ar
   live in the app's local data folder, which the installer does not touch.
 - **Release workflow.** `.github/workflows/release.yml` runs on a `v*` tag. It checks the tag
   matches `version` in `src-tauri/tauri.conf.json`, builds the installer on Windows and attaches
-  it to a draft pre-release for that tag.
+  it to a draft release for that tag.
 - **The updater.** `tauri-plugin-updater` is in the desktop build. `src-tauri/src/updates.rs` has
-  `update_status`, `update_check` and `update_install`, all behind `ENABLED = false`. Install
+  `update_status`, `update_check` and `update_install`, behind `ENABLED`. Install
   downloads the new installer, checks its signature, locks the vault, then runs the installer
   (passive mode: a progress bar, no questions) and Slate opens again.
-- **Settings → About** shows the version. With updates on it has Check for updates and
+- **Settings → About** shows the version, Check for updates and, when there is one,
   Install <version>.
 - **The signing key.** Made on 2026-12-04, kept outside the repository:
   - private: `C:\Users\Mark\.tauri\slate-updater.key` (no password)
@@ -25,38 +26,32 @@ Status: built and switched off. Slate makes no request for updates until they ar
   key.** If it is lost, apps already installed can never update again; everyone would have to
   install a new version by hand. If it leaks, anyone could sign an update installed apps accept.
 
-## Why it is off
+## Where updates come from
 
-The repository is private. An installed app cannot download from a private repository's
-releases without a GitHub token, and a token inside the app would be readable by anyone who has
-a copy. Updates need a public place to fetch from.
+The repository is public since 2026-12-05, so installed apps read its own releases. The
+endpoint in `tauri.conf.json` is
+`https://github.com/m-de-graaff/slate/releases/latest/download/latest.json`. "Latest" is the
+newest release that is published and not a pre-release: a draft or a pre-release is never
+offered to installed apps.
 
-The planned place is a public repository holding only releases,
-`m-de-graaff/slate-releases`: the code stays private, the installers are public. The endpoint
-in `tauri.conf.json` already points there:
-`https://github.com/m-de-graaff/slate-releases/releases/latest/download/latest.json`.
+The signing key is the repository secret `TAURI_SIGNING_PRIVATE_KEY`, set from the key file:
 
-## Turning updates on
+```powershell
+Get-Content -Raw "$env:USERPROFILE\.tauri\slate-updater.key" | gh secret set TAURI_SIGNING_PRIVATE_KEY --repo m-de-graaff/slate
+```
 
-1. Make the public repository `m-de-graaff/slate-releases` (empty, with a README is fine).
-2. Add the signing key to this repository's secrets:
+## Making a release
 
-   ```powershell
-   Get-Content -Raw "$env:USERPROFILE\.tauri\slate-updater.key" | gh secret set TAURI_SIGNING_PRIVATE_KEY --repo m-de-graaff/slate
-   ```
+1. Bump `version` in `src-tauri/tauri.conf.json`, `package.json` and `src-tauri/Cargo.toml`,
+   and merge that to `main`.
+2. Tag that commit `v<version>` and push the tag. The workflow builds the installer, signs it
+   and makes a draft release with `Slate_<version>_x64-setup.exe`, its `.sig` and
+   `latest.json`.
+3. Look the draft over (all three files are there; `latest.json` names this version), then
+   publish it. From then on Check for updates in an older Slate offers it.
 
-   With it, the release workflow signs the installer and attaches `latest.json`.
-3. Let the workflow publish to the releases repository: make a fine-grained token with
-   Contents: read and write on `slate-releases` only, save it as the secret
-   `RELEASES_TOKEN`, and in `release.yml` give `tauri-action` `owner: m-de-graaff`,
-   `repo: slate-releases` and `GITHUB_TOKEN: ${{ secrets.RELEASES_TOKEN }}`.
-4. Set `ENABLED = true` in `src-tauri/src/updates.rs`.
-5. Bump `version` in `src-tauri/tauri.conf.json` and `package.json`, commit, tag `v<version>`,
-   push the tag. Look over the draft release and publish it: only a published release is
-   "latest", so only then do apps see it.
-
-Versions installed before step 4 have no updater switched on. They update once by hand
-(run the new installer); from then on they update themselves.
+Version 0.1.0 was built with updates off. It updates once by hand, by running a newer
+installer; from 0.2.0 on Slate updates itself.
 
 ## Later, if wanted
 
