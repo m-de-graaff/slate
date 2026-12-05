@@ -234,7 +234,7 @@ export default function Toolbar({
             disabled={!tab}
             onClick={onMarks}
           >
-            <Icon name="pulse" />
+            <Icon name="tag" />
             {marked > 0 && <span aria-hidden="true">{marked}</span>}
           </button>
         )}
